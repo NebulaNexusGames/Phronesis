@@ -33,9 +33,30 @@ public class MergeController : MonoBehaviour
     private Transition transition;
     private float transitionTimer;
     private Vector3 splitOrigin;
+    // The world position Love's root had on the frame it was last visible.
+    // While merged, Blu and Rose are deactivated: their transforms stay parked
+    // at the authored prefab spot (often outside the level geometry). Any code
+    // that activates a half without teleporting it first - or that teleports it
+    // to the stale transform instead of the tongue/capture spot - drops it
+    // under the map where the kill-volume crushes it. Restoring this cached
+    // position makes such activations safe.
+    private Vector3 lastLovePosition;
+    private bool lastLovePositionValid;
 
     /// <summary>True while the Merge or UnMerge clip owns the party.</summary>
     public bool IsTransitioning => transition != Transition.None;
+
+    /// <summary>
+    /// Where Love's root stood on the frame it was last active, or this
+    /// transform's position before the first merge. Used to rescue a hidden
+    /// half whose stale transform sits at an authored spot outside the level
+    /// (the frog capture cleanup teleports survivors through here).
+    /// </summary>
+    public Vector3 LastLovePosition => lastLovePositionValid ? lastLovePosition
+        : love != null ? love.Position
+            : blu != null && blu.gameObject.activeInHierarchy ? blu.Position
+                : rose != null && rose.gameObject.activeInHierarchy ? rose.Position
+                    : transform.position;
 
     /// <summary>Слияние запрещено, если хоть одна половинка мертва (0 ХП).</summary>
     public bool CanMerge
@@ -113,11 +134,22 @@ public class MergeController : MonoBehaviour
 
     private void Update()
     {
+        // Cache where Love stands while it is active. The moment it hides for a
+        // split, the halves' own transforms are stale again, so anything that
+        // activates a half without an explicit teleport (the frog's capture
+        // cleanup paths) can be rescued back onto solid ground from here.
+        if (love != null && love.gameObject.activeInHierarchy)
+        {
+            lastLovePosition = love.Position;
+            lastLovePositionValid = true;
+        }
+
         if (transition != Transition.None)
         {
             TickTransition();
             return;
         }
+
 
         if (DialogueUI.IsDialogueBlockingInput || GameFlow.InputBlocked) return;
         if (DeathRunMode.Active) return;
@@ -299,6 +331,22 @@ public class MergeController : MonoBehaviour
         if (love != null) love.SetActiveState(merged);
         if (blu != null) blu.SetActiveState(!merged);
         if (rose != null) rose.SetActiveState(!merged);
+
+        // A merged party hides its halves: their transforms then freeze at
+        // whatever spot they were left on - for the frog's tongue victim that
+        // can be inside the frog or even below the kill volume. Before the
+        // next split hands control back to them, put both halves at Love's
+        // current position so any activation path lands on solid ground.
+        // CompleteSplit/PlaceHalvesAt still override this with the exact
+        // authored hand-off spots when they run.
+        if (merged && lastLovePositionValid && love != null)
+        {
+            Vector3 anchor = love.Position;
+            if (blu != null && !blu.gameObject.activeInHierarchy)
+                blu.Teleport(anchor);
+            if (rose != null && !rose.gameObject.activeInHierarchy)
+                rose.Teleport(anchor);
+        }
     }
 
     /// <summary>

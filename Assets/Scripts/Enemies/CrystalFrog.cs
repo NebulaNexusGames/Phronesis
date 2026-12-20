@@ -1269,7 +1269,19 @@ public void OnMouthOpened()
         // Keep that split spot, but make sure it is the tongue's current grab
         // position: teleporting the survivor to the stale rigidbody root of the
         // Love prefab could send it across the level and kill it instantly.
-        Vector3 heldPosition = grabbedRb != null ? grabbedRb.position : survivor.Position;
+        // When the capture cleanup runs after the split (the tongue victim was
+        // Love), grabbedRb still points at the hidden Love prefab whose root
+        // sits at a stale authored spot - possibly below the map. Prefer the
+        // survivor's real split position, then the cached Love anchor, so the
+        // rebind can never teleport the living half under the world.
+        Vector3 heldPosition = survivor.Position;
+        MergeController merge = MergeController.Instance;
+        Rigidbody loveRb = merge != null && merge.Love != null ? merge.Love.Body : null;
+        if (grabbedRb != null && loveRb != null && grabbedRb == loveRb &&
+            !merge.Love.gameObject.activeInHierarchy)
+            heldPosition = merge.LastLovePosition;
+        else if (grabbedRb != null)
+            heldPosition = grabbedRb.position;
         survivor.Teleport(heldPosition);
         if (grabbedRb != null) grabbedRb.linearVelocity = Vector3.zero;
         grabbedBody = survivor;
