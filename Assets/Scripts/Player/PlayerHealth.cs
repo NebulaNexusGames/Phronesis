@@ -130,6 +130,20 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (corpseQueued)
             HandleCorpseSpawn(true);
         if (activeCorpse == null) return;
+
+        // When the frog swallowed the merged Love, ForceSplit can leave the
+        // fallen half's recorded death spot at a stale authored position far
+        // from the party (the hidden prefab root, sometimes below the level).
+        // A corpse spawned there is lost under the map instead of being
+        // reviveable. The party is guaranteed to be on solid ground while the
+        // tongue holds it, so anchor the ejection at the last known Love
+        // position whenever the requested spot sits too deep below it.
+        Vector3 rescue = merge != null ? merge.LastLovePosition : Vector3.zero;
+        bool hasRescue = merge != null && !float.IsNaN(rescue.x) && !float.IsInfinity(rescue.y);
+        const float maxBelowPartyDepth = 6f;
+        if (hasRescue && rescue.y - ejectionPosition.y > maxBelowPartyDepth)
+            ejectionPosition = rescue + Vector3.up * 0.3f;
+
         activeCorpse.transform.position = ejectionPosition;
         Transform model = activeCorpse.transform.Find("Model");
         if (model != null) model.gameObject.SetActive(true);
