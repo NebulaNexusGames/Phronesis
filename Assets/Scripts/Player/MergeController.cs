@@ -302,6 +302,47 @@ public class MergeController : MonoBehaviour
     }
 
     /// <summary>
+    /// Places the two halves exactly where the UnMerge clip would leave them at
+    /// "origin" (the authored half-models when present, the flat separation as
+    /// fallback). Used by the frog's tongue: when Love dies inside the mouth the
+    /// survivor must stay captured at the spot ForceSplit hands it, while the
+    /// corpse is spat out on its own rig. Without this, the freshly activated
+    /// half keeps a stale prefab position far from the tongue tip and the mouth
+    /// trigger never sees it, so the escape state breaks and the survivor dies.
+    /// </summary>
+    public void PlaceHalvesAt(Vector3 origin)
+    {
+        Vector3 bluPos = origin + new Vector3(-splitSeparation, 0f, 0f);
+        Vector3 rosePos = origin + new Vector3(splitSeparation, 0f, 0f);
+
+        // The real split reads the half models under Love's root; mirror that
+        // hierarchy-relative placement so both paths agree on depth/Z too.
+        Transform model = love != null ? love.transform.Find("Model") : null;
+        Transform bluHalf = model != null ? model.Find("Blu") : null;
+        Transform roseHalf = model != null ? model.Find("Rose") : null;
+        Vector3 modelOrigin = model != null ? model.position : origin;
+        if (bluHalf != null) bluPos = modelOrigin + (Vector3)(bluHalf.localPosition -
+                                                              (model != null ? model.localPosition : Vector3.zero));
+        if (roseHalf != null) rosePos = modelOrigin + (Vector3)(roseHalf.localPosition -
+                                                                (model != null ? model.localPosition : Vector3.zero));
+
+        float facing = love != null ? love.FacingDirection
+                     : (blu != null && blu.gameObject.activeInHierarchy ? blu.FacingDirection
+                        : rose != null && rose.gameObject.activeInHierarchy ? rose.FacingDirection : 1f);
+
+        if (blu != null)
+        {
+            blu.Teleport(bluPos);
+            blu.FaceTowards(new Vector3(facing, 0f, 0f));
+        }
+        if (rose != null)
+        {
+            rose.Teleport(rosePos);
+            rose.FaceTowards(new Vector3(facing, 0f, 0f));
+        }
+    }
+
+    /// <summary>
     /// Restores the merged/split shape from a save without playing the merge or
     /// split animation and without requiring a touch.
     /// </summary>
