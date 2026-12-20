@@ -39,6 +39,10 @@ public class Corpse : MonoBehaviour
     private Vector3 mobBounceVelocity;
     private float mobBounceTimer;
     private float mobBounceCooldown;
+    // Simple frog-spit arc: parabola driven here instead of mob bounce timers.
+    private Vector3 spitVelocity;
+    private float spitTimer;
+    private bool noMobBounce;
 
     // Collider the body landed on and the corpse position in that collider's
     // local space. Re-applying the local point every frame makes the corpse
@@ -78,6 +82,8 @@ public class Corpse : MonoBehaviour
         fallSpeed = 0f;
         support = null;
         enabled = true;
+        spitTimer = 0f;
+        spitVelocity = Vector3.zero;
 
         if (!TryMeasureBottom(out bottomOffset) || !TryFindFloor(out floorY))
         {
@@ -106,6 +112,33 @@ public class Corpse : MonoBehaviour
         // the body early when possible; this timeout caps any unsupported travel.
         mobBounceTimer = 0.75f;
         mobBounceCooldown = 0f;
+        spitTimer = 0f;
+        spitVelocity = Vector3.zero;
+        noMobBounce = false;
+    }
+
+    /// <summary>
+    /// Simple short spit used by the ordinary frog: one smooth parabola that
+    /// lands on the first floor touched while descending, with no bouncing off
+    /// nearby mobs and no mid-air snap when the death clip switches to idle.
+    /// </summary>
+    public void EjectSimple(Vector3 velocity, float maxFlightTime = 1.3f)
+    {
+        EnsurePhysics();
+        enabled = true;
+        falling = false;
+        hasFloor = false;
+        fallSpeed = 0f;
+        support = null;
+        floorCollider = null;
+        mobBounceVelocity = Vector3.zero;
+        mobBounceTimer = 0f;
+        mobBounceCooldown = Mathf.Max(1f, maxFlightTime) + 1f;
+        resnapTimer = 0f;
+        noMobBounce = true;
+        spitVelocity = new Vector3(velocity.x, velocity.y, 0f);
+        spitTimer = Mathf.Max(0.05f, maxFlightTime);
+        TryMeasureBottom(out bottomOffset);
     }
 
     /// <summary>
@@ -141,6 +174,9 @@ public class Corpse : MonoBehaviour
 
         revivePlaying = false;
         corpseIdle = false;
+        spitTimer = 0f;
+        spitVelocity = Vector3.zero;
+        noMobBounce = false;
         deathRemaining = ClipLength(deathState, deathFallbackDuration);
 
         PlayState(deathState);
@@ -223,7 +259,7 @@ public class Corpse : MonoBehaviour
         // the corpse is actually lying down so it rests on the floor instead of
         // sinking into it (or hovering above it).
         TryMeasureBottom(out _);
-        if (!falling) SnapToFloor();
+        if (!falling && spitTimer <= 0f) SnapToFloor();
         resnapTimer = 0.15f;
     }
 
@@ -269,6 +305,12 @@ public class Corpse : MonoBehaviour
     {
         TickAnimation();
 
+        if (spitTimer > 0f)
+        {
+            TickSpitArc();
+            return;
+        }
+
         if (mobBounceCooldown > 0f) mobBounceCooldown -= Time.deltaTime;
         if (mobBounceTimer > 0f)
         {
@@ -301,7 +343,7 @@ public class Corpse : MonoBehaviour
 
     private void TryBounceFromMob()
     {
-        if (mobBounceCooldown > 0f) return;
+        if (noMobBounce || mobBounceCooldown > 0f) return;
         Collider bodyCollider = GetComponent<Collider>();
         if (bodyCollider == null) return;
         Bounds bounds = bodyCollider.bounds;
@@ -354,6 +396,41 @@ public class Corpse : MonoBehaviour
         if (mobBounceTimer <= 0f)
         {
             mobBounceVelocity = Vector3.zero;
+            BeginFall();
+        }
+    }
+
+    private void TickSpitArc()
+    {
+        float dt = Time.deltaTime;
+        spitTimer -= dt;
+
+        spitVelocity.y -= fallGravity * dt;
+        Vector3 next = transform.position + spitVelocity * dt;
+        // Stay on the gameplay depth the arc started on.
+        next.z = transform.position.z;
+        transform.position = next;
+        TryMeasureBottom(out bottomOffset);
+
+        // Land only while descending, on real level floor. TryFindFloor skips
+        // mobs, characters and triggers, so the frog itself is never a floor.
+        if (spitVelocity.y <= 0f && TryFindFloor(out float y))
+        {
+            float bottom = transform.position.y + bottomOffset;
+            if (bottom <= y + floorSnapDistance)
+            {
+                spitTimer = 0f;
+                spitVelocity = Vector3.zero;
+                Land();
+                return;
+            }
+        }
+
+        // Safety cap (e.g. spat over a pit): plain vertical drop to the floor.
+        if (spitTimer <= 0f)
+        {
+            spitTimer = 0f;
+            spitVelocity = Vector3.zero;
             BeginFall();
         }
     }
