@@ -1,0 +1,116 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c18f48e9d9453264da9a421bcfdceab6, type: 3}
+  m_Name: BossIntroPartOne
+  m_EditorClassIdentifier: 
+  npcName: "Роза"
+  playerName: "Игрок"
+  npcPortrait: {fileID: 0}
+  playerPortrait: {fileID: 0}
+  npcVoice: {fileID: 0}
+  playerVoice: {fileID: 0}
+  isShop: 0
+  startIndex: 0
+  lines:
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -2
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: boss_intro_1
+    nodePosition: {x: 0, y: 0}
+    text: "Это еще кто?"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: "Роза"
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -2
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: boss_intro_2
+    nodePosition: {x: 0, y: 0}
+    text: "Он слишком похож на нас..."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: "Роза"
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -2
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: boss_intro_3
+    nodePosition: {x: 0, y: 0}
+    text: "Не важно кто это. смотри. оно разрушило кнопку вызова фуникулера. нам теперь не покинуть пещеры."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: "Блу"
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -2
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: boss_intro_4
+    nodePosition: {x: 0, y: 0}
+    text: "И что же нам делать?"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: "Роза"
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 1
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: boss_intro_5
+    nodePosition: {x: 0, y: 0}
+    text: "Не знаю но мне кажется..."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: "Блу"
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  shopLists: []
+  purchases: []
+  sellerAnimations:
+    sellerObjectName: BossArena
+    animator: {fileID: 0}
+    greetingState: Greeting
+    talkState: Talk
+    thankYouState: ThankYou
+    farewellState: Farewell
+    greetingClip: {fileID: 0}
+    talkClip: {fileID: 0}
+    thankYouClip: {fileID: 0}
+    farewellClip: {fileID: 0}
+  shopExitPhrase: ""
+  weaponDescriptions: []
+  fixedItems: []
+  voiceItemDescriptions: 0
+  shopExitNode: 

@@ -1,0 +1,251 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c18f48e9d9453264da9a421bcfdceab6, type: 3}
+  m_Name: VimbimbrareTest
+  m_EditorClassIdentifier: 
+  npcName: "\u041A\u0438\u043F\u0435\u0440"
+  playerName: "\u0418\u0433\u0440\u043E\u043A"
+  npcPortrait: {fileID: -1291169306461079172, guid: feeddd296199ae541b9f7e530c5a57eb, type: 3}
+  playerPortrait: {fileID: -8987917987607314744, guid: 09c8e348ae517b3499e3c960f499cb2e, type: 3}
+  npcVoice: {fileID: 8300000, guid: 0803a0854f27c854e929e22c11d91103, type: 3}
+  playerVoice: {fileID: 8300000, guid: cf62bd8f4bffcfc47bcbdfbd98ff942b, type: 3}
+  isShop: 1
+  startIndex: 0
+  lines:
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: bc797f9ebb64897489efce871e79cbaa
+    nodePosition: {x: 160, y: 60}
+    text: "\u041F\u0440\u0438\u0432\u0435\u0442! \u0427\u0435\u0433\u043E \u0445\u043E\u0447\u0435\u0448\u044C?"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices:
+    - choiceText: "\u0425\u043E\u0447\u0443 \u0447\u0442\u043E \u043D\u0438\u0431\u0443\u0434\u044C \u043F\u0440\u0435\u043E\u0431\u0440\u0435\u0441\u0442\u0438"
+      nextLineIndex: 1
+      shopListIndex: -1
+    - choiceText: "\u0420\u0430\u0441\u0441\u043A\u0430\u0436\u0438 \u0447\u0442\u043E \u043D\u0438\u0431\u0443\u0434\u044C"
+      nextLineIndex: 2
+      shopListIndex: -1
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -1
+    showShopList: 1
+    shopListIndex: 0
+    nodeId: 99c7528a03b4fa9439959766eda4af94
+    nodePosition: {x: 160, y: 320}
+    text: "\u0412\u043E\u0442 \u0432\u0435\u0441\u044C \u043C\u043E\u0439 \u0430\u0440\u0441\u0435\u043D\u0430\u043B. \u0432\u044B\u0431\u0438\u0440\u0430\u0439\u0442\u0435 \u043D\u0430 \u043B\u044E\u0431\u043E\u0439 \u0432\u043A\u0443\u0441 \u0438 \u0446\u0432\u0435\u0442."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: 795349e6d26b43746bc5892f802b3e49
+    nodePosition: {x: 160, y: 580}
+    text: "\u041E\u043A\u0435\u0439! \u043E \u0447\u0435\u043C \u0440\u0430\u0441\u0441\u043A\u0430\u0437\u0430\u0442\u044C?"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices:
+    - choiceText: "\u0413\u0434\u0435 \u043C\u044B?"
+      nextLineIndex: 3
+      shopListIndex: -1
+    - choiceText: "\u041A\u0442\u043E \u044F?"
+      nextLineIndex: 4
+      shopListIndex: -1
+    - choiceText: "\u041A\u0442\u043E \u0442\u044B?"
+      nextLineIndex: 5
+      shopListIndex: -1
+    - choiceText: "\u0427\u0442\u043E \u043F\u0440\u043E\u0434\u0430\u0435\u0448\u044C?"
+      nextLineIndex: 6
+      shopListIndex: -1
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: 7
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: 2228201f86b33594dac47f1f66f457ec
+    nodePosition: {x: 160, y: 840}
+    text: "\u042D\u0442\u043E \u043F\u0435\u0449\u0435\u0440\u044B \u043A\u0440\u0438\u0441\u0442\u0430\u043B\u044C\u043D\u043E \u0447\u0438\u0441\u0442\u043E\u0439 \u043B\u044E\u0431\u0432\u0438! \u0420\u0430\u0437\u0432\u0435 \u0432\u0430\u043C \u043A\u0430\u043A \u0444\u0438\u043B\u0433\u0440\u0435\u0439\u0442\u0443 \u044D\u0442\u0438\u0445 \u043C\u0435\u0441\u0442 \u043D\u0435 \u0434\u043E\u043B\u0436\u043D\u043E \u0431\u044B\u0442\u044C \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u043E?"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: 8
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: 9ea59e8a5f5cf8f43be309cf51da9d54
+    nodePosition: {x: 160, y: 1100}
+    text: "\u041D\u0435 \u0432\u0435\u043B\u0438\u0442\u0435 \u043A\u0430\u0437\u043D\u0438\u0442\u044C \u043D\u043E \u044D\u0442\u043E \u0441\u043E\u0432\u0435\u0440\u0448\u0435\u043D\u043D\u043E \u0433\u043B\u0443\u043F\u044B\u0439 \u0432\u043E\u043F\u0440\u043E\u0441. \u0412\u044B \u0432\u043E\u043F\u043B\u043E\u0449\u0435\u043D\u0438\u0435 \u043B\u044E\u0431\u0432\u0438! \u0424\u0438\u043B\u0433\u0440\u0435\u0439\u0442 \u044D\u0442\u043E\u0433\u043E \u0440\u0435\u0433\u0438\u043E\u043D\u0430!"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: 9
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: b725fabfd8817ef4f8e6b47852bfa97c
+    nodePosition: {x: 160, y: 1360}
+    text: "\u041F\u0440\u043E\u0441\u0442\u043E\u0439 \u043F\u0440\u043E\u0434\u0430\u0432\u0435\u0446. \u043A\u0442\u043E \u0435\u0449\u0435? \u043F\u0440\u0430\u0432\u0434\u0430 \u0441\u0435\u0439\u0447\u0430\u0441 \u043C\u043E\u0439 \u0431\u0438\u0437\u043D\u0435\u0441 \u043D\u0430\u0441\u0442\u043E\u043B\u044C\u043A\u043E \u0432 \u0443\u043F\u0430\u0434\u043A\u0435... \u041E\u043D\u043E \u0438 \u043F\u043E\u043D\u044F\u0442\u043D\u043E. \u0442\u0443\u0442 \u043A\u0440\u043E\u043C\u0435 \u043A\u0440\u0438\u0441\u0442\u0430\u043B\u0438\u043A\u0430\u0442\u043E\u0432 \u0438 \u0442\u043E\u0439 \u043F\u0443\u0433\u0430\u044E\u0449\u0435\u0439 \u043C\u0430\u0448\u0438\u043D\u044B \u043F\u043E\u0445\u043E\u0436\u0435\u0439 \u043D\u0430 \u0432\u0430\u0441 \u043D\u0435\u0442 \u043D\u0438\u0447\u0435\u0433\u043E \u0443\u0436\u0435 10 \u043B\u0435\u0442."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: 10
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: 127220b8edebd394c945c00d728f5c75
+    nodePosition: {x: 160, y: 1620}
+    text: "\u0420\u0430\u043D\u044C\u0448\u0435 \u0432\u0441\u044F\u043A\u0438\u043C \u0442\u043E\u0440\u0433\u043E\u0432\u0430\u043B. \u043D\u043E \u043F\u043E\u0441\u043B\u0435 \u0442\u043E\u0433\u043E \u043A\u0430\u043A \u044D\u0442\u0430 \u0436\u0435\u0441\u0442\u044F\u043D\u043A\u0430 \u043F\u0441\u0438\u0445\u0430\u043D\u0443\u043B\u0430 \u043F\u0440\u0438\u0448\u043B\u043E\u0441\u044C \u043D\u0430\u0447\u0430\u0442\u044C \u0442\u043E\u0440\u0433\u043E\u0432\u0430\u0442\u044C \u043E\u0440\u0443\u0436\u0438\u0435\u043C. \u041D\u0430\u0434\u0435\u044E\u0441\u044C \u043F\u0440\u043E\u0431\u043B\u0435\u043C\u0430\u043C\u0438 \u043C\u043D\u0435 \u044D\u0442\u043E \u043D\u0435 \u043E\u0431\u0435\u0440\u043D\u0435\u0442\u0441\u044F. \u043F\u043E\u0441\u043B\u0435 \u0432\u0430\u0448\u0435\u0433\u043E \u0443\u0445\u043E\u0434\u0430 \u0432 \u0441\u0442\u0430\u0437\u0438\u0441 \u0431\u0435\u0437 \u043E\u0440\u0443\u0436\u0438\u044F \u0442\u0443\u0442 \u0441\u0442\u0430\u043B\u043E \u043D\u0435 \u0432\u043E\u0437\u043C\u043E\u0436\u043D\u043E \u0432\u044B\u0436\u0438\u0442\u044C. \u0412\u0430\u043C \u0431\u044B \u0442\u043E\u0436\u0435 \u043D\u0435 \u043F\u043E\u043C\u0435\u0448\u0430\u043B\u043E \u0447\u0442\u043E \u043D\u0438\u0431\u0443\u0434\u044C \u043A\u0443\u043F\u0438\u0442\u044C."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 1
+    endDialogueOnThisLine: 1
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: pl_where
+    nodePosition: {x: 460, y: 2140}
+    text: "\u041A\u0440\u0438\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u043F\u0435\u0449\u0435\u0440\u044B... {pause:0.4}\u0412\u043E\u0442 \u044D\u0442\u043E \u0434\u0430. {slow}\u0421\u0442\u043E\u043B\u044C\u043A\u043E \u0441\u0432\u0435\u0442\u0430 \u043F\u043E\u0434 \u0437\u0435\u043C\u043B\u0451\u0439{/slow}, \u0438 \u0432\u0441\u0451 \u044D\u0442\u043E \u2014 \u0438\u0437 \u043A\u0440\u0438\u0441\u0442\u0430\u043B\u043B\u043E\u0432?"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: Love
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 1
+    endDialogueOnThisLine: 1
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: pl_who
+    nodePosition: {x: 460, y: 2400}
+    text: "\u0412\u043E\u043F\u043B\u043E\u0449\u0435\u043D\u0438\u0435 \u043B\u044E\u0431\u0432\u0438?.. {pause:0.35}{slow}\u0412\u043E\u0442 \u044D\u0442\u043E \u043D\u043E\u0432\u043E\u0441\u0442\u044C.{/slow} \u0423\u0441\u043B\u044B\u0448\u0430\u0442\u044C \u0442\u0430\u043A\u043E\u0435 \u043E\u0442 \u0442\u043E\u0440\u0433\u043E\u0432\u0446\u0430 \u043E\u0440\u0443\u0436\u0438\u0435\u043C \u2014 \u0432\u0434\u0432\u043E\u0439\u043D\u0435."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: Love
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 1
+    endDialogueOnThisLine: 1
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: pl_keeper
+    nodePosition: {x: 460, y: 2660}
+    text: "\u041F\u0440\u043E\u0441\u0442\u043E\u0439 \u043F\u0440\u043E\u0434\u0430\u0432\u0435\u0446... {pause:0.3}{slow}\u0410 \u0432\u044B\u0433\u043B\u044F\u0434\u0438\u0448\u044C \u0442\u0430\u043A, \u0431\u0443\u0434\u0442\u043E \u0437\u043D\u0430\u0435\u0448\u044C \u0437\u0434\u0435\u0441\u044C \u043A\u0430\u0436\u0434\u044B\u0439 \u043A\u0430\u043C\u0435\u043D\u044C.{/slow}"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: Love
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  - isPlayerSpeaking: 1
+    endDialogueOnThisLine: 1
+    nextLineIndex: -1
+    showShopList: 0
+    shopListIndex: -1
+    nodeId: pl_wares
+    nodePosition: {x: 460, y: 2920}
+    text: "\u0421\u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0440\u0443\u0436\u0438\u044F... {pause:0.3}\u041E\u043D\u043E \u0432\u0441\u0451 \u043D\u0430\u0441\u0442\u043E\u044F\u0449\u0435\u0435? {slow}\u0418 \u0432\u044B \u043F\u0440\u0430\u0432\u0434\u0430 \u044D\u0442\u0438\u043C \u0442\u043E\u0440\u0433\u0443\u0435\u0442\u0435?{/slow}"
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: Love
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  shopLists:
+  - nodeId: 8344c76799ab68049b3671aebda9c3f3
+    nodePosition: {x: 560, y: 60}
+    items:
+    - price: 10
+      purchaseIndex: 0
+    - price: 15
+      purchaseIndex: 0
+    - price: 20
+      purchaseIndex: 0
+  purchases:
+  - nodeId: e7cb7997f131c2a4eb0f8e4a4a6da1b4
+    nodePosition: {x: 960, y: 60}
+    selectedPhrase: "\u0425\u043E\u0440\u043E\u0448\u0438\u0439 \u0432\u044B\u0431\u043E\u0440."
+    purchasedPhrase: "\u0421\u043F\u0430\u0441\u0438\u0431\u043E \u0437\u0430 \u043F\u043E\u043A\u0443\u043F\u043A\u0443!"
+    choices:
+    - choiceText: "\u041A\u0443\u043F\u0438\u0442\u044C"
+      nextLineIndex: -1
+      shopListIndex: -1
+    - choiceText: "\u0412\u0435\u0440\u043D\u0443\u0442\u044C\u0441\u044F \u043A \u0442\u043E\u0432\u0430\u0440\u0430\u043C"
+      nextLineIndex: -1
+      shopListIndex: 0
+  sellerAnimations:
+    sellerObjectName: ShopKeeper
+    animator: {fileID: 0}
+    greetingState: Greeting
+    talkState: Talk
+    thankYouState: ThankYou
+    farewellState: Farewell
+    greetingClip: {fileID: 7400000, guid: 4e2c8139c4710214e96131c228f161c2, type: 2}
+    talkClip: {fileID: 7400000, guid: a15c2017386c2b14d86ac2af90370791, type: 2}
+    thankYouClip: {fileID: 7400000, guid: a4c8594ae43374c4a866711114ddbfa5, type: 2}
+    farewellClip: {fileID: 7400000, guid: bd12db4e2de8b5f4ebd6e3a4c5883ce0, type: 2}
+  shopExitPhrase: "\u0414\u043E \u0441\u043A\u043E\u0440\u043E\u0433\u043E!"
+  weaponDescriptions:
+  - weapon: {fileID: 11400000, guid: 0211d921431c40b3868313d2ad8df3db, type: 2}
+    description: "\u041A\u0447\u0430\u0443!"
+  - weapon: {fileID: 11400000, guid: 9bfdd23d25a7406ab743e372da8c09a0, type: 2}
+    description: "\u041D\u0430\u043F\u043E\u043C\u0438\u043D\u0430\u0435\u0442 \u043C\u043D\u0435 \u043E \u0447\u0435\u043C \u0442\u043E \u0431\u043E\u043B\u0435\u0435 \u043A\u0432\u0430\u0434\u0440\u0430\u0442\u043D\u043E\u043C \u0447\u0435\u043C \u044D\u0442\u043E\u0442 \u043C\u0438\u0440... \u041D\u0435  \u0432\u0430\u0436\u043D\u043E."
+  - weapon: {fileID: 11400000, guid: c2a24bc4c880473eafde9262f6e9d929, type: 2}
+    description: "\u0425\u0410\u041E\u0421! \u0425\u0410\u041E\u0421!"
+  - weapon: {fileID: 11400000, guid: b3a90835ed7e444eb86c8f35a07a7af2, type: 2}
+    description: "\u041A\u0430\u043A \u043E\u043D\u043E  \u0432\u043E\u043E\u0431\u0449\u0435  \u043C\u043E\u0436\u0435\u0442 \u043E\u0442\u0441\u043A\u0430\u043A\u0438\u0432\u0430\u0442\u044C \u0435\u0441\u043B\u0438 \u044D\u0442\u043E \u043E\u0433\u0440\u043E\u043C\u043D\u043E\u0435 \u043B\u0435\u0437\u0432\u0438\u0435 \u0432 \u0432\u0438\u0434\u0435 \u0434\u0438\u0441\u043A\u0430?"
+  - weapon: {fileID: 11400000, guid: 4bb507e24d51419e98e2242c15997b54, type: 2}
+    description: "\u041F\u04213 \u0438 \u043A\u043E\u0438\u0448\u0438 \u0444\u0443\u043C\u043E \u0432 \u043A\u043E\u043C\u043F\u043B\u0435\u043A\u0442 \u041D\u0415 \u0418\u0414\u0415\u0422!"

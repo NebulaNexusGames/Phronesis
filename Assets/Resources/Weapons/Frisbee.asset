@@ -1,0 +1,62 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c5e82954d85a4cf29103e5d5ea986512, type: 3}
+  m_Name: Frisbee
+  m_EditorClassIdentifier: 
+  weaponName: Frisbee
+  kind: 2
+  icon: {fileID: 0}
+  cooldown: 10
+  swingDuration: 0.36666667
+  swingArcDegrees: 90
+  swingReach: 0.2
+  faceMovementDirection: 1
+  hammerJump: 0
+  hammerJumpVelocity: 0
+  projectilePrefab: {fileID: 1964353977039314996, guid: 50675de232b32a047ae1ad4f5b54f769, type: 3}
+  projectileReleaseDelay: 0.31666666
+  projectileSpeed: 12
+  projectileScale: 0.32
+  minThrowSpeed: 0
+  maxThrowSpeed: 0
+  maxHoldTime: 0
+  allowBounce: 1
+  returnToOwner: 0
+  lifetime: 10
+  spinAxis: {x: 0, y: 0, z: 1}
+  spinSpeed: 900
+  arcGravity: 0
+  damage: 1
+  hitImpulse: 2
+  attackAnimationDuration: 0.36666667
+  swordUpAnimationDuration: 0.5
+  swordDownAnimationDuration: 1
+  hammerStartDuration: 0.5
+  hammerFallingDuration: 0.5833333
+  hammerAttackDuration: 0.33333334
+  shockwaveDelayAfterAnimation: 1.5
+  shockwavePrefab: {fileID: 0}
+  acidCloudPrefab: {fileID: 0}
+  acidCloudCount: 18
+  boomerangDistance: 12
+  maxSlamDamage: 8
+  slamDamagePerSecond: 8
+  weaponPrefab: {fileID: 321967369363082195, guid: 9edb69faeb5eb9247bba7a82531e27af, type: 3}
+  mountPoint: WeaponMount
+  localPosition: {x: 0.35, y: 0, z: 0}
+  localEulerAngles: {x: 0, y: 0, z: 0}
+  localScale: {x: 0.42, y: 0.42, z: 0.42}
+  animatorTrigger: Frisbee
+  visual:
+    SetMaterialColor: 0
+    tintProperty: _Color
+    tintColor: {r: 1, g: 1, b: 1, a: 1}

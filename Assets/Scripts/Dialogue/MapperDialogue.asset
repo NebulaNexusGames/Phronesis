@@ -1,0 +1,91 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c18f48e9d9453264da9a421bcfdceab6, type: 3}
+  m_Name: MapperDialogue
+  m_EditorClassIdentifier: 
+  npcName: "Картограф"
+  playerName: "Игрок"
+  npcPortrait: {fileID: 0}
+  playerPortrait: {fileID: 0}
+  npcVoice: {fileID: 0}
+  playerVoice: {fileID: 0}
+  isShop: 1
+  startIndex: 0
+  lines:
+  - isPlayerSpeaking: 0
+    endDialogueOnThisLine: 0
+    nextLineIndex: -1
+    showShopList: 1
+    shopListIndex: 0
+    nodeId: mapper_greeting
+    nodePosition: {x: 0, y: 0}
+    text: "А, путники! Я картограф этих земель. Карты, локаторы и волшебные маяки — всё у меня."
+    npcPortraitOverride: {fileID: 0}
+    playerPortraitOverride: {fileID: 0}
+    npcNameOverride: 
+    playerNameOverride: 
+    npcVoiceOverride: {fileID: 0}
+    playerVoiceOverride: {fileID: 0}
+    choices: []
+  shopLists:
+  - nodeId: mapper_shop
+    nodePosition: {x: 0, y: 0}
+    items:
+    - price: 25
+      purchaseIndex: 0
+    - price: 100
+      purchaseIndex: 0
+    - price: 50
+      purchaseIndex: 0
+  purchases:
+  - nodeId: mapper_purchase
+    nodePosition: {x: 0, y: 0}
+    selectedPhrase: ""
+    purchasedPhrase: ""
+    choices:
+    - choiceText: "Купить"
+      nextLineIndex: -1
+      shopListIndex: -1
+    - choiceText: "Вернуться к товарам"
+      nextLineIndex: -1
+      shopListIndex: 0
+  sellerAnimations:
+    sellerObjectName: Mapper
+    animator: {fileID: 0}
+    greetingState: Greeting
+    talkState: Talk
+    thankYouState: ThankYou
+    farewellState: Farewell
+    greetingClip: {fileID: 0}
+    talkClip: {fileID: 0}
+    thankYouClip: {fileID: 0}
+    farewellClip: {fileID: 0}
+  shopExitPhrase: "Берегите себя. Без карты здесь легко заблудиться."
+  weaponDescriptions: []
+  fixedItems:
+  - itemId: map
+    displayName: "Карта"
+    description: "Говорят первые карты начали рисовать по приказу некого клавишного инструмента с ножками. Филгрейты его прогоняли а когда он ушел филгрейты начали самовоспломинятся каждое утро... Интересная история но кажется неканоничной. ты же не горишь каждое утро ведь так?"
+    price: 25
+    icon: {fileID: 0}
+  - itemId: locator
+    displayName: "Локатор"
+    description: "Неизвестное изобретение. откуда оно в этом мире? Ладно оно будет в любом случае полезным."
+    price: 100
+    icon: {fileID: 0}
+  - itemId: beacon
+    displayName: "Волшебный маяк"
+    description: "Оно было бесполезным но я внес некоторые правки."
+    price: 50
+    icon: {fileID: 0}
+  voiceItemDescriptions: 0
+  shopExitNode: mapper_farewell

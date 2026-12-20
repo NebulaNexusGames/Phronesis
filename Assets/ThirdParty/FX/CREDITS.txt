@@ -1,0 +1,29 @@
+﻿Combat FX and sounds in Assets/Resources/FX are CC0/public-domain assets.
+
+Audio files are real downloaded releases, not generated or synthesized locally:
+
+- plinkfx release v0.3.0 (WAV/OGG):
+  https://github.com/maximilianfeix/plinkfx/releases/download/v0.3.0/plinkfx-wav-ogg.zip
+  License (CC0 1.0): https://github.com/maximilianfeix/plinkfx/blob/main/LICENSE-SOUNDS
+  Used for sword swing/hit, knife stab, hammer swing, throw whoosh, body impact,
+  player hurt, acid throw/splash, poison cloud loop (bubble-1), broken bottle
+  landing (glass-break-2), projectile flight loop (wind-loop-1), solid impact
+  (thud-1), metal impact (metal-clang-2) and shockwave.
+  Shield/parry clips from the same CC0 release: ignite-1 (blue star), success-1
+  (perfect green star), sword-clash-1 (normal parry) and crit-1 (perfect parry).
+- Kenney RPG Audio: https://kenney.nl/assets/rpg-audio (CC0 1.0) - knifeSlice.ogg
+- Kenney Impact Sounds: https://kenney.nl/assets/impact-sounds (CC0 1.0) - impactMining_000.ogg
+
+Visuals:
+
+- Kenney Light Masks: https://kenney.nl/assets/light-masks (CC0 1.0) - ring_a.png
+- Kenney Particle Pack: https://kenney.nl/assets/particle-pack (CC0 1.0)
+  - slash_04.png: high-resolution white sword bracket wave (ShockwaveSlash.png)
+    and directional white hit slash (HitSlash.png, currently unused)
+  - Debris.png: plain white square primitive, tinted at runtime for physical shards
+  - spark_04.png: dash/projectile trail (Spark.png)
+  - flare_01.png: legacy/unused feedback sprite
+  - star_01.png: blue/green parry star marker (ParryStar.png), tinted at runtime
+
+No attribution is required for CC0 assets. License copies are available in
+C:\Temp\opencode\assets3 on the development machine.

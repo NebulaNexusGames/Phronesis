@@ -1,0 +1,331 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+/// <summary>
+/// Движущийся объект: идёт по вейпоинтам 0 → 1 → ... → последний.
+/// Включение зависит от набора рычагов/кнопок. Если включён таймер, все они
+/// должны быть активированы за отведённое время, иначе сбрасываются обратно.
+/// </summary>
+public class MovingWaypointObject : MonoBehaviour
+{
+    [Header("Движение")]
+    [SerializeField] private Transform[] waypoints;
+    [SerializeField] private float speed = 3f;
+    [SerializeField] private bool loopMovement = true;
+    [SerializeField] private float arriveDistance = 0.05f;
+
+    [Header("Условие включения")]
+    [Tooltip("Если рычагов/кнопок нет, объект стартует по этому флагу.")]
+    [SerializeField] private bool startActiveWithoutActivators;
+    [Tooltip("Требовать активировать ВСЕ рычаги/кнопки за время таймера.")]
+    [SerializeField] private bool requireAllWithinTimer;
+    [SerializeField] private float timerDuration = 5f;
+    [SerializeField] private MonoBehaviour[] activators;
+
+    [Header("Звук движения")]
+    [Tooltip("Одноразовый звук в начале движения. Пусто — без звука.")]
+    [SerializeField] private string moveStartSound = "ElevatorStart";
+    [Tooltip("Зацикленный звук во время движения. Пусто — без петли (двери, рычаги).")]
+    [SerializeField] private string moveLoopSound = "ElevatorLoop";
+    [Tooltip("Одноразовый звук в конце движения. Пусто — без звука.")]
+    [SerializeField] private string moveStopSound;
+    [SerializeField] private float moveStartVolume = 0.55f;
+    [SerializeField] private float moveLoopVolume = 0.3f;
+    [SerializeField] private float moveStopVolume = 0.45f;
+    [SerializeField] private float moveLoopMaxDistance = 30f;
+
+    public bool IsMoving { get; private set; }
+    public bool TimerRunning => timerActive;
+    public float TimerRemaining => timerRemaining;
+
+    private static int movingCount;
+    private bool countedMoving;
+
+    /// <summary>True while any platform, door or lever is travelling.</summary>
+    public static bool AnyMoving => movingCount > 0;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetMovingRegistry() => movingCount = 0;
+
+    private void OnEnable()
+    {
+        if (IsMoving && !countedMoving)
+        {
+            countedMoving = true;
+            movingCount++;
+        }
+    }
+
+    private void OnDisable()
+    {
+        if (!countedMoving) return;
+        countedMoving = false;
+        movingCount = Mathf.Max(0, movingCount - 1);
+    }
+
+    private IPuzzleActivator[] gates = System.Array.Empty<IPuzzleActivator>();
+    private Rigidbody body;
+    private int currentWaypoint;
+    private bool timerActive;
+    private float timerRemaining;
+    private bool suppressGateCallback;
+    private AudioSource moveLoop;
+    private GameObject moveLoopHost;
+
+    private void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        gates = ResolveGates();
+        for (int i = 0; i < gates.Length; i++)
+            gates[i].StateChanged += OnGateStateChanged;
+    }
+
+    private void Start()
+    {
+        IsMoving = false;
+        Evaluate();
+    }
+
+    private void OnDestroy()
+    {
+        // Awake may never have run (the object was destroyed/never activated
+        // before its first enable), which used to throw every scene unload.
+        if (gates != null)
+        {
+            for (int i = 0; i < gates.Length; i++)
+            {
+                if (gates[i] != null) gates[i].StateChanged -= OnGateStateChanged;
+            }
+        }
+        StopTimer();
+    }
+
+    private void Update()
+    {
+        if (timerActive)
+        {
+            timerRemaining -= Time.deltaTime;
+            if (timerRemaining <= 0f) OnTimerExpired();
+        }
+    }
+
+    private void FixedUpdate()
+    {
+        // Platforms and the characters riding them are simulated in the same
+        // fixed step. Moving in Update let a fast lift advance between physics
+        // steps and lose the player standing on it.
+        if (IsMoving) Move(Time.fixedDeltaTime);
+    }
+
+    private IPuzzleActivator[] ResolveGates()
+    {
+        if (activators == null || activators.Length == 0) return new IPuzzleActivator[0];
+
+        List<IPuzzleActivator> result = new List<IPuzzleActivator>(activators.Length);
+        for (int i = 0; i < activators.Length; i++)
+        {
+            IPuzzleActivator gate = activators[i] as IPuzzleActivator;
+            if (gate != null) result.Add(gate);
+        }
+        return result.ToArray();
+    }
+
+    private void OnGateStateChanged(bool activated)
+    {
+        if (suppressGateCallback) return;
+        Evaluate();
+    }
+
+    private void Evaluate()
+    {
+        if (gates.Length == 0)
+        {
+            SetMoving(startActiveWithoutActivators);
+            return;
+        }
+
+        bool all = AllActivated();
+        if (!requireAllWithinTimer)
+        {
+            StopTimer();
+            SetMoving(all);
+            return;
+        }
+
+        if (all)
+        {
+            StopTimer();
+            SetMoving(true);
+            return;
+        }
+
+        if (AnyActivated())
+        {
+            if (!timerActive) StartTimer();
+        }
+        else
+        {
+            StopTimer();
+            SetMoving(false);
+        }
+    }
+
+    private bool AllActivated()
+    {
+        for (int i = 0; i < gates.Length; i++)
+            if (gates[i] == null || !gates[i].IsActivated) return false;
+        return true;
+    }
+
+    private bool AnyActivated()
+    {
+        for (int i = 0; i < gates.Length; i++)
+            if (gates[i] != null && gates[i].IsActivated) return true;
+        return false;
+    }
+
+    private void StartTimer()
+    {
+        timerActive = true;
+        timerRemaining = Mathf.Max(0.1f, timerDuration);
+    }
+
+    private void StopTimer()
+    {
+        if (!timerActive) return;
+        timerActive = false;
+        timerRemaining = 0f;
+    }
+
+    private void OnTimerExpired()
+    {
+        StopTimer();
+        SetMoving(false);
+
+        suppressGateCallback = true;
+        for (int i = 0; i < gates.Length; i++)
+        {
+            if (gates[i] != null && gates[i].IsActivated)
+                gates[i].SetActivated(false, true);
+        }
+        suppressGateCallback = false;
+    }
+
+    private void SetMoving(bool moving)
+    {
+        if (IsMoving == moving) return;
+        IsMoving = moving;
+
+        if (moving && !countedMoving)
+        {
+            countedMoving = true;
+            movingCount++;
+        }
+        else if (!moving && countedMoving)
+        {
+            countedMoving = false;
+            movingCount = Mathf.Max(0, movingCount - 1);
+        }
+
+        if (!IsMoving)
+        {
+            StopMoveLoop();
+            if (!string.IsNullOrEmpty(moveStopSound))
+                GameSfx.PlayAt(transform.position, moveStopSound, moveStopVolume);
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(moveStartSound))
+            GameSfx.PlayAt(transform.position, moveStartSound, moveStartVolume);
+        StartMoveLoop();
+
+        currentWaypoint = 0;
+        if (waypoints == null || waypoints.Length == 0) return;
+        currentWaypoint = ClosestWaypoint(transform.position);
+    }
+
+    private void StartMoveLoop()
+    {
+        if (string.IsNullOrEmpty(moveLoopSound)) return;
+
+        if (moveLoop != null)
+        {
+            if (!moveLoop.isPlaying) moveLoop.Play();
+            return;
+        }
+
+        if (moveLoopHost == null)
+        {
+            moveLoopHost = new GameObject("GameSfxLoop_Platform");
+            moveLoopHost.transform.SetParent(transform, false);
+        }
+        moveLoop = GameSfx.AttachLoop(moveLoopHost, moveLoopSound,
+            moveLoopVolume, 1f, moveLoopMaxDistance);
+    }
+
+    private void StopMoveLoop()
+    {
+        if (moveLoop != null && moveLoop.isPlaying) moveLoop.Stop();
+    }
+
+    private int ClosestWaypoint(Vector3 from)
+    {
+        int best = 0;
+        float bestSqr = float.MaxValue;
+        for (int i = 0; i < waypoints.Length; i++)
+        {
+            if (waypoints[i] == null) continue;
+            float sqr = (waypoints[i].position - from).sqrMagnitude;
+            if (sqr < bestSqr)
+            {
+                bestSqr = sqr;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Moves the platform to a saved point without playing movement sounds, and
+    /// retargets the next waypoint from there. Used when a save is applied.
+    /// </summary>
+    public void RestorePosition(Vector3 position)
+    {
+        if (body == null) body = GetComponent<Rigidbody>();
+
+        if (body != null) body.position = position;
+        else transform.position = position;
+
+        if (waypoints != null && waypoints.Length > 0)
+            currentWaypoint = ClosestWaypoint(position);
+    }
+
+    private void Move(float dt)
+    {
+        if (waypoints == null || waypoints.Length == 0) return;
+        if (currentWaypoint < 0 || currentWaypoint >= waypoints.Length) return;
+
+        Transform point = waypoints[currentWaypoint];
+        if (point == null) return;
+
+        Vector3 target = point.position;
+        Vector3 current = body != null ? body.position : transform.position;
+        Vector3 next = Vector3.MoveTowards(current, target, speed * dt);
+
+        if (body != null && body.isKinematic) body.MovePosition(next);
+        else if (body != null) body.position = next;
+        else transform.position = next;
+
+        if ((next - target).sqrMagnitude > arriveDistance * arriveDistance) return;
+
+        currentWaypoint++;
+        if (currentWaypoint < waypoints.Length) return;
+
+        if (loopMovement) currentWaypoint = 0;
+        else
+        {
+            currentWaypoint = waypoints.Length - 1;
+            SetMoving(false);
+        }
+    }
+}

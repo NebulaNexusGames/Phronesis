@@ -1,0 +1,62 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c5e82954d85a4cf29103e5d5ea986512, type: 3}
+  m_Name: Scythe
+  m_EditorClassIdentifier: 
+  weaponName: Scythe
+  kind: 4
+  icon: {fileID: 0}
+  cooldown: 0.6
+  swingDuration: 0.41666666
+  swingArcDegrees: 120
+  swingReach: 0.3
+  faceMovementDirection: 1
+  hammerJump: 0
+  hammerJumpVelocity: 0
+  projectilePrefab: {fileID: 6553439008398651827, guid: 876cf43c28e501f4780292dc90ef000b, type: 3}
+  projectileReleaseDelay: 0.31666666
+  projectileSpeed: 15
+  projectileScale: 0.24
+  minThrowSpeed: 0
+  maxThrowSpeed: 0
+  maxHoldTime: 0
+  allowBounce: 0
+  returnToOwner: 1
+  lifetime: 10
+  spinAxis: {x: 1, y: 0, z: 0}
+  spinSpeed: 720
+  arcGravity: 0
+  damage: 2
+  hitImpulse: 2
+  attackAnimationDuration: 0.41666666
+  swordUpAnimationDuration: 0.5
+  swordDownAnimationDuration: 1
+  hammerStartDuration: 0.5
+  hammerFallingDuration: 0.5833333
+  hammerAttackDuration: 0.33333334
+  shockwaveDelayAfterAnimation: 1.5
+  shockwavePrefab: {fileID: 0}
+  acidCloudPrefab: {fileID: 0}
+  acidCloudCount: 18
+  boomerangDistance: 24
+  maxSlamDamage: 8
+  slamDamagePerSecond: 8
+  weaponPrefab: {fileID: 8882206769866166773, guid: 42f711ef11e9a3542bb039d7906e91d3, type: 3}
+  mountPoint: WeaponMount
+  localPosition: {x: 0.35, y: 0, z: 0}
+  localEulerAngles: {x: 0, y: 0, z: 0}
+  localScale: {x: 0.28, y: 0.28, z: 0.28}
+  animatorTrigger: Scythe
+  visual:
+    SetMaterialColor: 0
+    tintProperty: _Color
+    tintColor: {r: 1, g: 1, b: 1, a: 1}

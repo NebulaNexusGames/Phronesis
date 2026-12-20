@@ -1,0 +1,83 @@
+# ==========================================
+# Unity 6 (6000.x) .gitignore
+# ==========================================
+
+# --- Папки, которые генерируются редактором ---
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]serSettings/
+/[Mm]emoryCaptures/
+/[Rr]ecords/
+
+# --- Файлы настроек и кэша ---
+*.pid
+*.meta
+*.pid.meta
+*.csproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.unityproj
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb
+*.sdf
+*.cachefile
+
+# --- Файлы сборки и экспорта ---
+*.apk
+*.aab
+*.unitypackage
+*.app
+*.dmg
+*.exe
+*.msi
+
+# --- Папки плагинов и ассетов ---
+/[Aa]ssets/[Aa]sset[Ss]tore[Tt]ools*
+/[Aa]ssets/[Pp]lugins/PluginDebugger*
+/[Ee]xported[Oo]bj/
+/[Aa]ssets/StreamingAssets/aa.meta
+/[Aa]ssets/StreamingAssets/aa/
+
+# --- IDE и редакторы кода ---
+.vs/
+.vsconfig
+.idea/
+*.csproj
+*.sln
+
+# --- Android / iOS специфика ---
+.gradle/
+.launchpad/
+launchpad-html/
+
+# --- Прочее ---
+sysinfo.txt
+Crashlytics/
+crashlytics-build.properties
+*.bc
+[Aa]utogeneratedByUWP/
+stylecop.json
+
+# --- macOS ---
+.DS_Store
+.AppleDouble
+.Spotlight-V100
+.Trashes
+
+# --- Windows ---
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/

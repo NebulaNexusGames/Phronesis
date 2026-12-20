@@ -1,0 +1,314 @@
+using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
+
+[DefaultExecutionOrder(-200)]
+public class MergeController : MonoBehaviour
+{
+    [Header("Персонажи")]
+    [SerializeField] private CharacterBody love;
+    [SerializeField] private CharacterBody blu;
+    [SerializeField] private CharacterBody rose;
+
+    [Header("Здоровье")]
+    [SerializeField] private PlayerHealth playerHealth;
+
+    [Header("Настройки слияния")]
+    [SerializeField] private KeyCode mergeKey = KeyCode.F;
+    [SerializeField] private float splitSeparation = 0.35f;
+    [SerializeField] private float touchTolerance = 0.05f;
+
+    public bool IsMerged { get; private set; } = true;
+
+    public static MergeController Instance { get; private set; }
+
+    /// <summary>
+    /// Merge and UnMerge are authored clips of about 2.5 s. While one of them
+    /// plays it owns the party: input is ignored and the merged/split shape is
+    /// only swapped on the exact frame the clip ends.
+    /// </summary>
+    private enum Transition { None, Merging, Splitting }
+
+    private Transition transition;
+    private float transitionTimer;
+    private Vector3 splitOrigin;
+
+    /// <summary>True while the Merge or UnMerge clip owns the party.</summary>
+    public bool IsTransitioning => transition != Transition.None;
+
+    /// <summary>Слияние запрещено, если хоть одна половинка мертва (0 ХП).</summary>
+    public bool CanMerge
+    {
+        get
+        {
+            if (playerHealth == null) return true;
+            return playerHealth.BluHp > 0 && playerHealth.RoseHp > 0;
+        }
+    }
+
+    public CharacterBody Love => love;
+    public CharacterBody Blu => blu;
+    public CharacterBody Rose => rose;
+
+    private void Awake()
+    {
+        Instance = this;
+        ResolveReferences();
+    }
+
+    private void Start()
+    {
+        Instance = this;
+        if (playerHealth == null)
+            playerHealth = FindAnyObjectByType<PlayerHealth>();
+        ApplyState(true);
+    }
+
+    /// <summary>
+    /// The character prefabs were swapped during the model update, which cleared
+    /// the serialized Blu/Rose links. Re-bind them by hierarchy name so split,
+    /// merge and the death fallback keep working even on an older scene.
+    /// </summary>
+    private void ResolveReferences()
+    {
+        if (love == null) love = FindBody("Love");
+        if (blu == null) blu = FindBody("Blu");
+        if (rose == null) rose = FindBody("Rose");
+    }
+
+    private CharacterBody FindBody(string childName)
+    {
+        Transform child = transform.Find(childName);
+        if (child != null)
+        {
+            CharacterBody direct = child.GetComponent<CharacterBody>();
+            if (direct != null) return direct;
+        }
+
+        CharacterBody[] bodies = GetComponentsInChildren<CharacterBody>(true);
+        for (int i = 0; i < bodies.Length; i++)
+            if (bodies[i] != null && bodies[i].gameObject.name == childName) return bodies[i];
+        return null;
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
+    }
+
+    private static bool Pressed(KeyCode legacy
+#if ENABLE_INPUT_SYSTEM
+        , Key sys
+#endif
+    )
+    {
+        try { if (Input.GetKeyDown(legacy)) return true; } catch (System.InvalidOperationException) { }
+#if ENABLE_INPUT_SYSTEM
+        var kb = Keyboard.current;
+        if (kb != null) { var c = kb[sys]; if (c != null && c.wasPressedThisFrame) return true; }
+#endif
+        return false;
+    }
+
+    private void Update()
+    {
+        if (transition != Transition.None)
+        {
+            TickTransition();
+            return;
+        }
+
+        if (DialogueUI.IsDialogueBlockingInput || GameFlow.InputBlocked) return;
+        if (DeathRunMode.Active) return;
+
+        if (!PlayerInput.MergePressed()) return;
+
+        // A building transition owns the party. Splitting mid-walk would leave
+        // one body outside the route (and could soft-lock the trigger).
+        if (AnyScripted()) return;
+
+        if (IsMerged)
+        {
+            // The boss arena needs the merged Love form: only it carries the
+            // shield, and parrying is the sole way to damage the boss.
+            if (!BossArena.BossFightActive) Split();
+        }
+        else if (CanMerge && blu != null && rose != null && blu.Touches(rose, touchTolerance))
+        {
+            Merge();
+        }
+    }
+
+    public bool AnyScripted()
+    {
+        if (love != null && love.scriptedMove) return true;
+        if (blu != null && blu.scriptedMove) return true;
+        if (rose != null && rose.scriptedMove) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Animated split: Love plays the authored UnMerge clip, and the separate
+    /// Blu and Rose only appear on the frame it ends. Selected with F.
+    /// </summary>
+    public void Split()
+    {
+        if (DeathRunMode.Active) return;
+        if (AnyScripted() || transition != Transition.None) return;
+        if (!IsMerged || love == null || blu == null || rose == null) return;
+
+        splitOrigin = love.Position;
+        float duration = PlayUnmergeOn(love);
+        if (duration <= 0f)
+        {
+            CompleteSplit();
+            return;
+        }
+
+        transition = Transition.Splitting;
+        transitionTimer = duration;
+        HoldBody(love, duration);
+    }
+
+    /// <summary>
+    /// Immediate split used by forced deaths (TakeDamage, KillInstant, crush).
+    /// Those paths kill a half on the same frame, so the party cannot spend the
+    /// UnMerge clip merged while the body that must die is still hidden.
+    /// </summary>
+    public void ForceSplit()
+    {
+        transition = Transition.None;
+        transitionTimer = 0f;
+
+        if (AnyScripted() || !IsMerged || love == null) return;
+        // A scene with only Love (death walk) cannot split: there are no halves
+        // to hand the body to, and hiding Love would leave nothing on screen.
+        if (blu == null || rose == null) return;
+
+        splitOrigin = love.Position;
+        CompleteSplit();
+    }
+
+    /// <summary>
+    /// Animated merge: the two bodies vanish into Love, which plays the authored
+    /// Merge clip. Selected only when Blu and Rose touch.
+    /// </summary>
+    private void Merge()
+    {
+        if (!CanMerge || AnyScripted() || transition != Transition.None || IsMerged) return;
+        if (love == null || blu == null || rose == null) return;
+
+        Vector3 middle = (blu.Position + rose.Position) * 0.5f;
+        ApplyState(true);
+        love.Teleport(middle);
+
+        float duration = PlayMergeOn(love);
+        if (duration <= 0f) return;
+
+        transition = Transition.Merging;
+        transitionTimer = duration;
+        HoldBody(love, duration);
+    }
+
+    private void TickTransition()
+    {
+        transitionTimer -= Time.deltaTime;
+        if (transitionTimer > 0f) return;
+
+        if (transition == Transition.Splitting) CompleteSplit();
+        else CompleteMerge();
+    }
+
+    private void CompleteSplit()
+    {
+        transition = Transition.None;
+        transitionTimer = 0f;
+        if (!IsMerged || love == null) return;
+
+        // The UnMerge clip leaves the two halves inside Love's model. Put the
+        // separate bodies exactly there, so the hand-off does not visibly pop.
+        // The halves live under Model, so their world positions already respect
+        // the character's facing.
+        Vector3 bluPos = splitOrigin + new Vector3(-splitSeparation, 0f, 0f);
+        Vector3 rosePos = splitOrigin + new Vector3(splitSeparation, 0f, 0f);
+        Transform model = love.transform.Find("Model");
+        Transform bluHalf = model != null ? model.Find("Blu") : null;
+        Transform roseHalf = model != null ? model.Find("Rose") : null;
+        if (bluHalf != null) bluPos = bluHalf.position;
+        if (roseHalf != null) rosePos = roseHalf.position;
+
+        float facing = love.FacingDirection;
+        ApplyState(false);
+
+        if (blu != null)
+        {
+            blu.Teleport(bluPos);
+            blu.FaceTowards(new Vector3(facing, 0f, 0f));
+        }
+        if (rose != null)
+        {
+            rose.Teleport(rosePos);
+            rose.FaceTowards(new Vector3(facing, 0f, 0f));
+        }
+    }
+
+    private void CompleteMerge()
+    {
+        transition = Transition.None;
+        transitionTimer = 0f;
+        EndMergeOn(love);
+    }
+
+    /// <summary>
+    /// Holds the body still for the whole clip: no walking, jumping, dashing or
+    /// turning until the authored Merge/UnMerge motion is over. The clip length
+    /// is used, not a hand-tuned value.
+    /// </summary>
+    private static void HoldBody(CharacterBody body, float duration)
+    {
+        if (body == null) return;
+        body.StopForAttack(duration + 0.05f);
+        body.LockFacingFor(duration + 0.05f);
+    }
+
+    private static float PlayUnmergeOn(CharacterBody body)
+    {
+        PlayerAnimator animator = body == null ? null : body.GetComponent<PlayerAnimator>();
+        return animator != null ? animator.PlayUnmerge() : 0f;
+    }
+
+    private static float PlayMergeOn(CharacterBody body)
+    {
+        PlayerAnimator animator = body == null ? null : body.GetComponent<PlayerAnimator>();
+        return animator != null ? animator.PlayMerge() : 0f;
+    }
+
+    private static void EndMergeOn(CharacterBody body)
+    {
+        PlayerAnimator animator = body == null ? null : body.GetComponent<PlayerAnimator>();
+        if (animator != null) animator.EndMergePose();
+    }
+
+    private void ApplyState(bool merged)
+    {
+        IsMerged = merged;
+        // Scenes that only contain Love (the death walk) have no halves to
+        // activate. Applying the state must never throw there, or the death
+        // scene would log a NullReferenceException on every entry.
+        if (love != null) love.SetActiveState(merged);
+        if (blu != null) blu.SetActiveState(!merged);
+        if (rose != null) rose.SetActiveState(!merged);
+    }
+
+    /// <summary>
+    /// Restores the merged/split shape from a save without playing the merge or
+    /// split animation and without requiring a touch.
+    /// </summary>
+    public void RestoreMergedState(bool merged)
+    {
+        transition = Transition.None;
+        transitionTimer = 0f;
+        ApplyState(merged);
+    }
+}
