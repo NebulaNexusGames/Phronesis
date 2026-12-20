@@ -39,10 +39,25 @@ public class Corpse : MonoBehaviour
     private Vector3 mobBounceVelocity;
     private float mobBounceTimer;
     private float mobBounceCooldown;
-    // Simple frog-spit arc: parabola driven here instead of mob bounce timers.
-    private Vector3 spitVelocity;
+    // Simple frog-spit arc (ordinary frog only): one visible parabola from the
+    // frog's mouth to a pre-checked floor point on her gameplay Z lane.
+    private float spitStartCenterX;
+    private float spitEndCenterX;
+    private float spitStartCenterZ;
+    private float spitStartBottomY;
+    private float spitEndBottomY;
+    private float spitViewZ;
+    private float spitLandZ;
+    private float spitArcHeight = 3.8f;
+    private float spitDuration = 1.3f;
     private float spitTimer;
+    private float spitElapsed;
     private bool noMobBounce;
+    private Vector3 bodyCenterOffset;
+
+    // Single animated rig copied from the fallen character; reused on later deaths
+    // so corpse GameObjects never accumulate extra "Model" copies.
+    private Transform runtimeModel;
 
     // Collider the body landed on and the corpse position in that collider's
     // local space. Re-applying the local point every frame makes the corpse
@@ -83,7 +98,7 @@ public class Corpse : MonoBehaviour
         support = null;
         enabled = true;
         spitTimer = 0f;
-        spitVelocity = Vector3.zero;
+        spitElapsed = 0f;
 
         if (!TryMeasureBottom(out bottomOffset) || !TryFindFloor(out floorY))
         {
@@ -113,16 +128,24 @@ public class Corpse : MonoBehaviour
         mobBounceTimer = 0.75f;
         mobBounceCooldown = 0f;
         spitTimer = 0f;
-        spitVelocity = Vector3.zero;
+        spitElapsed = 0f;
         noMobBounce = false;
     }
 
     /// <summary>
-    /// Simple short spit used by the ordinary frog: one smooth parabola that
-    /// lands on the first floor touched while descending, with no bouncing off
-    /// nearby mobs and no mid-air snap when the death clip switches to idle.
+    /// Ordinary frog spit only: one clear parabola out of the frog's open mouth,
+    /// flying along the camera side of her silhouette so her opaque meshes never
+    /// hide the body, then landing flush on the real floor on the frog's gameplay
+    /// Z lane and holding CorpseIdle until revived. DeathCorpse plays from frame 0
+    /// during the first ~0.58s (tumbling out of her mouth into CorpseIdle); never
+    /// use CorpseIdle.length as a timer (that pose clip has zero stop time).
+    /// startReference: x = start body-center world X at her mouth opening along
+    /// spit direction, y = mouth world height, z = start body-center world Z.
+    /// landingReference: x = desired landing body-center world X, z = gameplay
+    /// lane Z on which to land. Call after BeginDeath so DeathCorpse is at t=0.
     /// </summary>
-    public void EjectSimple(Vector3 velocity, float maxFlightTime = 1.3f)
+    public void EjectSimple(Vector3 startReference, Vector3 landingReference,
+        float duration = 1.3f, float arcHeight = 3.8f)
     {
         EnsurePhysics();
         enabled = true;
@@ -133,12 +156,67 @@ public class Corpse : MonoBehaviour
         floorCollider = null;
         mobBounceVelocity = Vector3.zero;
         mobBounceTimer = 0f;
-        mobBounceCooldown = Mathf.Max(1f, maxFlightTime) + 1f;
+        mobBounceCooldown = Mathf.Max(1f, duration) + 3f;
         resnapTimer = 0f;
         noMobBounce = true;
-        spitVelocity = new Vector3(velocity.x, velocity.y, 0f);
-        spitTimer = Mathf.Max(0.05f, maxFlightTime);
-        TryMeasureBottom(out bottomOffset);
+
+        spitStartCenterX = startReference.x;
+        spitStartCenterZ = startReference.z;
+        float landCenterX = landingReference.x;
+        spitLandZ = landingReference.z;
+        // Main Camera sits at Z = -15 looking along +Z: smaller Z is closer to the
+        // camera than the frog's gameplay lane and her opaque body.
+        spitViewZ = spitLandZ - 3.6f;
+
+        float travelDir = landCenterX >= spitStartCenterX ? 1f : -1f;
+        float probeOriginY = Mathf.Max(startReference.y, landingReference.y) + 4f;
+        // Floor probes run on spitLandZ (the frog's lane), skip CrystalFrog and
+        // bodies inside the helpers, and reject roofs high above mouth level.
+        float maxFloorSurfaceY = startReference.y + 1.5f;
+
+        bool foundStartFloor = TryFindSpitFloor(spitStartCenterX, spitLandZ, probeOriginY, maxFloorSurfaceY, out float startFloorY);
+        bool foundLandFloor = TryFindSpitFloor(landCenterX, spitLandZ, probeOriginY, maxFloorSurfaceY, out float endFloorY);
+        float resolvedEndCenterX = landCenterX;
+        if (!foundLandFloor)
+        {
+            // Try slightly closer to the frog in case landX is past a ledge edge.
+            float altX = spitStartCenterX + travelDir * Mathf.Min(4.5f, Mathf.Abs(landCenterX - spitStartCenterX));
+            if (TryFindSpitFloor(altX, spitLandZ, probeOriginY, maxFloorSurfaceY, out float altFloorY))
+            {
+                resolvedEndCenterX = altX;
+                endFloorY = altFloorY;
+            }
+            else if (foundStartFloor)
+            {
+                endFloorY = startFloorY;
+            }
+            else
+            {
+                endFloorY = startReference.y - 2f;
+            }
+        }
+
+        spitEndCenterX = resolvedEndCenterX;
+        if (!foundStartFloor)
+            startFloorY = endFloorY;
+        spitEndBottomY = endFloorY;
+
+        spitDuration = Mathf.Max(0.35f, duration);
+        spitArcHeight = Mathf.Max(0.5f, arcHeight);
+        spitElapsed = 0f;
+        spitTimer = spitDuration;
+
+        // DeathCorpse frame 0 was already applied by BeginDeath. Start with the
+        // soles on the real floor (never below it) and body center at mouth height,
+        // so the body visibly bursts out of her mouth area on the first frame.
+        bodyCenterOffset = Vector3.zero;
+        if (!TryMeasureBottom(out bottomOffset)) bottomOffset = -2.5f;
+        float halfHeight = Mathf.Max(0.5f, bodyHeight * 0.5f);
+        spitStartBottomY = Mathf.Max(startFloorY, startReference.y - halfHeight);
+        transform.position = new Vector3(
+            spitStartCenterX - bodyCenterOffset.x,
+            spitStartBottomY - bottomOffset,
+            spitStartCenterZ - bodyCenterOffset.z);
     }
 
     /// <summary>
@@ -174,12 +252,22 @@ public class Corpse : MonoBehaviour
 
         revivePlaying = false;
         corpseIdle = false;
+        falling = false;
+        hasFloor = false;
+        fallSpeed = 0f;
+        support = null;
+        floorCollider = null;
+        mobBounceVelocity = Vector3.zero;
+        mobBounceTimer = 0f;
+        mobBounceCooldown = 0f;
+        resnapTimer = 0f;
         spitTimer = 0f;
-        spitVelocity = Vector3.zero;
+        spitElapsed = 0f;
         noMobBounce = false;
         deathRemaining = ClipLength(deathState, deathFallbackDuration);
 
         PlayState(deathState);
+        TryMeasureBottom(out bottomOffset);
 
         // A zero-length death clip has nothing to wait for; go straight to idle.
         if (deathRemaining <= 0f) ShowIdle();
@@ -187,30 +275,84 @@ public class Corpse : MonoBehaviour
 
     private void EnsureModel(Transform sourceModel, bool replaceExistingModel)
     {
-        if (sourceModel == null) return;
         Transform existingModel = transform.Find("Model");
-        if (existingModel != null && !replaceExistingModel) return;
 
-        // The corpse clips animate the Model root itself (local position,
-        // rotation and scale), so the corpse must use the same rig the clips
-        // were authored on. An authored static corpse mesh would neither
-        // animate nor survive the animation's local-position track; keep it
-        // hidden and put the fallen character's own Model in its place.
-        if (existingModel != null)
+        if (sourceModel != null)
         {
-            existingModel.name = "Model (authored)";
-            existingModel.gameObject.SetActive(false);
-        }
+            // Hide the scene-authored Model once and work on one clean copy of
+            // the fallen character's real rig. Scene-authored corpse Models are
+            // missing on Rose in some scenes, rig-less (only Circles) in others,
+            // or have an old scale/pivot offset; they never play the corpse clips.
+            if (existingModel != null && existingModel != runtimeModel)
+            {
+                existingModel.name = "Model (authored)";
+                existingModel.gameObject.SetActive(false);
+            }
 
-        Transform copy = Instantiate(sourceModel, transform, false);
-        copy.name = "Model";
-        copy.localPosition = sourceModel.localPosition;
-        copy.localRotation = sourceModel.localRotation;
-        copy.localScale = sourceModel.localScale;
-        // The frog hides the captured character's Model while it is in the mouth.
-        // A character that dies in there would otherwise spawn an inactive copy
-        // and the thrown corpse would be invisible.
-        copy.gameObject.SetActive(true);
+            Transform authored = transform.Find("Model (authored)");
+            if (authored != null && authored != runtimeModel)
+                authored.gameObject.SetActive(false);
+
+            if (runtimeModel == null)
+            {
+                Transform copy = Instantiate(sourceModel, transform, false);
+                copy.name = "Model";
+                runtimeModel = copy;
+            }
+
+            // Critical: MouthDamageTrigger and KillCharacter's "Catch" clip leave
+            // Model with a 90-degree Y rotation (and sometimes mirrored X scale)
+            // on the captured body, and none of DeathCorpse/CorpseIdle/CorpseRevive
+            // animates the Model node itself — only Model/AttackPivot children.
+            // Reset Model and AttackPivot to their neutral bind transform so the
+            // corpse plays the authored lying/falling/revive poses cleanly.
+            runtimeModel.localPosition = Vector3.zero;
+            runtimeModel.localRotation = Quaternion.identity;
+
+            float rootScaleY = Mathf.Abs(transform.lossyScale.y);
+            float modelWorldScaleY = Mathf.Abs(sourceModel.lossyScale.y);
+            float uniformScale = rootScaleY > 0.001f && modelWorldScaleY > 0.001f
+                ? modelWorldScaleY / rootScaleY
+                : Mathf.Abs(sourceModel.localScale.y);
+            if (uniformScale < 0.01f) uniformScale = 1f;
+            runtimeModel.localScale = new Vector3(uniformScale, uniformScale, uniformScale);
+
+            // The frog hides the character's Model via SetActive(false), and
+            // KillCharacter deactivates the body; the copy must be active.
+            runtimeModel.gameObject.SetActive(true);
+
+            Transform pivot = runtimeModel.Find("AttackPivot");
+            if (pivot != null)
+            {
+                pivot.localPosition = Vector3.zero;
+                pivot.localRotation = Quaternion.identity;
+                pivot.localScale = Vector3.one;
+                pivot.gameObject.SetActive(true);
+                for (int i = 0; i < pivot.childCount; i++)
+                    pivot.GetChild(i).gameObject.SetActive(true);
+            }
+
+            // Cloak pendulum physics would overwrite cloak cubes in LateUpdate
+            // after the Animator and drag them around while the body lies still.
+            CloakPhysics[] cloakPhysics = runtimeModel.GetComponentsInChildren<CloakPhysics>(true);
+            for (int i = 0; i < cloakPhysics.Length; i++)
+            {
+                if (cloakPhysics[i] != null) cloakPhysics[i].enabled = false;
+            }
+        }
+        else
+        {
+            if (runtimeModel != null)
+            {
+                runtimeModel.localPosition = Vector3.zero;
+                runtimeModel.localRotation = Quaternion.identity;
+                runtimeModel.gameObject.SetActive(true);
+            }
+            else if (existingModel != null)
+            {
+                existingModel.gameObject.SetActive(true);
+            }
+        }
     }
 
     /// <summary>
@@ -228,13 +370,16 @@ public class Corpse : MonoBehaviour
 
     private void EnsureAnimator(RuntimeAnimatorController controller)
     {
+        // The Animator must sit on the corpse root itself: clip paths are
+        // "Model/AttackPivot/...". Putting it on a child Model would break paths.
         if (animator == null) animator = GetComponent<Animator>();
-        if (animator == null) animator = GetComponentInChildren<Animator>(true);
         if (animator == null) animator = gameObject.AddComponent<Animator>();
 
         if (controller != null && animator.runtimeAnimatorController != controller)
             animator.runtimeAnimatorController = controller;
 
+        animator.enabled = true;
+        animator.speed = 1f;
         // The corpse can lie outside the camera while the timer still has to run.
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
         animator.applyRootMotion = false;
@@ -297,8 +442,8 @@ public class Corpse : MonoBehaviour
     private void OnEnable()
     {
         // A scene-authored corpse can be enabled directly; a runtime-added one
-        // gets this after AddComponent. BeginFall is safe to call twice.
-        if (!falling) BeginFall();
+        // gets this after AddComponent. Never restart BeginFall mid-spit.
+        if (!falling && spitTimer <= 0f) BeginFall();
     }
 
     private void Update()
@@ -404,35 +549,91 @@ public class Corpse : MonoBehaviour
     {
         float dt = Time.deltaTime;
         spitTimer -= dt;
+        spitElapsed += dt;
 
-        spitVelocity.y -= fallGravity * dt;
-        Vector3 next = transform.position + spitVelocity * dt;
-        // Stay on the gameplay depth the arc started on.
-        next.z = transform.position.z;
-        transform.position = next;
-        TryMeasureBottom(out bottomOffset);
+        float u = Mathf.Clamp01(spitElapsed / Mathf.Max(0.05f, spitDuration));
+        float nextCenterX = Mathf.Lerp(spitStartCenterX, spitEndCenterX, u);
 
-        // Land only while descending, on real level floor. TryFindFloor skips
-        // mobs, characters and triggers, so the frog itself is never a floor.
-        if (spitVelocity.y <= 0f && TryFindFloor(out float y))
+        // Parabola of the visible bottom of the body: starts near her mouth height,
+        // rises over her snout and lands flush on the real floor (at u=1 arcBottomY
+        // == spitEndBottomY == landing floor). Measuring offsets every frame keeps
+        // the transition DeathCorpse -> CorpseIdle smooth without a vertical pop.
+        float arcBottomY = Mathf.Lerp(spitStartBottomY, spitEndBottomY, u) +
+            spitArcHeight * 4f * u * (1f - u);
+
+        // Hold the camera-side pass depth while crossing her silhouette and glide
+        // back to her gameplay Z lane only once the body is past her snout, so it
+        // lands and can be revived on the exact lane the characters walk on.
+        const float outEnd = 0.1f;
+        const float crossEnd = 0.58f;
+        float currentCenterZ;
+        if (u < outEnd)
         {
-            float bottom = transform.position.y + bottomOffset;
-            if (bottom <= y + floorSnapDistance)
+            currentCenterZ = Mathf.Lerp(spitStartCenterZ, spitViewZ,
+                Mathf.SmoothStep(0f, 1f, u / outEnd));
+        }
+        else if (u <= crossEnd)
+        {
+            currentCenterZ = spitViewZ;
+        }
+        else
+        {
+            float laneBlend = Mathf.Clamp01((u - crossEnd) / (1f - crossEnd));
+            currentCenterZ = Mathf.Lerp(spitViewZ, spitLandZ,
+                Mathf.SmoothStep(0f, 1f, laneBlend));
+        }
+
+        if (!TryMeasureBottom(out bottomOffset)) bottomOffset = -2.5f;
+        transform.position = new Vector3(
+            nextCenterX - bodyCenterOffset.x,
+            arcBottomY - bottomOffset,
+            currentCenterZ - bodyCenterOffset.z);
+
+        if (u >= 1f || (u > 0.5f && arcBottomY <= spitEndBottomY + floorSnapDistance))
+        {
+            spitTimer = 0f;
+            resnapTimer = 0f;
+            // Body bottom and center are already at (spitEndCenterX, spitEndBottomY,
+            // spitLandZ); Land() runs SnapToFloor + BindSupport for a flush rest.
+            transform.position = new Vector3(
+                spitEndCenterX - bodyCenterOffset.x,
+                spitEndBottomY - bottomOffset,
+                spitLandZ - bodyCenterOffset.z);
+            Land();
+        }
+    }
+
+    private bool TryFindSpitFloor(float worldX, float worldZ, float probeOriginY, float maxSurfaceY, out float y)
+    {
+        y = 0f;
+        float top = Mathf.Max(probeOriginY, maxSurfaceY + 0.5f);
+        Vector3 origin = new Vector3(worldX, top, worldZ);
+        float range = Mathf.Max(5f, groundProbeDistance) + Mathf.Max(0f, top - maxSurfaceY);
+
+        RaycastHit[] hits = Physics.RaycastAll(
+            origin, Vector3.down, range, groundMask, QueryTriggerInteraction.Ignore);
+        float bestY = float.NegativeInfinity;
+        bool found = false;
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Collider collider = hits[i].collider;
+            if (collider == null) continue;
+            if (collider.transform == transform || collider.transform.IsChildOf(transform)) continue;
+            if (collider.GetComponentInParent<CharacterBody>() != null) continue;
+            if (collider.GetComponentInParent<Corpse>() != null) continue;
+            if (collider.GetComponentInParent<MobHealth>() != null) continue;
+            // The frog's own BoxCollider and mouth trigger boxes are not a floor.
+            if (collider.GetComponentInParent<CrystalFrog>() != null) continue;
+            if (hits[i].point.y > maxSurfaceY + 0.01f) continue;
+            if (hits[i].point.y > bestY)
             {
-                spitTimer = 0f;
-                spitVelocity = Vector3.zero;
-                Land();
-                return;
+                bestY = hits[i].point.y;
+                found = true;
             }
         }
 
-        // Safety cap (e.g. spat over a pit): plain vertical drop to the floor.
-        if (spitTimer <= 0f)
-        {
-            spitTimer = 0f;
-            spitVelocity = Vector3.zero;
-            BeginFall();
-        }
+        if (found) y = bestY;
+        return found;
     }
 
     private void TickFall()
@@ -558,6 +759,7 @@ public class Corpse : MonoBehaviour
         if (!found) return false;
         offset = bounds.min.y - transform.position.y;
         bodyHeight = bounds.size.y;
+        bodyCenterOffset = bounds.center - transform.position;
         promptAnchorOffset = new Vector3(bounds.center.x, bounds.max.y + 0.45f, bounds.center.z) - transform.position;
         return true;
     }
@@ -601,6 +803,8 @@ public class Corpse : MonoBehaviour
             if (collider.GetComponentInParent<CharacterBody>() != null) continue;
             if (collider.GetComponentInParent<Corpse>() != null) continue;
             if (collider.GetComponentInParent<MobHealth>() != null) continue;
+            // The frog herself is never the floor a corpse lies on.
+            if (collider.GetComponentInParent<CrystalFrog>() != null) continue;
             if (hits[i].point.y > maxSurfaceY) continue;
 
             // Highest valid surface: the nearest floor the body can rest on.

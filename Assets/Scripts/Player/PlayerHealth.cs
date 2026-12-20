@@ -112,13 +112,38 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     }
 
     public void EjectCorpse(CharacterBody caughtBody, CharacterBody fallenBody, Vector3 velocity,
-        Vector3 ejectionPosition, bool simpleArc = false)
+        Vector3 ejectionPosition, bool simpleArc = false, Vector3 landingPosition = default)
     {
         if (caughtBody == null || fallenBody == null || deadBody != fallenBody) return;
         // A tongue can catch the merged Love body while damage kills one of its
         // halves. In every other case the caught and fallen bodies must match.
         bool caughtMergedBody = merge != null && caughtBody == merge.Love;
         if (caughtBody != fallenBody && !caughtMergedBody) return;
+
+        if (simpleArc)
+        {
+            // Ordinary frog spit only: always run a fresh corpse setup and
+            // DeathCorpse right now, even when Update already consumed
+            // corpseQueued or an older corpse GO is still active on the floor.
+            // Otherwise BeginDeath never replays and the body stays in idle.
+            corpseQueued = true;
+            corpseTimer = 0f;
+            HandleCorpseSpawn(true);
+            if (activeCorpse == null) return;
+
+            activeCorpse.transform.rotation = Quaternion.identity;
+            activeCorpse.transform.position = ejectionPosition;
+            Corpse frogCorpse = activeCorpse.GetComponent<Corpse>();
+            if (frogCorpse == null) frogCorpse = activeCorpse.AddComponent<Corpse>();
+            // EjectSimple runs last so neither BeginFall nor BeginDeath can
+            // reset its arc timer, noMobBounce or falling=false after it.
+            frogCorpse.EjectSimple(ejectionPosition, landingPosition);
+
+            Collider frogCorpseCollider = activeCorpse.GetComponent<Collider>();
+            if (frogCorpseCollider != null) frogCorpseCollider.enabled = true;
+            return;
+        }
+
         // The normal Update may have consumed the queue before the frog's
         // synchronous death callback runs. Re-arm only when this exact death
         // still owns the corpse, then force its spawn below.
@@ -149,10 +174,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (model != null) model.gameObject.SetActive(true);
         Corpse corpse = activeCorpse.GetComponent<Corpse>();
         if (corpse == null) corpse = activeCorpse.AddComponent<Corpse>();
-        if (simpleArc)
-            corpse.EjectSimple(velocity);
-        else
-            corpse.Eject(velocity);
+        corpse.Eject(velocity);
         Collider corpseCollider = activeCorpse.GetComponent<Collider>();
         if (corpseCollider != null) corpseCollider.enabled = true;
     }

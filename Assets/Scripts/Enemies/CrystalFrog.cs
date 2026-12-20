@@ -1254,13 +1254,25 @@ public void OnMouthOpened()
 
         if (!isMother)
         {
-            // Ordinary frog: corpse starts right at the frog (mouth height, on
-            // the frog's gameplay Z lane) and flies in a short parabola forward
-            // out of it, then lies still on the floor until revived.
-            float startY = MouthWorld().y;
-            Vector3 launchPosition = new Vector3(transform.position.x, startY, transform.position.z);
-            Vector3 launchVelocity = new Vector3(direction * 4.2f, 4.8f, 0f);
-            grabbedHp.EjectCorpse(caughtBody, fallenBody, launchVelocity, launchPosition, true);
+            // Ordinary frog only (isMother == false): corpse bursts out of her open
+            // mouth along her facing direction, flies in one clear arc on the
+            // camera side of her silhouette and lands lying on the real floor on
+            // her gameplay Z lane, where the survivor can revive it.
+            Vector3 frogRoot = transform.position;
+            Vector3 mouth = MouthWorld();
+            // spitStart = initial body-center world position: at mouth height,
+            // 1.3m forward along her facing direction (at her mouth opening) and
+            // 3m toward Main Camera on Z (in front of her front body plane) so
+            // frog meshes never hide the body on frame 0. EjectSimple sets the
+            // soles onto startFloorY (>= real floor on frog's lane) and flies to
+            // spitLanding.x on frog's lane Z (landingReference.z).
+            Vector3 spitStart = new Vector3(
+                frogRoot.x + direction * 1.3f,
+                mouth.y,
+                mouth.z - 3.0f);
+            Vector3 spitLanding = new Vector3(frogRoot.x + direction * 6.4f, frogRoot.y, frogRoot.z);
+            // simpleArc uses position targets (velocity is unused on this path).
+            grabbedHp.EjectCorpse(caughtBody, fallenBody, Vector3.zero, spitStart, true, spitLanding);
             return;
         }
 
