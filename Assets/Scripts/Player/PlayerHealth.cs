@@ -112,7 +112,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     }
 
     public void EjectCorpse(CharacterBody caughtBody, CharacterBody fallenBody, Vector3 velocity,
-        Vector3 ejectionPosition)
+        Vector3 ejectionPosition, bool simpleArc = false)
     {
         if (caughtBody == null || fallenBody == null || deadBody != fallenBody) return;
         // A tongue can catch the merged Love body while damage kills one of its
@@ -149,7 +149,10 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (model != null) model.gameObject.SetActive(true);
         Corpse corpse = activeCorpse.GetComponent<Corpse>();
         if (corpse == null) corpse = activeCorpse.AddComponent<Corpse>();
-        corpse.Eject(velocity);
+        if (simpleArc)
+            corpse.EjectSimple(velocity);
+        else
+            corpse.Eject(velocity);
         Collider corpseCollider = activeCorpse.GetComponent<Collider>();
         if (corpseCollider != null) corpseCollider.enabled = true;
     }

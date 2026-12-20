@@ -749,9 +749,9 @@ MonoBehaviour:
   motherHeightMult: 1.6
   motherDistanceMult: 1.5
   senseRange: 14
-  dashTrailInterval: 0.045
-  dashTrailLifetime: 0.22
-  dashTrailSize: 0.32
+  dashTrailInterval: 0.03
+  dashTrailLifetime: 0.4
+  dashTrailSize: 0.65
   tongueRange: 7
   tongueLine: {fileID: 0}
   tonguePoint: {fileID: 2967179786906002123}

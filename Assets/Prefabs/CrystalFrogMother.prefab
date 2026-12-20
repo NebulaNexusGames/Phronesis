@@ -757,9 +757,9 @@ MonoBehaviour:
   motherAttackJumpHoverTime: 0.75
   motherAttackJumpDropSpeed: 20
   senseRange: 14
-  dashTrailInterval: 0.045
-  dashTrailLifetime: 0.22
-  dashTrailSize: 0.32
+  dashTrailInterval: 0.03
+  dashTrailLifetime: 0.4
+  dashTrailSize: 0.9
   tongueRange: 7
   tongueLine: {fileID: 0}
   tonguePoint: {fileID: 4728678806316927766}

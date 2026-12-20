@@ -36,9 +36,14 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     [SerializeField] private float motherDashSpeed = 22f;
     [SerializeField] private float motherDashDuration = 0.55f;
     [SerializeField] private float dashCooldown = 4f;
-    [SerializeField] private float dashTrailInterval = 0.045f;
-    [SerializeField] private float dashTrailLifetime = 0.22f;
-    [SerializeField] private float dashTrailSize = 0.32f;
+    [SerializeField] private float dashTrailInterval = 0.03f;
+    [SerializeField] private float dashTrailLifetime = 0.4f;
+    [SerializeField] private float dashTrailSize = 0.65f;
+
+    [Header("Трейл прыжка атаки (только у матери)")]
+    [SerializeField] private float motherJumpTrailInterval = 0.04f;
+    [SerializeField] private float motherJumpTrailLifetime = 0.5f;
+    [SerializeField] private float motherJumpTrailSize = 1f;
 
     [Header("Зрение и дальность")]
     [SerializeField] private float senseRange = 14f;
@@ -192,6 +197,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     private float dashTimer;
     private float dashCooldownTimer;
     private float dashTrailTimer;
+    private float motherJumpTrailTimer;
     private bool dashing;
     private bool attackJump;
     private float attackJumpApex;
@@ -881,7 +887,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
             body.linearVelocity = new Vector3(tongueBusy ? 0f : vx, body.linearVelocity.y, 0f);
 
         if (attackJump && isJumping)
+        {
+            TickMotherJumpTrail(dt);
             TickMotherAttackJump(dt);
+        }
 
         float faceX = vx;
         if (!IsPulling())
@@ -1242,12 +1251,23 @@ public void OnMouthOpened()
     {
         if (grabbedHp == null || caughtBody == null || fallenBody == null) return;
         float direction = facingRight ? 1f : -1f;
-        // Anchor the spit to the exact body that died. MouthWorld can be on a
-        // different 3D depth/offset than the half after ForceSplit, and the old
-        // long high-speed bounce could carry a reviveable corpse out of the map.
-        Vector3 launchPosition = fallenBody.Position + Vector3.right * direction * 1.15f + Vector3.up * 0.2f;
-        Vector3 launchVelocity = new Vector3(direction * 4.5f, 3.5f, 0f);
-        grabbedHp.EjectCorpse(caughtBody, fallenBody, launchVelocity, launchPosition);
+
+        if (!isMother)
+        {
+            // Ordinary frog: corpse starts right at the frog (mouth height, on
+            // the frog's gameplay Z lane) and flies in a short parabola forward
+            // out of it, then lies still on the floor until revived.
+            float startY = MouthWorld().y;
+            Vector3 launchPosition = new Vector3(transform.position.x, startY, transform.position.z);
+            Vector3 launchVelocity = new Vector3(direction * 4.2f, 4.8f, 0f);
+            grabbedHp.EjectCorpse(caughtBody, fallenBody, launchVelocity, launchPosition, true);
+            return;
+        }
+
+        // Mother keeps her existing corpse spit.
+        Vector3 motherLaunchPosition = fallenBody.Position + Vector3.right * direction * 1.15f + Vector3.up * 0.2f;
+        Vector3 motherLaunchVelocity = new Vector3(direction * 4.5f, 3.5f, 0f);
+        grabbedHp.EjectCorpse(caughtBody, fallenBody, motherLaunchVelocity, motherLaunchPosition);
     }
 
     private void RebindCaptureToSurvivor(CharacterBody survivor)
@@ -1655,6 +1675,7 @@ public void OnMouthOpened()
         float plannedDistance = Mathf.Clamp(targetDistance + 0.4f, 0.8f, JumpDistance());
         Hop(dir, plannedDistance);
         attackJump = isJumping;
+        motherJumpTrailTimer = 0f;
         if (attackJump)
         {
             Vector3 velocity = body.linearVelocity;
@@ -1758,6 +1779,34 @@ public void OnMouthOpened()
         attackJumpApexLocked = false;
         attackJumpHovering = false;
         attackJumpHoverTimer = 0f;
+        motherJumpTrailTimer = 0f;
+    }
+
+    private void TickMotherJumpTrail(float dt)
+    {
+        if (!isMother) return;
+        motherJumpTrailTimer -= dt;
+        if (motherJumpTrailTimer > 0f) return;
+
+        Vector3 position = TrailSpawnPosition(BodyCenter());
+        // While hovering Mother is pinned to one point; scatter squares slightly
+        // so they do not stack into a single square at her center.
+        Vector2 jitter = Random.insideUnitCircle * 0.55f;
+        position.x += jitter.x;
+        position.y += jitter.y;
+
+        GameplayFx.SpawnTrail(position, new Color(1f, 0.06f, 0.06f, 0.95f),
+            motherJumpTrailSize, motherJumpTrailLifetime, "Debris");
+        motherJumpTrailTimer = Mathf.Max(0.02f, motherJumpTrailInterval) *
+                               Mathf.Max(1f, GamePerformanceBudget.TrailIntervalScale);
+    }
+
+    // Places squares toward the camera from the frog's front surface so its own
+    // 3D mesh (several meters deep) does not hide them behind opaque depth.
+    private Vector3 TrailSpawnPosition(Vector3 center)
+    {
+        float z = selfCollider != null ? selfCollider.bounds.min.z - 0.5f : center.z - 2f;
+        return new Vector3(center.x, center.y, z);
     }
 
     private MotherAttack NextMotherAttack()
@@ -1804,7 +1853,7 @@ public void OnMouthOpened()
         dashTrailTimer -= dt;
         if (dashTrailTimer <= 0f)
         {
-            GameplayFx.SpawnTrail(BodyCenter() + Vector3.back * 0.45f,
+            GameplayFx.SpawnTrail(TrailSpawnPosition(BodyCenter()),
                 new Color(1f, 0.06f, 0.06f, 0.95f), dashTrailSize, dashTrailLifetime, "Debris");
             dashTrailTimer = Mathf.Max(0.02f, dashTrailInterval) *
                              Mathf.Max(1f, GamePerformanceBudget.TrailIntervalScale);
