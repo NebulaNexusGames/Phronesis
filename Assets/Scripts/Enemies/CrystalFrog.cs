@@ -1206,6 +1206,14 @@ public void OnMouthOpened()
                 : grabbedHp.RoseHp > 0 ? merge.Rose : null;
             if (survivor != null && survivor.gameObject.activeInHierarchy)
             {
+                // ForceSplit hands the halves over at Love's tongue position,
+                // but the freshly activated survivor can still sit on a stale
+                // prefab spot there. Put it exactly where the split belongs so
+                // the mouth trigger keeps seeing it, then spit only the corpse.
+                Vector3 capturedAt = grabbedRb != null ? grabbedRb.position
+                                     : grabbedBody != null ? grabbedBody.Position
+                                        : tongueTip;
+                merge.PlaceHalvesAt(capturedAt);
                 EjectPlayerCorpse(merge.Love, fallenBody);
                 RebindCaptureToSurvivor(survivor);
                 return;
@@ -1246,7 +1254,6 @@ public void OnMouthOpened()
     {
         if (survivor == null) return;
         bool wasInsideMouth = victimInsideMouth;
-        Vector3 heldPosition = survivor.Position;
         CharacterBody oldBody = grabbedBody;
         Rigidbody oldRb = grabbedRb;
         Collider oldCollider = grabbedCollider;
@@ -1259,8 +1266,12 @@ public void OnMouthOpened()
             Physics.IgnoreCollision(selfCollider, oldCollider, false);
 
         // ForceSplit already placed the living half beside the old Love body.
-        // Keep that authored split position; teleporting it to the tongue's old
-        // rigidbody position could send the survivor along Love's stale root.
+        // Keep that split spot, but make sure it is the tongue's current grab
+        // position: teleporting the survivor to the stale rigidbody root of the
+        // Love prefab could send it across the level and kill it instantly.
+        Vector3 heldPosition = grabbedRb != null ? grabbedRb.position : survivor.Position;
+        survivor.Teleport(heldPosition);
+        if (grabbedRb != null) grabbedRb.linearVelocity = Vector3.zero;
         grabbedBody = survivor;
         grabbedRb = survivor.GetComponent<Rigidbody>();
         grabbedCollider = survivor.ActiveCollider;
