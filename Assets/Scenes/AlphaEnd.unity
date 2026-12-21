@@ -46380,37 +46380,6 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 560252200}
   m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
---- !u!1 &560948916
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 560948917}
-  m_Layer: 0
-  m_Name: BossPoint
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!4 &560948917
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 560948916}
-  serializedVersion: 2
-  m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
-  m_LocalPosition: {x: -1530.5, y: 246.9, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children: []
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &563088648
 GameObject:
   m_ObjectHideFlags: 0
@@ -58892,52 +58861,6 @@ Transform:
   - {fileID: 1391284085}
   m_Father: {fileID: 57054221}
   m_LocalEulerAnglesHint: {x: 13.989, y: 3.687, z: -36.861}
---- !u!1 &699414385
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 699414387}
-  - component: {fileID: 699414386}
-  m_Layer: 0
-  m_Name: '[LightShafts]'
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!114 &699414386
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 699414385}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: cffe2f0fcd8184b4da0eccca5cbd121a, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::LightShafts
-  authoredBeams: []
-  bandSpeed: 0.35
---- !u!4 &699414387
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 699414385}
-  serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children: []
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &700183863
 GameObject:
   m_ObjectHideFlags: 0
@@ -67820,7 +67743,7 @@ AudioSource:
   serializedVersion: 4
   OutputAudioMixerGroup: {fileID: 0}
   m_audioClip: {fileID: 0}
-  m_Resource: {fileID: 8300000, guid: 451aa7da4e8615e40aa4c0800b53287d, type: 3}
+  m_Resource: {fileID: 8300000, guid: 5ca2fcb8b83b4bf41853ab2e10b248aa, type: 3}
   m_PlayOnAwake: 1
   m_Volume: 0.18
   m_Pitch: 1
@@ -81023,6 +80946,8 @@ MonoBehaviour:
   logoDegreesPerSecond: 26
   menuScene: Menu
   endFadeSeconds: 3
+  skipFadeSeconds: 0.85
+  skipArmDelay: 0.5
 --- !u!1 &976387922
 GameObject:
   m_ObjectHideFlags: 0
@@ -182663,5 +182588,3 @@ SceneRoots:
   - {fileID: 1099073617}
   - {fileID: 1039413179}
   - {fileID: 810047273}
-  - {fileID: 699414387}
-  - {fileID: 560948917}

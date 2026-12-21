@@ -12,14 +12,11 @@ EditorBuildSettings:
     path: Assets/Scenes/Menu.unity
     guid: 5c2a49eca554f274094e02e3b58bf635
   - enabled: 1
-    path: Assets/Scenes/Death.unity
-    guid: 5e08e07da11396d4a91657090b059791
-  - enabled: 1
-    path: Assets/Scenes/GameTestScene.unity
-    guid: 6f11bc87107e61e43982f24ab5766b2c
-  - enabled: 1
     path: Assets/Scenes/Prototype.unity
     guid: 5c9dcda2a956e514d97cfd5c684a0e72
+  - enabled: 1
+    path: Assets/Scenes/Death.unity
+    guid: 8fac650e560c8f24fa7e264d8900ec36
   - enabled: 1
     path: Assets/Scenes/AlphaEnd.unity
     guid: a4963b4ecc332b446a676225d508575c

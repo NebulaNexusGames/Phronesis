@@ -23478,6 +23478,7 @@ MonoBehaviour:
   startSave: 0
   facing: 1
   interactRadius: 2.6
+  verticalInteractTolerance: 1.5
   toastText: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D"
 --- !u!65 &160098248
 BoxCollider:
@@ -35170,6 +35171,7 @@ MonoBehaviour:
   startSave: 0
   facing: 1
   interactRadius: 2.6
+  verticalInteractTolerance: 1.5
   toastText: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D"
 --- !u!65 &240359272
 BoxCollider:
@@ -42042,6 +42044,7 @@ MonoBehaviour:
   startSave: 0
   facing: 1
   interactRadius: 2.6
+  verticalInteractTolerance: 1.5
   toastText: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D"
 --- !u!65 &288014657
 BoxCollider:
@@ -46484,7 +46487,7 @@ AudioSource:
   serializedVersion: 4
   OutputAudioMixerGroup: {fileID: 0}
   m_audioClip: {fileID: 0}
-  m_Resource: {fileID: 8300000, guid: f55f8b07ba7f71e4fa7d52cfa07df0ab, type: 3}
+  m_Resource: {fileID: 8300000, guid: d1f453aac41b1724ba81065dd7a5cbc0, type: 3}
   m_PlayOnAwake: 1
   m_Volume: 1
   m_Pitch: 1
@@ -157587,6 +157590,7 @@ MonoBehaviour:
   startSave: 0
   facing: 1
   interactRadius: 2.6
+  verticalInteractTolerance: 1.5
   toastText: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D"
 --- !u!65 &1147765107
 BoxCollider:
@@ -177759,7 +177763,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!4 &1296928168
 Transform:
   m_ObjectHideFlags: 0
@@ -261071,8 +261075,8 @@ Transform:
   m_GameObject: {fileID: 1882840878}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -21.5173, y: -387.1286, z: 0}
-  m_LocalScale: {x: 184.82169, y: 468.88132, z: 8.197578}
+  m_LocalPosition: {x: -21.5173, y: -387.1286, z: -4.89439}
+  m_LocalScale: {x: 184.82169, y: 468.88132, z: 17.986387}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 236442245}
@@ -279918,6 +279922,7 @@ MonoBehaviour:
   startSave: 0
   facing: 1
   interactRadius: 2.6
+  verticalInteractTolerance: 1.5
   toastText: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D"
 --- !u!65 &2023889454
 BoxCollider:
@@ -286970,6 +286975,7 @@ MonoBehaviour:
   startSave: 1
   facing: 1
   interactRadius: 2.6
+  verticalInteractTolerance: 1.5
   toastText: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D"
 --- !u!65 &2075082329
 BoxCollider:
