@@ -82,10 +82,12 @@ public class MobHealth : MonoBehaviour
 
     private void OnDrawGizmos()
     {
+#if UNITY_EDITOR
         int displayHp = Application.isPlaying ? hp : maxHp;
         UnityEditor.Handles.Label(
             transform.position + Vector3.up * 0.8f,
             $"HP: {displayHp}/{maxHp}"
         );
+#endif
     }
 }
