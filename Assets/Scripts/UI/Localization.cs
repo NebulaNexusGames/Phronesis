@@ -124,6 +124,31 @@ public static class Localization
         Pair("Нож", "Knife");
         Pair("Пусто", "Empty");
 
+        // ---- Weapon tooltip descriptions & stats ----
+        Pair("+1 урон", "+1 damage");
+        Pair("+2 урона", "+2 damage");
+        Pair("Нельзя использовать за блу", "Cannot be used as Blu");
+        Pair("Нельзя использовать за розу", "Cannot be used as Rose");
+        Pair("В момент удара создается ударная волна которая несется вперед пока не столкнется с чем либо нанеся урон",
+            "When striking, a shockwave is created that travels forward until it hits something, dealing damage");
+        Pair("+1 урон от ударной волны", "+1 shockwave damage");
+        Pair("Нож позволяет делать рывки даже в воздухе. Во время рывка любой кто попадется на пути получит урон. Но остановит владельца",
+            "The knife allows dashing even in midair. During a dash, anyone in its path takes damage, but stops its wielder");
+        Pair("В момент атаки заставляет владельца подлететь. урон накапливается с длительностью полета в атаке.",
+            "On attack, it makes its wielder fly up. Damage builds up with the duration of flight in the attack.");
+        Pair("Урона", "Damage");
+        Pair("При броске пролетает какое то расстояние а после возвращается к владельцу",
+            "When thrown, it flies a certain distance and then returns to its owner");
+        Pair("Проходит сквозь врагов", "Passes through enemies");
+        Pair("При броске отскакивает от любых препятствий.", "When thrown, it bounces off any obstacles.");
+        Pair("+1 доп урон от отскакивания от врагов", "+1 bonus damage from bouncing off enemies");
+        Pair("-1 урон от отскакивания от неодушевленных объектов (Ниже стартового показателя урон не падает)",
+            "-1 damage from bouncing off inanimate objects (Damage never drops below its starting value)");
+        Pair("При броске разбивается если столкнется с чем либо и выпускает облако кислотного дыма",
+            "When thrown, it shatters upon hitting anything and releases a cloud of acid smoke");
+        Pair("+1 урон в секунду от нахождения в дыму", "+1 damage per second while in the smoke");
+        Pair("Наносит урон игроку", "Damages the player");
+
         // ---- Boss HUD ----
         Pair("Меха любовь", "Mecha Love");
         Pair("Меха Розы", "Mecha Rose");
