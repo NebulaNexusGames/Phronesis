@@ -161,8 +161,8 @@ public static class Localization
         // ---- Ending credits ----
         Pair("Спасибо за прохождение Alpha Версии!\nВ будущем все будет куда лучше.",
             "Thanks for playing the Alpha version!\nEverything will be much better in the future.");
-        Pair("Список произведений откуда бралось различное медиа:\nEna\nEna Dream BBQ\nDoors(Roblox)",
-            "Works that provided various media:\nEna\nEna Dream BBQ\nDoors (Roblox)");
+        Pair("Список произведений откуда бралось различное медиа:\nEna\nEna Dream BBQ\nDoors(Roblox)\nOVERCHESS",
+            "Works that provided various media:\nEna\nEna Dream BBQ\nDoors (Roblox)\nOVERCHESS");
         Pair("Список тех частей игры над которыми работала нейросеть:\nКод\nЗвук\nАнимации торговцев",
             "Parts of the game made with the help of AI:\nCode\nSound\nMerchant animations");
         Pair("Если хотите повеселиться\nВ следующем прохождении\nНапишите на клавиатуре фразу\nDevMode",

@@ -18,7 +18,7 @@ public class AlphaEndScreen : MonoBehaviour
     private static readonly string[] Scenarios =
     {
         "Спасибо за прохождение Alpha Версии!\nВ будущем все будет куда лучше.",
-        "Список произведений откуда бралось различное медиа:\nEna\nEna Dream BBQ\nDoors(Roblox)",
+        "Список произведений откуда бралось различное медиа:\nEna\nEna Dream BBQ\nDoors(Roblox)\nOVERCHESS",
         "Список тех частей игры над которыми работала нейросеть:\nКод\nЗвук\nАнимации торговцев",
         "Если хотите повеселиться\nВ следующем прохождении\nНапишите на клавиатуре фразу\nDevMode",
         "Спасибо за прохождение.\nУвидимся в Beta 1"
