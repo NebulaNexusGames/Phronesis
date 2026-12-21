@@ -48,8 +48,10 @@ public static class ParryRegistry
     /// <summary>
     /// Called once on the RMB press frame, before any contact is resolved.
     /// Returns true when at least one parryable shot was close enough to react.
+    /// When armedCollector is given, receives every projectile whose perfect
+    /// marker was lit and armed by THIS press (not by an older press).
     /// </summary>
-    public static bool SignalPress(Vector3 playerPosition, float reach)
+    public static bool SignalPress(Vector3 playerPosition, float reach, HashSet<IParryableProjectile> armedCollector = null)
     {
         if (Active.Count == 0 || reach <= 0f) return false;
 
@@ -63,7 +65,8 @@ public static class ParryRegistry
             if (projectile == null || !projectile.IsWithinReach(playerPosition, reach)) continue;
 
             nearShot = true;
-            projectile.TryArmPerfect();
+            if (projectile.TryArmPerfect() && armedCollector != null)
+                armedCollector.Add(projectile);
         }
         return nearShot;
     }

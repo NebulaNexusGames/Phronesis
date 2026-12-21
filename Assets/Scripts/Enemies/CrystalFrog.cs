@@ -7,8 +7,11 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 {
     private static PhysicsMaterial noStickMaterial;
     public bool IsMother => isMother;
-    // The tongue follows the same parry contract as the authored projectiles.
-    public ParryType tongueParryType = ParryType.NoParry;
+    // Tongue parry mode from prefab: ordinary frog uses Parry (blue star, normal
+    // parry, no perfect window — also enforced by EffectiveTongueParryType), and
+    // Mother uses PerfectParry (green window + perfect parry). Dash has its own
+    // DashParryType: ordinary dash = Parry (parryable), Mother dash = NoParry.
+    public ParryType tongueParryType = ParryType.Parry;
 
     [Header("Режим (true = Матерь кристаляшек)")]
     [SerializeField] private bool isMother;
@@ -87,6 +90,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     [Header("Притягивание жертвы")]
     [SerializeField] private float pullReachRange = 0.5f;
     [SerializeField] private float pullTimeout = 1.5f;
+    [Tooltip("Окно одновременного захвата (с): если несколько лягушек схватили одну жертву за это время, одна случайная тянет её к себе, а остальные отпускают и забывают её.")]
+    [SerializeField] private float grabContestWindow = 0.35f;
+    [Tooltip("На сколько секунд лягушка, отпустившая жертву в пользу другой, забывает про неё и не выбирает её целью.")]
+    [SerializeField] private float forgetVictimDuration = 6f;
 
     [Header("Освобождение спамом WASD")]
     [SerializeField] private int escapePressesRequired = 12;
@@ -258,6 +265,11 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     private bool mouthOpen;
     private float releaseCooldown;
     private float pullStuckTimer;
+    private float grabStartTime = -100f;
+    private CharacterBody forgottenBody;
+    private CrystalRoller forgottenRoller;
+    private Transform forgottenTarget;
+    private float forgottenTimer;
     private bool releasedThisGrab;
     private float openMouthTimer;
 
@@ -756,6 +768,20 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
             releaseCooldown -= dt;
             if (releaseCooldown <= 0f)
                 releasedThisGrab = false;
+        }
+
+        // A frog that had to let this victim go to another frog keeps forgetting
+        // about her for forgetVictimDuration: no target lock and no channeling.
+        if (forgottenTimer > 0f)
+        {
+            forgottenTimer -= dt;
+            if (forgottenTimer <= 0f)
+                ClearForgottenVictim();
+            else if (target != null && TargetMatchesForgotten(target))
+            {
+                target = null;
+                channeling = false;
+            }
         }
 
         senseTimer -= dt;
@@ -1358,14 +1384,28 @@ public void OnMouthOpened()
     }
 
     // --- IParryableProjectile -------------------------------------------------
-    public ParryType ParryType => tongueParryType;
-    public bool PerfectStarLit => tongueParryType == global::ParryType.PerfectParry && perfectStarTimer > 0f;
+    // Ordinary frog (!isMother):
+    //   dash   -> Parry (blue star, parryable on fresh press, no perfect frames)
+    //   tongue -> Parry (normal parry allowed, NO perfect parry frames / green star)
+    // Mother (isMother):
+    //   dash   -> NoParry (never parryable, no parry star, not in ParryRegistry)
+    //   tongue -> tongueParryType (PerfectParry on prefab: blue star + green window)
+    private global::ParryType DashParryType =>
+        isMother ? global::ParryType.NoParry : global::ParryType.Parry;
+
+    private global::ParryType EffectiveTongueParryType =>
+        !isMother && tongueParryType == global::ParryType.PerfectParry
+            ? global::ParryType.Parry
+            : tongueParryType;
+
+    public ParryType ParryType => dashing ? DashParryType : EffectiveTongueParryType;
+    public bool PerfectStarLit => ParryType == global::ParryType.PerfectParry && perfectStarTimer > 0f;
     public bool PerfectArmed { get; private set; }
     public Transform Source => transform;
 
     public bool IsWithinReach(Vector3 playerPosition, float reach)
     {
-        if (tongueParryType == global::ParryType.NoParry || tongueParried || reach <= 0f)
+        if (ParryType == global::ParryType.NoParry || tongueParried || reach <= 0f)
             return false;
         if (tongueState == TongueState.Ready && !dashing) return false;
 
@@ -1391,8 +1431,8 @@ public void OnMouthOpened()
 
     public void ApplyParry(bool perfect)
     {
-        if (tongueParryType == global::ParryType.NoParry) return;
-
+        // Only invoked by PlayerShield after TryParry accepted this hit (already
+        // filtered for NoParry and parry window). Handles both dash and tongue.
         tongueParried = true;
         PerfectArmed = false;
         UnregisterParry();
@@ -1419,11 +1459,20 @@ public void OnMouthOpened()
 
     private void RegisterParry()
     {
-        if (tongueParryType == global::ParryType.NoParry) return;
+        global::ParryType mode = ParryType;
+        if (mode == global::ParryType.NoParry)
+        {
+            // Mother dash (and any NoParry attack) is never registered for parry
+            // and never shows a parry star.
+            UnregisterParry();
+            return;
+        }
+
+        UnregisterParry();
         ParryRegistry.Register(this);
-        if (blueStarFx == null)
-            blueStarFx = GameplayFx.SpawnStar(tongueRoot, ParryableProjectile.BlueStarColor, tongueLifetime + 0.5f);
-        perfectParryPending = tongueParryType == global::ParryType.PerfectParry;
+        float starLife = dashing ? Mathf.Max(0.5f, dashDuration + 0.2f) : tongueLifetime + 0.5f;
+        blueStarFx = GameplayFx.SpawnStar(tongueRoot, ParryableProjectile.BlueStarColor, starLife);
+        perfectParryPending = mode == global::ParryType.PerfectParry;
     }
 
     private void UnregisterParry()
@@ -1449,7 +1498,7 @@ public void OnMouthOpened()
         if (blueStarFx != null)
             blueStarFx.transform.position = new Vector3(mid.x, mid.y, mid.z - 0.35f);
 
-        if (tongueParryType == global::ParryType.PerfectParry && perfectParryPending)
+        if (ParryType == global::ParryType.PerfectParry && perfectParryPending)
         {
             // Light the green marker shortly before impact, not after a fixed
             // share of the tongue's lifetime: a close target is reached long
@@ -1861,7 +1910,8 @@ public void OnMouthOpened()
             && wall.collider != null && wall.collider.GetComponentInParent<CrystalFrog>() == null;
         if (blocked) distance = Mathf.Max(0f, wall.distance - radius * 0.25f);
         body.MovePosition(body.position + new Vector3(dir * distance, 0f, 0f));
-        tongueTip = BodyCenter();
+        tongueRoot = BodyCenter();
+        tongueTip = tongueRoot;
         dashTrailTimer -= dt;
         if (dashTrailTimer <= 0f)
         {
@@ -1883,12 +1933,21 @@ public void OnMouthOpened()
                 if (hp != null)
                 {
                     Vector3 contact = hit.ClosestPoint(origin + Vector3.right * dir * radius);
-                    if (tongueParryType != ParryType.NoParry && PlayerShield.Instance != null &&
+                    // Only the ordinary frog's dash is parryable; Mother's dash
+                    // is never parried (DashParryType is NoParry for Mother).
+                    if (DashParryType != global::ParryType.NoParry && PlayerShield.Instance != null &&
                         PlayerShield.Instance.TryParry(this, contact, transform.position))
+                    {
+                        dashing = false;
+                        UnregisterParry();
+                        body.linearVelocity = new Vector3(0f, body.linearVelocity.y, 0f);
                         return;
+                    }
                     CharacterBody victim = hit.GetComponentInParent<CharacterBody>();
-                    if (victim != null) hp.TakeDamageCharacter(victim, playerBiteDamage, transform.position);
-                    else hp.TakeDamage(playerBiteDamage, transform.position);
+                    // Non-parryable dash (Mother) is not blocked by shield window either.
+                    Vector3 hitSource = DashParryType != global::ParryType.NoParry ? transform.position : Vector3.zero;
+                    if (victim != null) hp.TakeDamageCharacter(victim, playerBiteDamage, hitSource);
+                    else hp.TakeDamage(playerBiteDamage, hitSource);
                     dashHitTarget = true;
                     break;
                 }
@@ -2206,7 +2265,7 @@ public void OnMouthOpened()
             CrystalRoller cr = hit.GetComponentInParent<CrystalRoller>();
             MobHealth mob = isMother ? hit.GetComponentInParent<MobHealth>() : null;
 
-            if (hp != null && hp.gameObject.activeInHierarchy && tongueParryType != global::ParryType.NoParry &&
+            if (hp != null && hp.gameObject.activeInHierarchy && EffectiveTongueParryType != global::ParryType.NoParry &&
                 PlayerShield.Instance != null &&
                 PlayerShield.Instance.TryParry(this, hit.transform.position, transform.position))
             {
@@ -2349,6 +2408,15 @@ public void OnMouthOpened()
         CharacterBody cb = hitCollider != null ? hitCollider.GetComponentInParent<CharacterBody>() : null;
         if (cb == null || (hp != null && cb.GetComponentInParent<PlayerHealth>() != hp))
             cb = FindCharacterBody(hp, hitCollider);
+
+        // Only one frog may hold/pull a victim. Simultaneous grabs go to one
+        // random winner; losers retract their own tongue and forget her.
+        if (!TryClaimVictim(cb, hp, null))
+        {
+            StartRetract();
+            return;
+        }
+
         if (cb != null)
             cb.tongueFrozen = true;
 
@@ -2377,6 +2445,8 @@ public void OnMouthOpened()
             Physics.IgnoreCollision(selfCollider, grabbedCollider, true);
 
         tongueState = TongueState.Pulling;
+        grabStartTime = Time.time;
+        UnregisterParry();
 
         // A new grab starts with a clean escape record and the camera parked at
         // its authored depth, so progress from the previous victim never leaks in.
@@ -2441,6 +2511,13 @@ public void OnMouthOpened()
             return;
         }
 
+        // One frog per victim: simultaneous grabs go to one random frog only.
+        if (!TryClaimVictim(null, null, roller))
+        {
+            StartRetract();
+            return;
+        }
+
         roller.tongueGrabbed = true;
         grabbedIsPlayer = false;
         grabbedRoller = roller;
@@ -2456,6 +2533,8 @@ public void OnMouthOpened()
             Physics.IgnoreCollision(selfCollider, grabbedCollider, true);
 
         tongueState = TongueState.Pulling;
+        grabStartTime = Time.time;
+        UnregisterParry();
     }
 
     private void UpdatePull(float dt)
@@ -2597,7 +2676,11 @@ public void OnMouthOpened()
         return grabbedRoller != null && grabbedRoller.gameObject.activeInHierarchy;
     }
 
-    private void ReleaseGrab(bool victimDied)
+    /// <param name="softRelease">
+    /// True when another frog won this victim and is about to pull her herself:
+    /// detach without kicking, teleporting or launching her away.
+    /// </param>
+    private void ReleaseGrab(bool victimDied, bool softRelease = false)
     {
         pullStuckTimer = 0f;
         Rigidbody releasedBody = grabbedRb;
@@ -2605,7 +2688,7 @@ public void OnMouthOpened()
         CrystalRoller releasedRoller = grabbedRoller;
         if (victimDied && grabbedDeadCharacter == null && grabbedHp != null)
             grabbedDeadCharacter = grabbedHp.DeadCharacter;
-        bool spitPlayer = grabbedIsPlayer && !isMother;
+        bool spitPlayer = grabbedIsPlayer && !isMother && !softRelease;
         float spitDirection = facingRight ? 1f : -1f;
         victimInsideMouth = false;
         if (releasedRoller != null && victimDied && !releasedRoller.gameObject.activeInHierarchy)
@@ -2661,6 +2744,157 @@ public void OnMouthOpened()
         grabbedModelObject = null;
         escapeCameraReturning = true;
         escapeCameraProgress = 0f;
+    }
+
+    // --- Single holder per victim ----------------------------------------------
+
+    private bool IsHoldingVictim(CharacterBody body, PlayerHealth hp, CrystalRoller roller)
+    {
+        if (tongueState != TongueState.Pulling) return false;
+        if (roller != null) return !grabbedIsPlayer && grabbedRoller == roller;
+        if (body != null) return grabbedIsPlayer && grabbedBody == body;
+        return grabbedIsPlayer && grabbedBody == null && hp != null && grabbedHp == hp;
+    }
+
+    /// <summary>
+    /// Decides whether THIS frog may claim/pull a victim right now (true) or must
+    /// stand down (false). One victim is held by at most ONE frog:
+    /// - Nobody else holds her right now: this frog grabs her (true).
+    /// - Someone already has her inside her mouth, or has been pulling her longer
+    ///   than grabContestWindow: this latecomer forgets her and lets go (false).
+    /// - Otherwise grabs are simultaneous: ONE RANDOM frog among current holders
+    ///   and this frog pulls her to herself, and every other frog releases her
+    ///   cleanly and forgets her (losers never kick her away from the winner).
+    /// When this returns false, this frog has NOT grabbed the victim, so the
+    /// caller simply calls StartRetract() on its own tongue.
+    /// </summary>
+    private bool TryClaimVictim(CharacterBody body, PlayerHealth hp, CrystalRoller roller)
+    {
+        if (IsTargetForgotten(body, roller, body != null ? body.transform : roller != null ? roller.transform : null))
+        {
+            ForgetVictim(body, roller);
+            return false;
+        }
+
+        List<CrystalFrog> holders = new List<CrystalFrog>();
+        for (int i = 0; i < FrogRegistry.Count; i++)
+        {
+            CrystalFrog f = FrogRegistry[i];
+            if (f != null && f != this && f.gameObject.activeInHierarchy &&
+                f.IsHoldingVictim(body, hp, roller))
+                holders.Add(f);
+        }
+
+        if (holders.Count == 0)
+        {
+            ClearForgottenVictim();
+            return true;
+        }
+
+        float window = Mathf.Max(0.01f, grabContestWindow);
+        float now = Time.time;
+        for (int i = 0; i < holders.Count; i++)
+        {
+            CrystalFrog h = holders[i];
+            if (h.victimInsideMouth || now - h.grabStartTime > window)
+            {
+                ForgetVictim(body, roller);
+                return false;
+            }
+        }
+
+        // Simultaneous grab: ONE random winner out of (current holders + us).
+        int pick = Random.Range(0, holders.Count + 1);
+        CrystalFrog winner = pick < holders.Count ? holders[pick] : this;
+
+        for (int i = 0; i < holders.Count; i++)
+        {
+            CrystalFrog h = holders[i];
+            if (h != winner) h.LoseHoldToWinner();
+        }
+
+        if (winner != this)
+        {
+            // We never touched her body fields; just forget her and pull back.
+            ForgetVictim(body, roller);
+            return false;
+        }
+
+        ClearForgottenVictim();
+        return true;
+    }
+
+    /// <summary>
+    /// Releases a victim this frog IS currently holding (Pulling) for the random
+    /// winner of a simultaneous grab, then retracts its tongue and forgets her.
+    /// </summary>
+    private void LoseHoldToWinner()
+    {
+        CharacterBody heldBody = grabbedBody;
+        CrystalRoller heldRoller = grabbedRoller;
+
+        ReleaseGrab(false, true); // soft release: never kick her out of winner's pull
+        tongueRoot = MouthWorld();
+        tongueState = TongueState.Retracting;
+        mouthOpen = false;
+        ClearEscapeMash();
+        UnregisterParry();
+        ForgetVictim(heldBody, heldRoller);
+        UpdateTongueLine(true);
+    }
+
+    private void ForgetVictim(CharacterBody body, CrystalRoller roller)
+    {
+        forgottenBody = body;
+        forgottenRoller = roller;
+        forgottenTarget = body != null ? body.transform
+                        : roller != null ? roller.transform : null;
+        forgottenTimer = Mathf.Max(0.1f, forgetVictimDuration);
+
+        target = null;
+        channeling = false;
+        channelTimer = 0f;
+        tongueCooldown = Mathf.Max(tongueCooldown, tongueCooldownTime);
+        StartReleaseCooldown();
+        ClearPending();
+    }
+
+    private void ClearForgottenVictim()
+    {
+        forgottenTimer = 0f;
+        forgottenBody = null;
+        forgottenRoller = null;
+        forgottenTarget = null;
+    }
+
+    private bool TargetMatchesForgotten(Transform candidate)
+    {
+        if (forgottenTimer <= 0f || candidate == null) return false;
+        if (forgottenTarget != null && candidate == forgottenTarget) return true;
+        if (forgottenBody != null && candidate == forgottenBody.transform) return true;
+        if (forgottenRoller != null && candidate == forgottenRoller.transform) return true;
+        return false;
+    }
+
+    private bool IsTargetForgotten(CharacterBody body, CrystalRoller roller, Transform candidate)
+    {
+        if (forgottenTimer <= 0f) return false;
+        if (body != null && body == forgottenBody) return true;
+        if (roller != null && roller == forgottenRoller) return true;
+        return TargetMatchesForgotten(candidate);
+    }
+
+    private bool HeldByOtherFrog(CharacterBody body, CrystalRoller roller)
+    {
+        if (body == null && roller == null) return false;
+        for (int i = 0; i < FrogRegistry.Count; i++)
+        {
+            CrystalFrog f = FrogRegistry[i];
+            if (f != null && f != this && f.gameObject.activeInHierarchy &&
+                f.IsHoldingVictim(body, null, roller))
+                return true;
+        }
+        return false;
     }
 
     private void StartRetract()
@@ -2748,6 +2982,7 @@ public void OnMouthOpened()
                     }
                 }
                 Transform aim = cb != null ? cb.transform : hp.transform;
+                if (!isMother && (IsTargetForgotten(cb, null, aim) || HeldByOtherFrog(cb, null))) continue;
                 if (!IsVisibleThreat(aim)) continue;
                 float dSqr = ((Vector3)aim.position - me).sqrMagnitude;
                 if (dSqr < bestSqr)
@@ -2761,6 +2996,7 @@ public void OnMouthOpened()
             CrystalRoller cr = go.GetComponentInParent<CrystalRoller>();
             if (cr != null && cr.gameObject.activeInHierarchy)
             {
+                if (!isMother && (IsTargetForgotten(null, cr, cr.transform) || HeldByOtherFrog(null, cr))) continue;
                 if (!IsVisibleThreat(cr.transform)) continue;
                 float dSqr = ((Vector3)cr.transform.position - me).sqrMagnitude;
                 if (dSqr < bestSqr)
