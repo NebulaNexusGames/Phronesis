@@ -254,13 +254,14 @@ public class CharacterBody : MonoBehaviour
         ResetGroundSupport();
     }
 
-    public void SetCrouched(bool crouched)
+    public void SetCrouched(bool crouched, bool keepVerticalVelocity = false)
     {
         IsCrouched = crouched;
         ApplyColliderState(crouched);
         Rigidbody rb = Body;
         rb.position = rb.position + Vector3.up * 0.001f;
-        rb.linearVelocity = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
+        Vector3 velocity = rb.linearVelocity;
+        rb.linearVelocity = new Vector3(velocity.x, keepVerticalVelocity ? velocity.y : 0f, velocity.z);
     }
 
     private void ApplyColliderState(bool crouched)

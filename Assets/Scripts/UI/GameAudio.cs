@@ -28,6 +28,7 @@ public static class GameAudio
 
     private static readonly Dictionary<AudioSource, SourceInfo> sources = new Dictionary<AudioSource, SourceInfo>();
     private static readonly Dictionary<AudioLowPassFilter, FilterState> sourceFilters = new Dictionary<AudioLowPassFilter, FilterState>();
+    private static readonly HashSet<AudioLowPassFilter> ownedFilters = new HashSet<AudioLowPassFilter>();
     private static readonly List<AudioSource> stale = new List<AudioSource>();
     private static readonly List<AudioLowPassFilter> staleFilters = new List<AudioLowPassFilter>();
     private static AudioLowPassFilter lowpass;
@@ -64,12 +65,33 @@ public static class GameAudio
     /// </summary>
     public static void ResetForSceneLoad()
     {
+        // Restore each source to its pre-pause filter state before dropping the
+        // cache. Persistent audio sources survive a scene load, so leaving an
+        // owned low-pass enabled makes the next scan mistake it for authored.
+        foreach (KeyValuePair<AudioLowPassFilter, FilterState> pair in sourceFilters)
+        {
+            AudioLowPassFilter filter = pair.Key;
+            FilterState state = pair.Value;
+            if (filter == null || state == null) continue;
+            filter.enabled = state.Enabled;
+            filter.cutoffFrequency = state.Cutoff;
+            filter.lowpassResonanceQ = state.Resonance;
+        }
+        foreach (AudioLowPassFilter filter in ownedFilters)
+        {
+            if (filter == null || sourceFilters.ContainsKey(filter)) continue;
+            filter.enabled = false;
+            filter.cutoffFrequency = NormalCutoff;
+            filter.lowpassResonanceQ = 1f;
+        }
+
         initialized = false;
         listener = null;
         lowpass = null;
         muffled = false;
         sources.Clear();
         sourceFilters.Clear();
+        ownedFilters.Clear();
         staleFilters.Clear();
         appliedMusic = -1f;
         appliedSfx = -1f;
@@ -78,8 +100,8 @@ public static class GameAudio
 
     public static void SetMuffled(bool value)
     {
-        EnsureInitialized();
         muffled = value;
+        EnsureInitialized();
 
         if (lowpass != null)
         {
@@ -154,6 +176,13 @@ public static class GameAudio
         }
         for (int i = 0; i < staleFilters.Count; i++) sourceFilters.Remove(staleFilters[i]);
 
+        staleFilters.Clear();
+        foreach (AudioLowPassFilter filter in ownedFilters)
+        {
+            if (filter == null) staleFilters.Add(filter);
+        }
+        for (int i = 0; i < staleFilters.Count; i++) ownedFilters.Remove(staleFilters[i]);
+
         for (int i = 0; i < all.Length; i++)
         {
             AudioSource source = all[i];
@@ -191,10 +220,11 @@ public static class GameAudio
         if (source == null) return;
 
         AudioLowPassFilter filter = source.GetComponent<AudioLowPassFilter>();
-        bool authored = filter != null;
+        bool authored = filter != null && !ownedFilters.Contains(filter);
         if (filter == null)
         {
             filter = source.gameObject.AddComponent<AudioLowPassFilter>();
+            ownedFilters.Add(filter);
             filter.enabled = false;
         }
 

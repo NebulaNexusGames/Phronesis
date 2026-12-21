@@ -372,6 +372,7 @@ public static class SaveSystem
         current.mapWaypoint = waypoint;
 
         bool ok = Write(activeSlot, current);
+        worldCaptured = false;
         if (ok) Debug.Log("[SaveSystem] Progress saved to slot " + (activeSlot + 1));
         return ok;
     }
@@ -432,6 +433,7 @@ public static class SaveSystem
         // partially travelled platforms must already match the save when the
         // first gameplay frame runs.
         SceneStateSave.Apply(merge.gameObject.scene, current);
+        worldCaptured = false;
 
         // The party's merge state and HP belong to the same snapshot. Restore
         // the shape first so the respawn teleport moves the right bodies.
