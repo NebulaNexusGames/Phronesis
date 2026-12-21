@@ -86,6 +86,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     {
         if (body == null || amount <= 0 || healing || DeathRunMode.Active) return;
         if (merge == null) return;
+        if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
         if (body == merge.Love) { DeathLog.SetPendingCause(DeathLog.CrystalFrog); TakeDamageBoth(amount, sourcePosition); return; }
         if (body == merge.Blu)
         {
@@ -344,16 +345,16 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     public void TakeDamage(int amount) => TakeDamage(amount, Vector3.zero);
 
     /// <summary>
-    /// Any damage aimed at the player is exactly one HP. A shield only stops a
-    /// frontal hit when the player pressed it just before the hit (the short
-    /// guard window); simply holding it up no longer absorbs damage.
+    /// Any damage aimed at the player is exactly one HP. A raised, held shield
+    /// absorbs ALL of it; a fresh press additionally parries parryable attacks
+    /// through PlayerShield.TryParry before damage reaches here.
     /// </summary>
     public void TakeDamage(int amount, Vector3 sourcePosition)
     {
         if (GameFlow.PhotoMode) return;
         if (DeathRunMode.Active) return;
         if (amount <= 0 || shieldTimer > 0f || healing || BothDead) return;
-        if (sourcePosition.sqrMagnitude > 0.001f && PlayerShield.Instance != null &&
+        if (PlayerShield.Instance != null &&
             PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
 
         bool bluWasAlive = bluHp > 0;
@@ -387,7 +388,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     {
         if (GameFlow.PhotoMode) return false;
         if (amount <= 0 || healing || BothDead) return false;
-        if (sourcePosition.sqrMagnitude > 0.001f && PlayerShield.Instance != null &&
+        if (PlayerShield.Instance != null &&
             PlayerShield.Instance.BlocksFrontal(sourcePosition)) return false;
 
         bool bluWasAlive = bluHp > 0;

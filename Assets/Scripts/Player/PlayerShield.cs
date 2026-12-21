@@ -239,27 +239,19 @@ public class PlayerShield : MonoBehaviour
     }
 
     /// <summary>
-    /// True only inside the window opened by a fresh shield press, and only for
-    /// a hit coming from the side the shield faces. A held shield is just a
-    /// stance and never absorbs a hit on its own. One press guards exactly one
-    /// hit: the window is spent on a successful block, so raising the shield
-    /// and waiting through it can never soak several attacks.
+    /// Simple guard while holding RMB: a raised, held shield absorbs ALL damage
+    /// aimed at the player from any side and lets none of it through to health.
+    /// It never reflects attacks and never counts as a parry (parries happen
+    /// only in TryParry, inside the short fresh-press window). Holding the
+    /// shield up keeps it active and lets it soak hit after hit without cost.
     /// </summary>
     public bool BlocksFrontal(Vector3 sourcePosition)
     {
+        if (!held && parryTimer <= 0f) return false;
         if (merge != null && !merge.IsMerged) return false;
-        if (parryTimer <= 0f) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
-        if (body == null) return false;
+        if (body == null || body.tongueFrozen || body.scriptedMove) return false;
 
-        Vector3 toSource = sourcePosition - PlayerPosition;
-        toSource.z = 0f;
-        if (toSource.sqrMagnitude >= 0.0001f &&
-            Vector3.Dot(body.FacingVector, toSource.normalized) <= 0.1f)
-            return false;
-
-        parryTimer = 0f;
-        armedThisPress.Clear();
         return true;
     }
 
