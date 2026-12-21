@@ -1944,10 +1944,10 @@ public void OnMouthOpened()
                         return;
                     }
                     CharacterBody victim = hit.GetComponentInParent<CharacterBody>();
-                    // Non-parryable dash (Mother) is not blocked by shield window either.
-                    Vector3 hitSource = DashParryType != global::ParryType.NoParry ? transform.position : Vector3.zero;
-                    if (victim != null) hp.TakeDamageCharacter(victim, playerBiteDamage, hitSource);
-                    else hp.TakeDamage(playerBiteDamage, hitSource);
+                    // Mother's dash itself is still not parryable (no TryParry on
+                    // it), but a raised, held shield absorbs its damage in PlayerHealth.
+                    if (victim != null) hp.TakeDamageCharacter(victim, playerBiteDamage, transform.position);
+                    else hp.TakeDamage(playerBiteDamage, transform.position);
                     dashHitTarget = true;
                     break;
                 }
@@ -2283,6 +2283,16 @@ public void OnMouthOpened()
 
             if (hp != null && hp.gameObject.activeInHierarchy)
             {
+                // A raised, held shield blocks the tongue itself: the tongue
+                // stops on the shield and retracts without grabbing Love into
+                // the mouth (where her held shield is dropped and damage ticks).
+                // A fresh press inside the parry window was already handled above.
+                if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(transform.position))
+                {
+                    ClearPending();
+                    StartRetract();
+                    return;
+                }
                 HandlePendingGrab(hp, hit);
                 return;
             }
