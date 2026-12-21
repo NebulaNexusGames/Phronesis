@@ -29991,7 +29991,7 @@ MonoBehaviour:
   endTrigger: ShieldEnd
   parryTrigger: ShieldParry
   perfectParryTrigger: ShieldPerfectParry
-  parryWindow: 2
+  parryWindow: 0.3
   parryReach: 3.5
   freezeDuration: 1
 --- !u!1 &1282501406

@@ -736,7 +736,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 5b7dfc0e8a9397d40b218629310c7b96, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CrystalFrog
-  tongueParryType: 2
+  tongueParryType: 1
   isMother: 0
   model: {fileID: 9221570011916934313}
   jumpInterval: 3

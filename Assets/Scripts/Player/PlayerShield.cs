@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -49,13 +50,16 @@ public class PlayerShield : MonoBehaviour
     [SerializeField] private string perfectParryTrigger = "ShieldPerfectParry";
 
     [Header("Парирование")]
-    [Tooltip("Окно после нажатия RMB, в котором удар ещё можно отразить (секунды).")]
-    [SerializeField] private float parryWindow = 0.5f;
+    [Tooltip("Короткое окно (с) сразу после нажатия RMB, в котором удар ещё можно парировать. Долго зажатый щит не парирует.")]
+    [SerializeField] private float parryWindow = 0.3f;
     [SerializeField] private float parryReach = 4.25f;
     [SerializeField] private float freezeDuration = 1f;
 
     private bool held;
     private float parryTimer;
+    // Perfect markers armed by the CURRENT press only. A press from earlier
+    // must never leave a projectile latched for a perfect parry on a later hit.
+    private readonly HashSet<IParryableProjectile> armedThisPress = new HashSet<IParryableProjectile>();
 
     // parrying spans the whole freeze + camera pullback; timeFrozen only spans
     // the interval where Time.timeScale is actually zero.
@@ -116,6 +120,8 @@ public class PlayerShield : MonoBehaviour
         ParryWorldDimmer.Restore();
         RestoreCameraZoom();
         parrying = false;
+        parryTimer = 0f;
+        armedThisPress.Clear();
         pendingProjectile = null;
         pendingPerfect = false;
     }
@@ -129,6 +135,7 @@ public class PlayerShield : MonoBehaviour
             if (held) EndHold();
             held = false;
             parryTimer = 0f;
+            armedThisPress.Clear();
             return;
         }
 
@@ -139,6 +146,7 @@ public class PlayerShield : MonoBehaviour
             if (held) EndHold();
             held = false;
             parryTimer = 0f;
+            armedThisPress.Clear();
             return;
         }
 
@@ -147,6 +155,7 @@ public class PlayerShield : MonoBehaviour
             if (held) EndHold();
             held = false;
             parryTimer = 0f;
+            armedThisPress.Clear();
             return;
         }
 
@@ -157,6 +166,7 @@ public class PlayerShield : MonoBehaviour
             if (held) EndHold();
             held = false;
             parryTimer = 0f;
+            armedThisPress.Clear();
             return;
         }
 
@@ -167,6 +177,7 @@ public class PlayerShield : MonoBehaviour
             if (held) EndHold();
             held = false;
             parryTimer = 0f;
+            armedThisPress.Clear();
             return;
         }
 
@@ -176,14 +187,16 @@ public class PlayerShield : MonoBehaviour
 
         if (pressed && !DialogueUI.IsDialogueBlockingInput)
         {
-            // The guard window is opened by the press itself, not by holding the
-            // button. The player must time the press around the incoming hit; a
-            // shield that was merely raised earlier protects nothing.
+            // The parry window is opened ONLY by the press itself, never by the
+            // button staying held down. The player must time the press around
+            // the incoming hit; holding shield after it expires parries nothing.
             parryTimer = parryWindow;
+            armedThisPress.Clear();
 
-            // A shot that is already in reach also arms its perfect marker and
-            // tells the boss that this press had a real attack to answer.
-            bool nearAttack = ParryRegistry.SignalPress(PlayerPosition, parryReach);
+            // A shot that is already in reach and has a lit green marker arms
+            // its perfect star for THIS press only, and tells the boss that
+            // this press had a real attack to answer.
+            bool nearAttack = ParryRegistry.SignalPress(PlayerPosition, parryReach, armedThisPress);
             if (!nearAttack)
                 ShieldPressedWithoutAttack?.Invoke();
         }
@@ -194,7 +207,15 @@ public class PlayerShield : MonoBehaviour
             EndHold();
 
         held = nowHeld;
-        if (parryTimer > 0f) parryTimer -= Time.unscaledDeltaTime;
+        if (parryTimer > 0f)
+        {
+            parryTimer -= Time.unscaledDeltaTime;
+            if (parryTimer <= 0f)
+            {
+                parryTimer = 0f;
+                armedThisPress.Clear();
+            }
+        }
     }
 
     private void BeginHold()
@@ -238,14 +259,16 @@ public class PlayerShield : MonoBehaviour
             return false;
 
         parryTimer = 0f;
+        armedThisPress.Clear();
         return true;
     }
 
     /// <summary>
-    /// Called by a parryable projectile before it applies damage. A normal parry
-    /// needs a fresh, close RMB press; perfect-capable shots keep that same
-    /// option, and a green-star press upgrades it to a perfect parry. Returns
-    /// true when the hit must be ignored.
+    /// Called by a parryable projectile or melee lunge before it applies damage.
+    /// Every parry — normal or perfect — needs a FRESH RMB press whose short
+    /// parryTimer window is still running at contact. Holding RMB longer than
+    /// parryWindow never parries. A perfect parry additionally needs a green
+    /// star armed by this exact press. Returns true when the hit is ignored.
     /// </summary>
     public bool TryParry(IParryableProjectile projectile, Vector3 contactPoint, Vector3 sourcePosition)
     {
@@ -253,13 +276,18 @@ public class PlayerShield : MonoBehaviour
             return false;
         if (merge != null && !merge.IsMerged) return false;
 
-        // A perfect-capable shot keeps the ordinary window too: if the green
-        // star was not armed by a well-timed press, the same shot can still be
-        // parried normally. A perfect press always takes priority.
-        bool perfect = projectile.ParryType == ParryType.PerfectParry && projectile.PerfectArmed;
-        if (!perfect && parryTimer <= 0f) return false;
+        // A fresh press opens one short window. Holding the shield or relying
+        // on PerfectArmed left over from an old press must never parry on hit.
+        if (parryTimer <= 0f) return false;
+
+        // A perfect-capable shot keeps the ordinary window too (a press inside
+        // the window that did not catch the green star normal-parries it).
+        bool perfect = projectile.ParryType == ParryType.PerfectParry
+            && projectile.PerfectArmed
+            && armedThisPress.Contains(projectile);
 
         parryTimer = 0f;
+        armedThisPress.Clear();
         parrying = true;
         pendingProjectile = projectile;
         pendingPerfect = perfect;
