@@ -290,6 +290,37 @@ public class PlayerInventory : MonoBehaviour
 
         AddDropTargets(quickSlots);
         AddDropTargets(inventoryQuickSlots);
+        ConfigureWeaponTooltips();
+    }
+
+    /// <summary>Hover cards with name, description and spec stats for weapons.</summary>
+    private void ConfigureWeaponTooltips()
+    {
+        if (inventoryPanel == null) return;
+        RectTransform panelRect = inventoryPanel.GetComponent<RectTransform>();
+        if (panelRect == null) return;
+
+        WeaponTooltipUI tooltip = panelRect.GetComponentInChildren<WeaponTooltipUI>(true);
+        if (tooltip == null)
+            tooltip = WeaponTooltipUI.Create(this, panelRect);
+        if (tooltip == null) return;
+
+        HookWeaponTooltipHover(cells, false, tooltip);
+        HookWeaponTooltipHover(inventoryQuickSlots, true, tooltip);
+    }
+
+    private void HookWeaponTooltipHover(SlotView[] views, bool isQuickSlot, WeaponTooltipUI tooltip)
+    {
+        if (views == null) return;
+        for (int i = 0; i < views.Length; i++)
+        {
+            GameObject root = SlotRoot(views[i]);
+            if (root == null) continue;
+
+            InventoryWeaponHover hover = root.GetComponent<InventoryWeaponHover>();
+            if (hover == null) hover = root.AddComponent<InventoryWeaponHover>();
+            hover.Configure(this, tooltip, weaponsSection, i, isQuickSlot);
+        }
     }
 
     /// <summary>Builds the "Инвентарь / Карта" tabs and the level plan.</summary>

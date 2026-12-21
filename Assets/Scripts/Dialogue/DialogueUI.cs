@@ -114,6 +114,9 @@ public class DialogueUI : MonoBehaviour
     private readonly List<GameObject> spawnedShopRows = new List<GameObject>();
 
     private ShopStock shopStock;
+    private WeaponDefinition[] fallbackStockItems;
+    private DialogueAsset fallbackStockDialogue;
+    private PlayerInventory shopInventory;
     private ShopSellerAnimator sellerAnimator;
     private WeaponDefinition[] shopStockItems = Array.Empty<WeaponDefinition>();
     private DialogueFixedItem[] fixedShopItems = Array.Empty<DialogueFixedItem>();
@@ -171,6 +174,14 @@ public class DialogueUI : MonoBehaviour
             playerRect = playerPortrait.transform as RectTransform;
             if (playerRect != null) playerBaseAnchoredPos = playerRect.anchoredPosition;
         }
+
+        Localization.LanguageChanged += HandleLanguageChanged;
+    }
+
+    private void HandleLanguageChanged()
+    {
+        if (!IsOpen || mode != DialogueMode.ShopList || currentDialogue == null) return;
+        OpenShopList(currentShopListIndex);
     }
 
     private void Start()
@@ -237,6 +248,7 @@ public class DialogueUI : MonoBehaviour
 
     private void OnDestroy()
     {
+        Localization.LanguageChanged -= HandleLanguageChanged;
         if (Instance == this) Instance = null;
     }
 
@@ -337,9 +349,21 @@ public class DialogueUI : MonoBehaviour
             else
             {
                 fixedShopItems = Array.Empty<DialogueFixedItem>();
-                shopStockItems = shopStock != null
-                    ? shopStock.PickRandom(3)
-                    : PickStockFromRig();
+                if (shopStock != null)
+                {
+                    shopStockItems = shopStock.PickRandom(3);
+                }
+                else
+                {
+                    // Same assortment on every reopening of the shop too when
+                    // no explicit ShopStock component was passed to the dialogue.
+                    if (fallbackStockItems == null || fallbackStockDialogue != currentDialogue)
+                    {
+                        fallbackStockItems = PickStockFromRig();
+                        fallbackStockDialogue = currentDialogue;
+                    }
+                    shopStockItems = fallbackStockItems;
+                }
             }
             if (sellerAnimator != null) sellerAnimator.Play(ShopSellerAnimation.Greeting);
             GameSfx.Play("ShopBell", 0.65f, 0.02f);
@@ -980,6 +1004,7 @@ public class DialogueUI : MonoBehaviour
             string displayName;
             int price;
             Sprite itemSprite;
+            bool alreadyOwned;
 
             if (useFixedItems)
             {
@@ -988,6 +1013,7 @@ public class DialogueUI : MonoBehaviour
                 displayName = fixedItem.displayName;
                 price = fixedItem.price;
                 itemSprite = fixedItem.icon;
+                alreadyOwned = PlayerMap.IsOwned(fixedItem.itemId);
             }
             else
             {
@@ -996,6 +1022,7 @@ public class DialogueUI : MonoBehaviour
                 displayName = weapon.weaponName;
                 price = item.price;
                 itemSprite = ShopIconCache.WeaponIcon(previewRig, weapon);
+                alreadyOwned = IsWeaponOwned(weapon);
             }
 
             DialogueChoiceButton button = Instantiate(shopItemTemplate, shopContainer);
@@ -1020,10 +1047,22 @@ public class DialogueUI : MonoBehaviour
             bool affordable = LoveShardCurrency.Count >= price;
             if (priceText != null)
             {
-                priceText.text = price.ToString();
-                priceText.color = affordable
-                    ? new Color(0.78f, 0.94f, 0.68f, 1f)
-                    : new Color(1f, 0.48f, 0.42f, 1f);
+                if (alreadyOwned)
+                {
+                    // Keep the template font and its auto-sizing enabled so both
+                    // "Уже куплено." and "Already purchased." fit the price rect.
+                    // Rows are freshly instantiated from the untouched template,
+                    // so non-purchased rows automatically get normal price style.
+                    priceText.text = Localization.T("Уже куплено.");
+                    priceText.color = new Color(0.86f, 0.78f, 0.52f, 1f);
+                }
+                else
+                {
+                    priceText.text = price.ToString();
+                    priceText.color = affordable
+                        ? new Color(0.78f, 0.94f, 0.68f, 1f)
+                        : new Color(1f, 0.48f, 0.42f, 1f);
+                }
             }
 
             Transform directIcon = button.transform.Find("Image");
@@ -1035,6 +1074,7 @@ public class DialogueUI : MonoBehaviour
                     weaponIcon.sprite = itemSprite;
                     weaponIcon.enabled = true;
                     weaponIcon.preserveAspect = true;
+                    weaponIcon.color = alreadyOwned ? new Color(1f, 1f, 1f, 0.55f) : Color.white;
                 }
                 else
                 {
@@ -1048,7 +1088,11 @@ public class DialogueUI : MonoBehaviour
             Image shardIcon = FindChildComponent<Image>(button.transform, "Price/Image");
             if (shardIcon != null)
             {
-                if (shardSprite != null)
+                if (alreadyOwned)
+                {
+                    shardIcon.enabled = false;
+                }
+                else if (shardSprite != null)
                 {
                     shardIcon.sprite = shardSprite;
                     shardIcon.enabled = true;
@@ -1058,7 +1102,7 @@ public class DialogueUI : MonoBehaviour
             }
 
             Button unityButton = button.GetComponent<Button>();
-            if (unityButton != null) unityButton.interactable = affordable;
+            if (unityButton != null) unityButton.interactable = affordable && !alreadyOwned;
         }
 
         SetShopSectionActive(true);
@@ -1094,6 +1138,15 @@ public class DialogueUI : MonoBehaviour
         if (!useFixedItems && itemIndex >= shopStockItems.Length) return;
         if (useFixedItems && itemIndex >= fixedShopItems.Length) return;
 
+        bool alreadyOwnedHere = useFixedItems
+            ? (fixedShopItems[itemIndex] != null && PlayerMap.IsOwned(fixedShopItems[itemIndex].itemId))
+            : IsWeaponOwned(shopStockItems[itemIndex]);
+        if (alreadyOwnedHere)
+        {
+            ShowMessage(Localization.T("Уже куплено."), () => OpenShopList(currentShopListIndex));
+            return;
+        }
+
         DialogueShopItem item = list.items[itemIndex];
         DialoguePurchase purchase = GetPurchase(item.purchaseIndex);
         if (purchase == null) return;
@@ -1120,6 +1173,22 @@ public class DialogueUI : MonoBehaviour
         StartTyping(ConvertColorTags(Localization.T(phrase)));
     }
 
+    private bool IsWeaponOwned(WeaponDefinition weapon)
+    {
+        if (weapon == null) return false;
+        if (shopInventory == null) shopInventory = FindAnyObjectByType<PlayerInventory>();
+        if (shopInventory == null || shopInventory.OwnedWeapons == null) return false;
+
+        IReadOnlyList<WeaponDefinition> owned = shopInventory.OwnedWeapons;
+        for (int i = 0; i < owned.Count; i++)
+        {
+            WeaponDefinition o = owned[i];
+            if (o == null) continue;
+            if (o == weapon || o.kind == weapon.kind) return true;
+        }
+        return false;
+    }
+
     private string WeaponDescription(WeaponDefinition weapon)
     {
         if (currentDialogue == null || weapon == null || currentDialogue.weaponDescriptions == null) return string.Empty;
@@ -1133,19 +1202,23 @@ public class DialogueUI : MonoBehaviour
 
     private void BuySelectedWeapon()
     {
+        // Never charge for anything the player already owns — neither map items
+        // nor weapons (matched by kind too, since scene starting weapons and the
+        // preview rig can reference different asset instances of one weapon).
+        bool alreadyOwnedItem = useFixedItems
+            ? (selectedFixedItem != null && PlayerMap.IsOwned(selectedFixedItem.itemId))
+            : IsWeaponOwned(selectedWeapon);
+        if (alreadyOwnedItem)
+        {
+            PrepareVoice(null, null);
+            ShowMessage(Localization.T("Уже куплено."), () => OpenShopList(currentShopListIndex));
+            return;
+        }
+
         DialoguePurchase purchase = GetPurchase(currentPurchaseIndex);
         if (purchase == null || (useFixedItems ? selectedFixedItem == null : selectedWeapon == null))
         {
             OpenShopList(currentShopListIndex);
-            return;
-        }
-
-        // A cartographer good is one-per-player: never charge for an item the
-        // player already owns.
-        if (useFixedItems && selectedFixedItem != null && PlayerMap.IsOwned(selectedFixedItem.itemId))
-        {
-            PrepareVoice(null, null);
-            ShowMessage(Localization.T("Уже куплено."), () => OpenShopList(currentShopListIndex));
             return;
         }
 

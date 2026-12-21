@@ -11,8 +11,13 @@ public class ShopStock : MonoBehaviour
 {
     [SerializeField] private WeaponDefinition[] weapons = System.Array.Empty<WeaponDefinition>();
 
+    // Generated once per seller and kept for the whole session so reopening
+    // the shop shows the exact same assortment of weapons.
+    private WeaponDefinition[] cachedStock;
+
     public WeaponDefinition[] PickRandom(int count)
     {
+        if (cachedStock != null) return cachedStock;
         if (count <= 0) return System.Array.Empty<WeaponDefinition>();
 
         List<WeaponDefinition> source = new List<WeaponDefinition>();
@@ -47,6 +52,7 @@ public class ShopStock : MonoBehaviour
         int take = Mathf.Min(count, source.Count);
         WeaponDefinition[] result = new WeaponDefinition[take];
         for (int i = 0; i < take; i++) result[i] = source[i];
-        return result;
+        cachedStock = result;
+        return cachedStock;
     }
 }

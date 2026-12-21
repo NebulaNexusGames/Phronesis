@@ -162,6 +162,8 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     [SerializeField] private string openMouthHoldState = "MouthOpenHold";
     [SerializeField] private string closeMouthState = "MouthClose";
     [SerializeField] private string idleState = "Idle";
+    [SerializeField] private string dashState = "Dash";
+    [SerializeField] private string motherDamageLandState = "DamageLand";
 
     private enum TongueState
     {
@@ -588,6 +590,8 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         damageSubscribed = false;
         UnregisterParry();
         EndMotherAttackJump();
+        dashing = false;
+        stateHoldUntil = 0f;
         // Dying (MobHealth deactivates this object) must not leave the player
         // frozen in CharacterBody.tongueFrozen with no frog left to release it.
         ReleaseGrabOnDisable();
@@ -704,8 +708,15 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
             {
                 TickDash(dt);
             }
+            if (dashing)
+            {
+                // The dash state owns the model until the lunge finishes; running
+                // the locomotion UpdateAnimations here used to replace it with Idle.
+                PlayDashAnimation(false);
+                return;
+            }
+            ReleaseDashHold();
             UpdateAnimations(grounded, false, false);
-            if (dashing) return;
         }
 
         if (CheatState.MobsAiDisabled)
@@ -744,7 +755,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
                 if (!landingDamageDone)
                 {
                     landingDamageDone = true;
-                    AnimTrigger(landAnimParam);
+                    // The aimed attack jump of the Mother lands with DamageLand;
+                    // ordinary hops keep using the regular Land state.
+                    if (landedFromAttackJump && isMother) PlayMotherDamageLand();
+                    else AnimTrigger(landAnimParam);
                     GameSfx.PlayAt(transform.position, "FrogLandCroak", 0.6f);
                     if (landedFromAttackJump) ApplyMotherLandingDamage();
                 }
@@ -1724,6 +1738,42 @@ public void OnMouthOpened()
         tongueTip = tongueRoot;
         tongueAim = target != null ? target.position : tongueRoot + Vector3.right * moveDirection;
         RegisterParry();
+        PlayDashAnimation(true);
+    }
+
+    private string DashStateName => string.IsNullOrEmpty(dashState) ? "Dash" : dashState;
+
+    private void PlayDashAnimation(bool force)
+    {
+        string state = DashStateName;
+        float dashSeconds = Mathf.Max(0.1f, isMother ? motherDashDuration : dashDuration);
+        float activeTime = Mathf.Max(dashSeconds, dashTimer);
+        // Dash.anim is 0.5s long while the small frog's lunge is 0.16s: let a
+        // short follow-through tail play instead of snapping back to Idle on
+        // frame three of the clip. FixedUpdate skips locomotion while dashing,
+        // and ReleaseDashHold clears the hold the moment the lunge ends early.
+        float tail = Mathf.Min(ClipLength(state), 0.45f);
+        float hold = Mathf.Max(activeTime + 0.08f, tail);
+        PlayState(state, hold, force);
+    }
+
+    private void ReleaseDashHold()
+    {
+        if (current3DState == DashStateName && Time.time < stateHoldUntil)
+        {
+            stateHoldUntil = 0f;
+            // Force a locomotion refresh on the next UpdateAnimations pass.
+            current3DState = string.Empty;
+        }
+    }
+
+    private void PlayMotherDamageLand()
+    {
+        string state = string.IsNullOrEmpty(motherDamageLandState)
+            ? "DamageLand" : motherDamageLandState;
+        float length = ClipLength(state);
+        float hold = length > 0.05f ? length : 0.42f;
+        PlayState(state, hold, true);
     }
 
     private void StartMotherAttackJump(Transform visibleTarget)
