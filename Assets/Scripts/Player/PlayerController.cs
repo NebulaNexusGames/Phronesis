@@ -317,7 +317,8 @@ public class PlayerController : MonoBehaviour
         }
         b.Body.useGravity = false;
 
-        bool grounded = b.IsGrounded(groundCheckDistance, groundMask);
+        bool grounded = b.IsGrounded(groundCheckDistance, groundMask) &&
+                        b.Body.linearVelocity.y <= 0.01f;
         b.groundedNow = grounded;
         b.coyoteCounter = grounded ? coyoteTime : b.coyoteCounter - dt;
 
@@ -329,7 +330,8 @@ public class PlayerController : MonoBehaviour
         // crouch entirely in the air.)
         bool airborne = !grounded;
 
-        if (!airborne && b.crouchHeld && !b.IsCrouched)
+        if (!airborne && b.crouchHeld && !b.IsCrouched &&
+            b.Body.linearVelocity.y <= 0.01f)
         {
             b.SetCrouched(true);
         }
@@ -338,7 +340,7 @@ public class PlayerController : MonoBehaviour
         else if (!b.crouchHeld && b.IsCrouched && b.CanStandUp(ceilingMask) &&
                  !b.HasCeilingAbove(roofCheckDistance, ceilingMask))
         {
-            b.SetCrouched(false);
+            b.SetCrouched(false, keepVerticalVelocity: b.Body.linearVelocity.y > 0.01f);
         }
 
         if (b.IsCrouched)
@@ -352,7 +354,7 @@ public class PlayerController : MonoBehaviour
             if (b.jumpQueued && b.CanStandUp(ceilingMask) &&
                 !b.HasCeilingAbove(roofCheckDistance, ceilingMask))
             {
-                b.SetCrouched(false);
+                b.SetCrouched(false, keepVerticalVelocity: true);
             }
         }
 
@@ -404,6 +406,9 @@ public class PlayerController : MonoBehaviour
             wantsJump && !b.dashing && b.coyoteCounter > 0f)
         {
             vy = jumpForce;
+            grounded = false;
+            airborne = true;
+            b.groundedNow = false;
             b.coyoteCounter = 0f;
             b.jumpBufferTimer = 0f;
             b.jumpHoldTimer = maxJumpHoldTime;

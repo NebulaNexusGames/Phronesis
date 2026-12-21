@@ -36,13 +36,15 @@ public class MobState
     public int hp;
     public Vector3 position;
     public Quaternion rotation;
+    public bool spawned;
+    public string saveId;
+    public float scale = 0.8f;
 }
 
 /// <summary>
 /// Snapshot of the gameplay scene that is not owned by the player: killed mobs,
 /// collected pickups, thrown levers and moving platforms. Objects are identified
-/// by their hierarchy path with sibling indices, which stays stable between
-/// scene loads even when several siblings share a name.
+/// by name-based hierarchy paths, with occurrence markers only for duplicate names.
 ///
 /// Only objects that are <em>deactivated</em> (mobs, pickups) or levers/platforms
 /// are tracked. Destroyed pickups such as dropped shards are runtime loot and
@@ -83,14 +85,22 @@ public static class SceneStateSave
         foreach (MobHealth mob in Find<MobHealth>(scene))
         {
             if (mob == null) continue;
-            mobs.Add(new MobState
+            CrystalFrog frog = mob.GetComponent<CrystalFrog>();
+            MobState state = new MobState
             {
                 path = PathOf(mob.transform),
                 active = mob.gameObject.activeSelf,
                 hp = mob.Hp,
                 position = mob.transform.position,
                 rotation = mob.transform.rotation
-            });
+            };
+            if (frog != null && frog.IsSpawnedChild)
+            {
+                state.spawned = true;
+                state.saveId = frog.EnsureSpawnedSaveId();
+                state.scale = Mathf.Abs(mob.transform.localScale.x);
+            }
+            mobs.Add(state);
         }
         mobs.Sort((a, b) => string.CompareOrdinal(a.path, b.path));
         data.mobs = mobs.ToArray();
@@ -148,19 +158,71 @@ public static class SceneStateSave
             }
         }
 
+        HashSet<Transform> mobTransforms = new HashSet<Transform>();
         if (data.mobs != null)
         {
+            CrystalFrog[] frogs = Find<CrystalFrog>(scene);
+            Dictionary<string, CrystalFrog> spawnedChildren =
+                new Dictionary<string, CrystalFrog>(StringComparer.Ordinal);
+            for (int i = 0; i < frogs.Length; i++)
+            {
+                CrystalFrog frog = frogs[i];
+                if (frog == null || !frog.IsSpawnedChild || string.IsNullOrEmpty(frog.SpawnedSaveId)) continue;
+                if (!spawnedChildren.ContainsKey(frog.SpawnedSaveId))
+                    spawnedChildren.Add(frog.SpawnedSaveId, frog);
+            }
+
+            CrystalFrog restoreFactory = null;
+            bool searchedForFactory = false;
             for (int i = 0; i < data.mobs.Length; i++)
             {
                 MobState state = data.mobs[i];
-                if (state == null || string.IsNullOrEmpty(state.path)) continue;
+                if (state == null) continue;
 
-                GameObject target = Resolve(scene, state.path);
+                GameObject target = null;
+                if (state.spawned && !string.IsNullOrEmpty(state.saveId))
+                {
+                    if (!spawnedChildren.TryGetValue(state.saveId, out CrystalFrog frog) || frog == null)
+                    {
+                        if (!searchedForFactory)
+                        {
+                            searchedForFactory = true;
+                            for (int j = 0; j < frogs.Length; j++)
+                            {
+                                if (frogs[j] == null || !frogs[j].IsMother) continue;
+                                restoreFactory = frogs[j];
+                                break;
+                            }
+                        }
+
+                        if (restoreFactory != null)
+                        {
+                            float scale = state.scale > 0.001f ? state.scale : 0.8f;
+                            frog = restoreFactory.CreateRestoredChild(
+                                state.position, state.rotation, scale, state.saveId);
+                            if (frog != null) spawnedChildren[state.saveId] = frog;
+                        }
+                    }
+                    if (frog != null) target = frog.gameObject;
+                }
+                else
+                {
+                    target = Resolve(scene, state.path);
+                }
+
                 if (target == null) continue;
-
-                target.transform.SetPositionAndRotation(state.position, state.rotation);
                 MobHealth mob = target.GetComponent<MobHealth>();
-                if (mob != null) mob.RestoreHp(state.hp);
+                if (mob == null) continue;
+
+                mobTransforms.Add(target.transform);
+                target.transform.SetPositionAndRotation(state.position, state.rotation);
+                if (state.spawned)
+                {
+                    float scale = state.scale > 0.001f ? state.scale : 0.8f;
+                    target.transform.localScale = Vector3.one * scale;
+                }
+                mob.RestoreHp(state.hp);
+                target.SetActive(state.active);
             }
         }
 
@@ -172,7 +234,9 @@ public static class SceneStateSave
                 if (state == null || string.IsNullOrEmpty(state.path)) continue;
 
                 GameObject target = Resolve(scene, state.path);
-                if (target != null) target.SetActive(state.active);
+                if (target == null) continue;
+                if (mobTransforms.Contains(target.transform) || target.GetComponent<MobHealth>() != null) continue;
+                target.SetActive(state.active);
             }
         }
     }
@@ -197,7 +261,7 @@ public static class SceneStateSave
         list.Add(new SceneObjectState { path = path, active = go.activeSelf });
     }
 
-    /// <summary>"Name#sibling/Child#index" path that survives duplicate names.</summary>
+    /// <summary>Builds a stable name path, adding an occurrence only for duplicate names.</summary>
     public static string PathOf(Transform transform)
     {
         if (transform == null) return string.Empty;
@@ -206,11 +270,46 @@ public static class SceneStateSave
         Transform current = transform;
         while (current != null)
         {
-            parts.Add(current.name + "#" + current.GetSiblingIndex());
+            parts.Add(PathSegment(current));
             current = current.parent;
         }
         parts.Reverse();
         return string.Join("/", parts);
+    }
+
+    private static string PathSegment(Transform transform)
+    {
+        string name = transform.name;
+        int occurrence = 0;
+        int matches = 0;
+
+        if (transform.parent != null)
+        {
+            Transform parent = transform.parent;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                Transform sibling = parent.GetChild(i);
+                if (sibling.name != name) continue;
+                if (sibling == transform) occurrence = matches;
+                matches++;
+            }
+        }
+        else
+        {
+            Scene ownerScene = transform.gameObject.scene;
+            if (ownerScene.IsValid() && ownerScene.isLoaded)
+            {
+                GameObject[] roots = ownerScene.GetRootGameObjects();
+                for (int i = 0; i < roots.Length; i++)
+                {
+                    if (roots[i].name != name) continue;
+                    if (roots[i].transform == transform) occurrence = matches;
+                    matches++;
+                }
+            }
+        }
+
+        return matches > 1 ? name + "@" + occurrence : name;
     }
 
     private static GameObject Resolve(Scene scene, string path)
@@ -221,32 +320,126 @@ public static class SceneStateSave
         if (parts.Length == 0) return null;
 
         GameObject[] roots = scene.GetRootGameObjects();
-        if (!TryParse(parts[0], out string name, out int index)) return null;
-        if (index < 0 || index >= roots.Length) return null;
-        if (roots[index].name != name) return null;
+        Transform current = ResolveRoot(roots, parts[0]);
+        if (current == null) return null;
 
-        Transform current = roots[index].transform;
         for (int i = 1; i < parts.Length; i++)
         {
-            if (!TryParse(parts[i], out name, out index)) return null;
-            if (index < 0 || index >= current.childCount) return null;
-
-            Transform child = current.GetChild(index);
-            if (child.name != name) return null;
-            current = child;
+            current = ResolveChild(current, parts[i]);
+            if (current == null) return null;
         }
         return current.gameObject;
     }
 
-    private static bool TryParse(string segment, out string name, out int index)
+    private static Transform ResolveRoot(GameObject[] roots, string segment)
+    {
+        if (TryParseSuffix(segment, '@', out string name, out int occurrence))
+        {
+            Transform root = FindRoot(roots, name, occurrence);
+            if (root != null) return root;
+        }
+
+        // Older saves stored the absolute root sibling index after '#'. Prefer a
+        // matching name now, but retain the old index as a last-resort fallback.
+        if (TryParseSuffix(segment, '#', out name, out int oldIndex))
+        {
+            int matches = CountRoots(roots, name);
+            if (matches == 1) return FindRoot(roots, name, 0);
+            if (matches > 1)
+            {
+                if (oldIndex >= 0 && oldIndex < roots.Length && roots[oldIndex].name == name)
+                    return roots[oldIndex].transform;
+                return FindRoot(roots, name, 0);
+            }
+            return oldIndex >= 0 && oldIndex < roots.Length ? roots[oldIndex].transform : null;
+        }
+
+        return FindRoot(roots, segment, 0);
+    }
+
+    private static Transform ResolveChild(Transform parent, string segment)
+    {
+        if (TryParseSuffix(segment, '@', out string name, out int occurrence))
+        {
+            Transform child = FindChild(parent, name, occurrence);
+            if (child != null) return child;
+        }
+
+        // Legacy child suffixes were absolute sibling indices, not occurrences
+        // among equal names. Resolve by name first so inserted siblings don't
+        // redirect a save to an unrelated object.
+        if (TryParseSuffix(segment, '#', out name, out int oldIndex))
+        {
+            int matches = CountChildren(parent, name);
+            if (matches == 1) return FindChild(parent, name, 0);
+            if (matches > 1)
+            {
+                if (oldIndex >= 0 && oldIndex < parent.childCount && parent.GetChild(oldIndex).name == name)
+                    return parent.GetChild(oldIndex);
+                return FindChild(parent, name, 0);
+            }
+            return oldIndex >= 0 && oldIndex < parent.childCount ? parent.GetChild(oldIndex) : null;
+        }
+
+        return FindChild(parent, segment, 0);
+    }
+
+    private static Transform FindRoot(GameObject[] roots, string name, int occurrence)
+    {
+        if (occurrence < 0) return null;
+        int match = 0;
+        for (int i = 0; i < roots.Length; i++)
+        {
+            if (roots[i].name != name) continue;
+            if (match == occurrence) return roots[i].transform;
+            match++;
+        }
+        return null;
+    }
+
+    private static int CountRoots(GameObject[] roots, string name)
+    {
+        int count = 0;
+        for (int i = 0; i < roots.Length; i++)
+            if (roots[i].name == name) count++;
+        return count;
+    }
+
+    private static Transform FindChild(Transform parent, string name, int occurrence)
+    {
+        if (parent == null || occurrence < 0) return null;
+        int match = 0;
+        for (int i = 0; i < parent.childCount; i++)
+        {
+            Transform child = parent.GetChild(i);
+            if (child.name != name) continue;
+            if (match == occurrence) return child;
+            match++;
+        }
+        return null;
+    }
+
+    private static int CountChildren(Transform parent, string name)
+    {
+        int count = 0;
+        if (parent == null) return count;
+        for (int i = 0; i < parent.childCount; i++)
+            if (parent.GetChild(i).name == name) count++;
+        return count;
+    }
+
+    private static bool TryParseSuffix(string segment, char marker, out string name, out int index)
     {
         name = segment;
         index = -1;
+        if (string.IsNullOrEmpty(segment)) return false;
 
-        int hash = segment.LastIndexOf('#');
-        if (hash <= 0) return false;
+        int split = segment.LastIndexOf(marker);
+        if (split <= 0 || split >= segment.Length - 1) return false;
+        if (!int.TryParse(segment.Substring(split + 1), out index) || index < 0) return false;
 
-        name = segment.Substring(0, hash);
-        return int.TryParse(segment.Substring(hash + 1), out index);
+        name = segment.Substring(0, split);
+        return true;
     }
+
 }

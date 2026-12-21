@@ -982,6 +982,12 @@ public class DialogueUI : MonoBehaviour
         pendingContinue = null;
         SetSpeakerName(currentDialogue.npcName);
         if (sellerAnimator != null) sellerAnimator.Play(ShopSellerAnimation.Talk);
+        if (!useFixedItems)
+        {
+            shopStockItems = shopStock != null
+                ? shopStock.PickRandom(3)
+                : fallbackStockItems ?? Array.Empty<WeaponDefinition>();
+        }
         SpawnShopRows(list);
     }
 

@@ -1,10 +1,11 @@
 using System.Collections.Generic;
+using System.Text;
 using UnityEngine;
 
 /// <summary>
-/// The object that opens a shop dialogue owns its stock. It picks three random
-/// weapons from an explicit list, or from the authored weapon preview rig when
-/// no list is assigned.
+/// The object that opens a shop dialogue owns its stock. It picks a stable
+/// assortment from an explicit list, or from the authored weapon preview rig
+/// when no list is assigned.
 /// </summary>
 [DisallowMultipleComponent]
 public class ShopStock : MonoBehaviour
@@ -41,9 +42,10 @@ public class ShopStock : MonoBehaviour
             }
         }
 
+        System.Random random = new System.Random(StableSeed());
         for (int i = source.Count - 1; i > 0; i--)
         {
-            int j = Random.Range(0, i + 1);
+            int j = random.Next(i + 1);
             WeaponDefinition tmp = source[i];
             source[i] = source[j];
             source[j] = tmp;
@@ -54,5 +56,21 @@ public class ShopStock : MonoBehaviour
         for (int i = 0; i < take; i++) result[i] = source[i];
         cachedStock = result;
         return cachedStock;
+    }
+
+    private int StableSeed()
+    {
+        string sceneName = gameObject.scene.IsValid() ? gameObject.scene.name : string.Empty;
+        byte[] bytes = Encoding.UTF8.GetBytes(sceneName + ":" + gameObject.name);
+        unchecked
+        {
+            uint hash = 2166136261u;
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                hash ^= bytes[i];
+                hash *= 16777619u;
+            }
+            return (int)hash;
+        }
     }
 }

@@ -8,6 +8,7 @@ public class MobHealth : MonoBehaviour
     private int hp;
     private int pendingHp = -1;
     private bool started;
+    private bool hpRestored;
 
     public int Hp => hp;
     public int MaxHp => maxHp;
@@ -21,7 +22,14 @@ public class MobHealth : MonoBehaviour
 
     private void Start()
     {
-        hp = pendingHp >= 0 ? Mathf.Clamp(pendingHp, 0, maxHp) : maxHp;
+        if (hpRestored)
+        {
+            if (pendingHp >= 0) hp = Mathf.Clamp(pendingHp, 0, maxHp);
+        }
+        else
+        {
+            hp = pendingHp >= 0 ? Mathf.Clamp(pendingHp, 0, maxHp) : maxHp;
+        }
         pendingHp = -1;
         started = true;
     }
@@ -33,8 +41,16 @@ public class MobHealth : MonoBehaviour
     public void RestoreHp(int value)
     {
         int clamped = Mathf.Clamp(value, 0, maxHp);
-        if (started) hp = clamped;
-        else pendingHp = clamped;
+        hpRestored = true;
+        if (started)
+        {
+            hp = clamped;
+        }
+        else
+        {
+            hp = clamped;
+            pendingHp = clamped;
+        }
     }
 
     public void TakeDamage(int amount) => TakeDamage(amount, "MobHit");
@@ -71,7 +87,15 @@ public class MobHealth : MonoBehaviour
     public void ConfigureMaxHp(int value)
     {
         maxHp = Mathf.Max(1, value);
-        hp = maxHp;
+        if (!hpRestored)
+        {
+            hp = maxHp;
+        }
+        else
+        {
+            hp = Mathf.Clamp(hp, 0, maxHp);
+            if (!started && pendingHp >= 0) pendingHp = Mathf.Clamp(pendingHp, 0, maxHp);
+        }
     }
 
     private void Die()
