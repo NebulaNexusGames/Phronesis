@@ -191,6 +191,7 @@ public sealed class InteractionPromptManager : MonoBehaviour
 
     private bool IsBlocked()
     {
+        if (ReplayManager.IsPlaying) return true;
         if (DialogueUI.IsDialogueBlockingInput) return true;
         if (DialogueUI.Instance != null && DialogueUI.Instance.IsOpen) return true;
         if (GameFlow.InputBlocked) return true;

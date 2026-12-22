@@ -451,11 +451,16 @@ public sealed class PauseMenu : MonoBehaviour
         FollowCamera.ResetSharedFocus();
 
         bool replayPlayback = ReplayManager.IsPlaying && scene.name != "Menu";
+        bool commandReplayPlayback = replayPlayback && ReplayManager.IsCommandPlayback;
         GameFlow.Paused = false;
-        GameFlow.PhotoMode = replayPlayback;
-        // Interface-only scenes and replay playback own the frame; neither may
-        // let scene-loaded defaults briefly hand control back to gameplay.
-        GameFlow.InputBlocked = replayPlayback || scene.name == "Menu" || scene.name == "AlphaIntro";
+        GameFlow.PhotoMode = replayPlayback && !commandReplayPlayback;
+        // Legacy photo-mode replays own the frame through the global input lock.
+        // Command replays instead keep the freshly loaded scene's gameplay
+        // input available so their virtual input stream can drive it. The replay
+        // manager restores the recording's initial input lock after first setup.
+        // Interface-only scenes still keep their normal input lock.
+        GameFlow.InputBlocked = (replayPlayback && !commandReplayPlayback) ||
+                               scene.name == "Menu" || scene.name == "AlphaIntro";
         Time.timeScale = replayPlayback ? 0f : 1f;
         GameAudio.ResetForSceneLoad();
         GameAudio.SetMuffled(false);

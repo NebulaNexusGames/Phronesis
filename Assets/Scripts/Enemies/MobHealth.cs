@@ -47,6 +47,7 @@ public class MobHealth : MonoBehaviour
         int before = hp;
         hp = Mathf.Max(0, hp - amount);
         int applied = Mathf.Max(1, before - hp);
+        ReplayManager.RecordActorAction(this, "Damaged", "HP=" + hp + "/" + maxHp, applied);
 
         Vector3 effectPoint = transform.position + Vector3.up * 0.85f;
         DamageNumber.Spawn(applied, transform.position + Vector3.up * 1.1f,
@@ -60,8 +61,12 @@ public class MobHealth : MonoBehaviour
 
     public void Heal(int amount)
     {
-        if (IsDead) return;
+        if (IsDead || amount <= 0) return;
+        int before = hp;
         hp = Mathf.Min(maxHp, hp + amount);
+        int restored = hp - before;
+        if (restored > 0)
+            ReplayManager.RecordActorAction(this, "Healed", "HP=" + hp + "/" + maxHp, restored);
     }
 
     /// <summary>
@@ -76,6 +81,7 @@ public class MobHealth : MonoBehaviour
 
     private void Die()
     {
+        ReplayManager.RecordActorAction(this, "Died", "HP=0");
         Died?.Invoke(this);
         gameObject.SetActive(false);
     }

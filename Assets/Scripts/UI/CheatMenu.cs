@@ -153,6 +153,14 @@ public class CheatMenu : MonoBehaviour
 
     private void Update()
     {
+        // The replay UI owns playback input; never let live developer hotkeys
+        // alter the simulated scene or open a second modal panel.
+        if (ReplayManager.IsPlaying)
+        {
+            if (open) Close();
+            return;
+        }
+
         // The unlock code is polled before anything else: the player may type it
         // on the pause screen, and a modal (pause / photo mode) must not swallow
         // the letters. The panel itself is still only drawn during normal play.

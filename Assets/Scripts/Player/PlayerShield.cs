@@ -187,6 +187,7 @@ public class PlayerShield : MonoBehaviour
 
         if (pressed && !DialogueUI.IsDialogueBlockingInput)
         {
+            ReplayManager.RecordActorAction(this, "ShieldPress");
             // The parry window is opened ONLY by the press itself, never by the
             // button staying held down. The player must time the press around
             // the incoming hit; holding shield after it expires parries nothing.
@@ -220,8 +221,11 @@ public class PlayerShield : MonoBehaviour
 
     private void BeginHold()
     {
+        ReplayManager.RecordActorAction(this, "ShieldRaised");
         if (animator != null)
         {
+            ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 1f);
+            ReplayManager.RecordActorAction(this, "AnimationTrigger", startTrigger);
             animator.SetBool(heldParameter, true);
             animator.SetTrigger(startTrigger);
         }
@@ -230,8 +234,11 @@ public class PlayerShield : MonoBehaviour
 
     private void EndHold()
     {
+        ReplayManager.RecordActorAction(this, "ShieldLowered");
         if (animator != null)
         {
+            ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 0f);
+            ReplayManager.RecordActorAction(this, "AnimationTrigger", endTrigger);
             animator.SetBool(heldParameter, false);
             animator.SetTrigger(endTrigger);
         }
@@ -281,6 +288,8 @@ public class PlayerShield : MonoBehaviour
         parryTimer = 0f;
         armedThisPress.Clear();
         parrying = true;
+        ReplayManager.RecordActorAction(this, perfect ? "PerfectParry" : "Parry",
+            projectile.Source != null ? projectile.Source.name : "Unknown");
         pendingProjectile = projectile;
         pendingPerfect = perfect;
 
@@ -288,7 +297,11 @@ public class PlayerShield : MonoBehaviour
         ParryWorldDimmer.Apply(body != null ? body.transform : transform, shieldVisual);
 
         if (animator != null)
-            animator.SetTrigger(perfect ? perfectParryTrigger : parryTrigger);
+        {
+            string trigger = perfect ? perfectParryTrigger : parryTrigger;
+            ReplayManager.RecordActorAction(this, "AnimationTrigger", trigger);
+            animator.SetTrigger(trigger);
+        }
 
         Color tint = perfect ? ParryableProjectile.PerfectStarColor : ParryableProjectile.BlueStarColor;
         GameplayFx.SpawnRing(contactPoint, tint, 0.35f, 2.4f, 0.35f);

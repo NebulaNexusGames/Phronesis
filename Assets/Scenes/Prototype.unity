@@ -269461,18 +269461,18 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: ba6aede99f4392d4bb9707894e7e98d2, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::BridgeCutscene
-  walkCollider: {fileID: 0}
-  crashTrigger: {fileID: 0}
-  repairTrigger: {fileID: 0}
-  standPoint: {fileID: 0}
-  bossSpawn: {fileID: 0}
-  bossRunPoint: {fileID: 0}
-  intactModel: {fileID: 0}
-  fallenModel: {fileID: 0}
-  repairModel: {fileID: 0}
-  boss: {fileID: 0}
-  bossBody: {fileID: 0}
-  bossAnim: {fileID: 0}
+  walkCollider: {fileID: 213573995}
+  crashTrigger: {fileID: 837187593}
+  repairTrigger: {fileID: 2017988054}
+  standPoint: {fileID: 429170349}
+  bossSpawn: {fileID: 1011392287}
+  bossRunPoint: {fileID: 928572340}
+  intactModel: {fileID: 192837149}
+  fallenModel: {fileID: 1788751777}
+  repairModel: {fileID: 650352329}
+  boss: {fileID: 846103219}
+  bossBody: {fileID: 846103222}
+  bossAnim: {fileID: 846103221}
   standPointRadius: 3.2
   maxTimeOnBridge: 3
   cameraIntroDuration: 0.7

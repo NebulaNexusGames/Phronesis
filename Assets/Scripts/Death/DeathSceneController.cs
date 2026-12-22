@@ -5,9 +5,6 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
 
 /// <summary>
 /// The death screen ("Great Core"): an endless white void with a slow, stripped
@@ -784,18 +781,8 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private static bool ShiftHeld()
     {
-        try
-        {
-            if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)) return true;
-        }
-        catch (System.InvalidOperationException) { }
-#if ENABLE_INPUT_SYSTEM
-        Keyboard keyboard = Keyboard.current;
-        return keyboard != null &&
-               (keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed);
-#else
-        return false;
-#endif
+        return PlayerInput.KeyHeldRaw(KeyCode.LeftShift) ||
+               PlayerInput.KeyHeldRaw(KeyCode.RightShift);
     }
 
     private void Update()
@@ -947,14 +934,7 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private static bool SkipPressed()
     {
-        try
-        {
-            return Input.anyKeyDown || Input.GetMouseButtonDown(0);
-        }
-        catch (System.InvalidOperationException)
-        {
-            return false;
-        }
+        return PlayerInput.AnyKeyPressedThisFrame();
     }
 
     private static GameObject LoadPainting(string cause)

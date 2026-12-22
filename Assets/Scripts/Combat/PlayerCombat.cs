@@ -80,9 +80,19 @@ public class PlayerCombat : MonoBehaviour
             : CalculateAim();
         activeWeapon.SetAim(aim, viewCamera != null ? viewCamera.transform.forward : Vector3.forward);
 
-        if (pressed) activeWeapon.OnPress();
+        if (pressed)
+        {
+            ReplayManager.RecordActorAction(this, "AttackStarted",
+                currentDef != null ? currentDef.kind.ToString() : "Unarmed");
+            activeWeapon.OnPress();
+        }
         if (held) activeWeapon.OnHold(Time.deltaTime);
-        if (PlayerInput.AttackReleased()) activeWeapon.OnRelease();
+        if (PlayerInput.AttackReleased())
+        {
+            ReplayManager.RecordActorAction(this, "AttackReleased",
+                currentDef != null ? currentDef.kind.ToString() : "Unarmed");
+            activeWeapon.OnRelease();
+        }
     }
 
     public Vector3 CalculateAim()

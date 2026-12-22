@@ -50,6 +50,10 @@ public static class MobActivity
         for (int i = 0; i < Entries.Count; i++)
             if (Entries[i].Behaviour == behaviour) return;
 
+        Animator[] animators = behaviour.GetComponentsInChildren<Animator>(true);
+        for (int i = 0; i < animators.Length; i++)
+            ReplayManager.EnsureReplayAnimatorAlwaysAnimate(animators[i]);
+
         Entries.Add(new Entry
         {
             Behaviour = behaviour,
