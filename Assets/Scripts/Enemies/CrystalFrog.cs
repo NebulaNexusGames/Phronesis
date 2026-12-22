@@ -1080,6 +1080,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         if (!force && state == current3DState) return;
         current3DState = state;
         stateHoldUntil = Time.time + hold;
+        ReplayManager.RecordActorAction(this, "AnimationState", state, hold);
         animator.Play(state, 0, 0f);
     }
 
@@ -1122,6 +1123,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void AnimTrigger(string name)
     {
+        ReplayManager.RecordActorAction(this, "AnimationTrigger", name);
         // Every mouth action has its own croak-derived sound. The clip plays
         // before the animator early-outs, so it works with authored triggers,
         // named states and missing parameters alike.
@@ -1144,6 +1146,84 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         // One-shot actions must replay even when the Animator still reports the
         // same state from a previous trigger.
         PlayState(state, hold, true);
+    }
+
+    /// <summary>Applies authoritative mob actions recorded in a v2 command replay.</summary>
+    public bool ApplyReplayAction(ReplayEvent replayEvent)
+    {
+        if (replayEvent == null) return false;
+        string action = replayEvent.action;
+        switch (action)
+        {
+            case "FrogJump":
+                if (!attackJump)
+                    Hop(replayEvent.detail == "Right" ? 1f : -1f,
+                        Mathf.Max(0f, replayEvent.value), true);
+                return true;
+            case "FrogDash":
+                StartDash(replayEvent.detail == "Right" ? 1f : -1f, true);
+                return true;
+            case "MotherAttackJump":
+                if (isMother && replayEvent.hasTargetPosition)
+                {
+                    Transform visibleTarget = target != null && IsVisibleThreat(target) ? target : null;
+                    StartMotherAttackJumpAt(replayEvent.targetPosition, visibleTarget,
+                        Mathf.Max(0.1f, replayEvent.value), true);
+                }
+                return true;
+            case "MotherAttackDrop":
+                StartMotherAttackDrop(true);
+                return true;
+            case "TongueStarted":
+                if (replayEvent.hasTargetPosition && tongueState == TongueState.Ready)
+                {
+                    channelAim = replayEvent.targetPosition;
+                    StartTongue();
+                }
+                return true;
+            case "SpawnChild":
+                if (isMother && replayEvent.hasTargetPosition)
+                {
+                    GameObject prefab = ResolveChildPrefab();
+                    Quaternion rotation = prefab != null ? prefab.transform.rotation : Quaternion.identity;
+                    CrystalFrog child = CreateRestoredChild(replayEvent.targetPosition, rotation,
+                        Mathf.Max(0.01f, replayEvent.value), System.Guid.NewGuid().ToString("N"));
+                    if (child != null)
+                        ReplayManager.RegisterCommandReplayActor(child.transform);
+                }
+                return true;
+            case "AnimationState":
+                ApplyReplayAnimationState(replayEvent.detail, replayEvent.value);
+                return true;
+            case "AnimationTrigger":
+                if (animator == null || string.IsNullOrEmpty(replayEvent.detail)) return true;
+                if (HasParam(replayEvent.detail))
+                {
+                    animator.SetTrigger(replayEvent.detail);
+                }
+                else
+                {
+                    string state = StateForParam(replayEvent.detail);
+                    if (!string.IsNullOrEmpty(state))
+                    {
+                        float hold = replayEvent.detail == landAnimParam ? 0.35f
+                            : replayEvent.detail == openMouthAnimParam ||
+                              replayEvent.detail == closeMouthAnimParam ? 0.42f : 0f;
+                        PlayState(state, hold, true);
+                    }
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void ApplyReplayAnimationState(string state, float hold)
+    {
+        if (animator == null || string.IsNullOrEmpty(state)) return;
+        current3DState = state;
+        stateHoldUntil = Time.time + Mathf.Max(0f, hold);
+        animator.Play(state, 0, 0f);
     }
 
     private void AnimFloat(string name, float value)
@@ -1705,9 +1785,9 @@ public void OnMouthOpened()
         Hop(moveDirection, retreatHopDist);
     }
 
-    private void Hop(float dirX, float dist)
+    private void Hop(float dirX, float dist, bool replayForce = false)
     {
-        if (isJumping || !IsGrounded() || body.linearVelocity.y > 0.01f) return;
+        if (!replayForce && (isJumping || !IsGrounded() || body.linearVelocity.y > 0.01f)) return;
 
         float g = Mathf.Abs(Physics.gravity.y * gravityScale);
         if (g <= 0.001f) g = 9.81f;
@@ -1720,7 +1800,7 @@ public void OnMouthOpened()
 
         // A hop is a jump: never arc over a chasm wider than a crossable crack,
         // even when the far side has something to land on.
-        if (HopCrossesPit(dirX, reachable))
+        if (!replayForce && HopCrossesPit(dirX, reachable))
         {
             moveDirection = dirX >= 0f ? -1 : 1;
             EnsureFacing(moveDirection);
@@ -1732,6 +1812,8 @@ public void OnMouthOpened()
 
         body.linearVelocity = new Vector3(vx, vy, 0f);
         isJumping = true;
+        ReplayManager.RecordActorAction(this, "FrogJump",
+            dirX >= 0f ? "Right" : "Left", reachable);
         landingDamageDone = false;
         EnsureFacing(vx);
         GameSfx.PlayAt(transform.position, "FrogJumpCroak", 0.55f);
@@ -1739,12 +1821,14 @@ public void OnMouthOpened()
         RecordJumpTrajectory(vx, vy, g, flight);
     }
 
-    private void StartDash(float dir)
+    private void StartDash(float dir, bool replayForce = false)
     {
-        if (dashing || dashCooldownTimer > 0f) return;
+        if (!replayForce && (dashing || dashCooldownTimer > 0f)) return;
         moveDirection = dir >= 0f ? 1 : -1;
         EnsureFacing(moveDirection);
         dashing = true;
+        ReplayManager.RecordActorAction(this, "FrogDash",
+            moveDirection > 0 ? "Right" : "Left", isMother ? motherDashDuration : dashDuration);
         dashHitTarget = false;
         dashTimer = isMother ? motherDashDuration : dashDuration;
         dashTrailTimer = 0f;
@@ -1796,12 +1880,20 @@ public void OnMouthOpened()
     private void StartMotherAttackJump(Transform visibleTarget)
     {
         if (visibleTarget == null || !IsVisibleThreat(visibleTarget)) return;
-        float dir = visibleTarget.position.x >= transform.position.x ? 1f : -1f;
-        EnsureFacing(dir);
-        float startY = transform.position.y;
         float targetDistance = Mathf.Abs(visibleTarget.position.x - transform.position.x);
         float plannedDistance = Mathf.Clamp(targetDistance + 0.4f, 0.8f, JumpDistance());
-        Hop(dir, plannedDistance);
+        ReplayManager.RecordActorActionAtTarget(this, "MotherAttackJump",
+            visibleTarget.name, visibleTarget.position, plannedDistance);
+        StartMotherAttackJumpAt(visibleTarget.position, visibleTarget, plannedDistance, false);
+    }
+
+    private void StartMotherAttackJumpAt(Vector3 targetPosition, Transform visibleTarget,
+        float plannedDistance, bool replayForce)
+    {
+        float dir = targetPosition.x >= transform.position.x ? 1f : -1f;
+        EnsureFacing(dir);
+        float startY = transform.position.y;
+        Hop(dir, plannedDistance, replayForce);
         attackJump = isJumping;
         motherJumpTrailTimer = 0f;
         if (attackJump)
@@ -1816,7 +1908,7 @@ public void OnMouthOpened()
             float riseTime = velocity.y / gravity;
             attackJumpApex = startY + riseHeight;
             attackJumpTarget = visibleTarget;
-            attackJumpLandX = visibleTarget.position.x;
+            attackJumpLandX = targetPosition.x;
             attackJumpApexLocked = false;
             attackJumpHovering = false;
             attackJumpHoverTimer = 0f;
@@ -1890,11 +1982,13 @@ public void OnMouthOpened()
         }
     }
 
-    private void StartMotherAttackDrop()
+    private void StartMotherAttackDrop(bool replayForce = false)
     {
-        if (!attackJumpHovering) return;
-        body.useGravity = attackJumpRestoreGravity;
+        if (!attackJumpHovering && !replayForce) return;
+        if (body == null) return;
+        body.useGravity = attackJumpHovering ? attackJumpRestoreGravity : true;
         attackJumpHovering = false;
+        ReplayManager.RecordActorAction(this, "MotherAttackDrop", "", motherAttackJumpDropSpeed);
         body.linearVelocity = new Vector3(0f, -Mathf.Max(1f, motherAttackJumpDropSpeed), 0f);
     }
 
@@ -2219,6 +2313,8 @@ public void OnMouthOpened()
         tongueTimer = 0f;
         tongueParried = false;
         tongueState = TongueState.Extending;
+        ReplayManager.RecordActorActionAtTarget(this, "TongueStarted",
+            target != null ? target.name : "Aim", tongueAim, tongueMaxLength);
         mouthOpen = false;
         openMouthTimer = openMouthDur;
         ClearEscapeMash();
@@ -3338,6 +3434,10 @@ public void OnMouthOpened()
 
     private void SpawnChildren()
     {
+        // Version-2 playback recreates births from recorded SpawnChild actions.
+        // Do not let the independently running AI produce a second child when
+        // its timer differs slightly from the recorded run.
+        if (ReplayManager.IsCommandPlayback) return;
         if (!CanGiveBirth()) return;
 
         GameObject prefab = ResolveChildPrefab();
@@ -3357,6 +3457,8 @@ public void OnMouthOpened()
             CrystalFrog childFrog = child.GetComponent<CrystalFrog>();
             if (childFrog != null) childFrog.MakeChild(childScale);
             IgnoreChildCollisions(child);
+            ReplayManager.RecordActorActionAtTarget(this, "SpawnChild", child.name,
+                child.transform.position, child.transform.localScale.x);
         }
     }
 

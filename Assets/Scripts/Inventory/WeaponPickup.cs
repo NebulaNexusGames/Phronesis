@@ -1,7 +1,4 @@
 using UnityEngine;
-#if ENABLE_INPUT_SYSTEM
-using UnityEngine.InputSystem;
-#endif
 
 /// <summary>
 /// Collectible weapon pickup. Grants a specific weapon to Love's inventory and
@@ -91,18 +88,7 @@ public class WeaponPickup : MonoBehaviour, IInteractionPromptSource
 
         // Legacy fallback for a scene whose old interactKey should still work if
         // the Interact action has no binding at all.
-        bool pressed;
-        try { pressed = Input.GetKeyDown(interactKey); }
-        catch (System.InvalidOperationException) { pressed = false; }
-
-#if ENABLE_INPUT_SYSTEM
-        if (!pressed && Keyboard.current != null)
-        {
-            var key = Keyboard.current[ToInputSystemKey(interactKey)];
-            pressed = key != null && key.wasPressedThisFrame;
-        }
-#endif
-        return pressed;
+        return PlayerInput.KeyPressedRaw(interactKey);
     }
 
     private void Collect()
@@ -115,16 +101,4 @@ public class WeaponPickup : MonoBehaviour, IInteractionPromptSource
         if (disableThisObjectOnPickup) gameObject.SetActive(false);
     }
 
-#if ENABLE_INPUT_SYSTEM
-    private static UnityEngine.InputSystem.Key ToInputSystemKey(KeyCode key)
-    {
-        switch (key)
-        {
-            case KeyCode.E: return UnityEngine.InputSystem.Key.E;
-            case KeyCode.F: return UnityEngine.InputSystem.Key.F;
-            case KeyCode.Space: return UnityEngine.InputSystem.Key.Space;
-            default: return UnityEngine.InputSystem.Key.E;
-        }
-    }
-#endif
 }

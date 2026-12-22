@@ -1751,9 +1751,40 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         return false;
     }
 
-    private void LaunchJump(float dirX, float targetDist)
+    /// <summary>Reapplies one recorded decision when replayed AI timing differs slightly.</summary>
+    public bool ApplyReplayAction(ReplayEvent replayEvent)
     {
-        if (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.01f) return;
+        if (replayEvent == null) return false;
+        float direction = replayEvent.detail == "Right" ? 1f : -1f;
+        switch (replayEvent.action)
+        {
+            case "RollerJump":
+                LaunchJump(direction, Mathf.Max(0f, replayEvent.value), true);
+                return true;
+            case "RollerDodgeHop":
+                DodgeHop(direction, true);
+                return true;
+            case "RollerAttackJump":
+                if (replayEvent.hasTargetPosition)
+                    AttackJump(replayEvent.targetPosition, true);
+                return true;
+            case "RollerKnockback":
+                if (replayEvent.hasTargetPosition)
+                    KnockAwayFromTarget(replayEvent.targetPosition, Mathf.Max(0.01f, replayEvent.value));
+                return true;
+            case "RollerBounce":
+                if (replayEvent.hasTargetPosition)
+                    BounceAway(replayEvent.targetPosition, true, direction);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void LaunchJump(float dirX, float targetDist, bool replayForce = false)
+    {
+        if (!replayForce &&
+            (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.01f)) return;
         float g = Mathf.Abs(Physics.gravity.y * gravityScale);
         if (g <= 0.001f) g = 9.81f;
 
@@ -1763,6 +1794,8 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         float vx = Mathf.Clamp(targetDist / flightTime, 0f, 8f) * dirX;
         float vy = riseTime * g;
 
+        ReplayManager.RecordActorAction(this, "RollerJump",
+            dirX >= 0f ? "Right" : "Left", targetDist);
         RecordJumpTrajectory(vx, vy, flightTime);
         body.linearVelocity = new Vector3(vx, vy, 0f);
         isJumping = true;
@@ -1771,13 +1804,14 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         jumpSafetyTimer = flightTime + 0.5f;
     }
 
-    private void DodgeHop(float dirX)
+    private void DodgeHop(float dirX, bool replayForce = false)
     {
-        if (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.01f) return;
+        if (!replayForce &&
+            (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.01f)) return;
 
         // A dodge is still a jump: do not dodge away from an attacker straight
         // into a pit. Try the opposite side, otherwise stay put.
-        if (CheckPit(dirX))
+        if (!replayForce && CheckPit(dirX))
         {
             if (CheckPit(-dirX))
             {
@@ -1787,6 +1821,8 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
             dirX = -dirX;
         }
 
+        ReplayManager.RecordActorAction(this, "RollerDodgeHop",
+            dirX >= 0f ? "Right" : "Left", dodgeJumpForce);
         body.linearVelocity = new Vector3(dirX * dodgeBackSpeed, dodgeJumpForce, 0f);
         isJumping = true;
         wasAirborne = false;
@@ -1800,6 +1836,8 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         int away = (int)Mathf.Sign(transform.position.x - targetPosition.x);
         if (away == 0) away = -(int)Mathf.Sign(lastAttackJumpDirection);
         if (away == 0) away = -moveDirection;
+        ReplayManager.RecordActorActionAtTarget(this, "RollerKnockback", "",
+            targetPosition, multiplier);
         body.linearVelocity = new Vector3(away * dodgeBackSpeed * multiplier * 2f,
             dodgeJumpForce * multiplier, 0f);
         parryKnockbackTimer = 1.2f;
@@ -1810,19 +1848,24 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         jumpSafetyTimer = 1f;
     }
 
-    private void BounceAway(Vector3 fromPos)
+    private void BounceAway(Vector3 fromPos, bool replayForce = false, float forcedDirection = 0f)
     {
-        float dirX = transform.position.x >= fromPos.x ? 1f : -1f;
-        if (Mathf.Abs(fromPos.x - transform.position.x) < 0.15f)
+        float dirX = Mathf.Abs(forcedDirection) > 0.01f
+            ? Mathf.Sign(forcedDirection)
+            : (transform.position.x >= fromPos.x ? 1f : -1f);
+        if (Mathf.Abs(forcedDirection) <= 0.01f &&
+            Mathf.Abs(fromPos.x - transform.position.x) < 0.15f)
             dirX = Random.value < 0.5f ? 1f : -1f;
 
         // A collision bounce must not throw the roller into a pit either.
-        if (CheckPit(dirX))
+        if (!replayForce && CheckPit(dirX))
         {
             if (CheckPit(-dirX)) return;
             dirX = -dirX;
         }
 
+        ReplayManager.RecordActorActionAtTarget(this, "RollerBounce",
+            dirX >= 0f ? "Right" : "Left", fromPos);
         body.linearVelocity = new Vector3(dirX * dodgeBackSpeed * 1.8f, dodgeJumpForce * 1.15f, 0f);
         isJumping = true;
         wasAirborne = false;
@@ -2390,12 +2433,13 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
             moveDirection = -moveDirection;
     }
 
-    private void AttackJump(Vector3 targetPos)
+    private void AttackJump(Vector3 targetPos, bool replayForce = false)
     {
         // A small upward velocity is normal when rolling over block edges. The
         // old 0.01 threshold cancelled attack jumps for frames at a time, so
         // the roller kept rolling into the player while its marker was up.
-        if (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.5f) return;
+        if (!replayForce &&
+            (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.5f)) return;
         Vector3 start = body.position;
         Vector3 delta = targetPos - start;
         float dirX = delta.x >= 0f ? 1f : -1f;
@@ -2408,7 +2452,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         // pit wider than a crossable crack; the movement code will turn away
         // from the edge on the next frames instead.
         float halfWidth = selfCollider != null ? selfCollider.bounds.extents.x : 0.4f;
-        if (HasPitGapOnPath(dirX, halfWidth + 0.05f, absDist + halfWidth))
+        if (!replayForce && HasPitGapOnPath(dirX, halfWidth + 0.05f, absDist + halfWidth))
         {
             attackTimer = 0.35f;
             return;
@@ -2422,6 +2466,8 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         float vx = Mathf.Clamp(absDist / flightTime, 0f, speed * 1.25f) * dirX;
         float vy = Mathf.Clamp((delta.y + 0.5f * g * flightTime * flightTime) / flightTime, 0f, maxUpwardSpeed);
 
+        ReplayManager.RecordActorActionAtTarget(this, "RollerAttackJump", "",
+            targetPos, absDist);
         RecordJumpTrajectory(vx, vy, flightTime);
         body.linearVelocity = new Vector3(vx, vy, 0f);
         isJumping = true;

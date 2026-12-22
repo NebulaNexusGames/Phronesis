@@ -509,6 +509,7 @@ public class PlayerAnimator : MonoBehaviour
 
         if (HasController)
         {
+            ReplayManager.RecordActorAction(this, "AnimationState", stateName);
             // A queued Land/Jump/Sword trigger must not pull an AnyState
             // transition out of the merge state on its very first frame.
             for (int i = 0; i < animator.parameterCount; i++)
@@ -530,6 +531,7 @@ public class PlayerAnimator : MonoBehaviour
     public void EndMergePose()
     {
         if (!HasController) return;
+        ReplayManager.RecordActorAction(this, "AnimationState", "Idle");
         animator.Play("Idle", 0, 0f);
         animator.Update(0f);
     }
@@ -551,6 +553,7 @@ public class PlayerAnimator : MonoBehaviour
         }
 
         float length = Mathf.Max(0.1f, ClipLength("Crash"));
+        ReplayManager.RecordActorAction(this, "AnimationState", "Crash");
         animator.Play("Crash", 0, 0f);
         animator.Update(0f);
         return length;
@@ -617,6 +620,7 @@ public class PlayerAnimator : MonoBehaviour
         animator.ResetTrigger(jumpTrigger);
         animator.ResetTrigger(landTrigger);
         animator.ResetTrigger(hardLandTrigger);
+        ReplayManager.RecordActorAction(this, "AnimationState", stateName);
         animator.Play(stateName, 0, 0f);
     }
 
@@ -640,6 +644,7 @@ public class PlayerAnimator : MonoBehaviour
                 animator.ResetTrigger(parameter.nameHash);
         }
 
+        ReplayManager.RecordActorAction(this, "AnimationState", healStartState);
         animator.Play(healStartState, 0, 0f);
         animator.Update(0f);
         healLoopTimer = Mathf.Max(0.02f, ClipLength(healStartState));
@@ -655,6 +660,7 @@ public class PlayerAnimator : MonoBehaviour
             return;
         }
 
+        ReplayManager.RecordActorAction(this, "AnimationState", healEndState);
         animator.Play(healEndState, 0, 0f);
         animator.Update(0f);
         // HealEnd has no transitions in the controller, so hand the character
@@ -706,6 +712,7 @@ public class PlayerAnimator : MonoBehaviour
                 animator.ResetTrigger(parameter.nameHash);
         }
 
+        ReplayManager.RecordActorAction(this, "AnimationState", "MechaLoveStanned");
         animator.Play("MechaLoveStanned", 0, 0f);
         animator.Update(0f);
         stunLock = true;
@@ -829,6 +836,8 @@ public class PlayerAnimator : MonoBehaviour
 
     private void SetTriggerSafe(string param)
     {
-        if (HasController) animator.SetTrigger(param);
+        if (!HasController) return;
+        ReplayManager.RecordActorAction(this, "AnimationTrigger", param);
+        animator.SetTrigger(param);
     }
 }

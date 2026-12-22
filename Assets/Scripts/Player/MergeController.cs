@@ -151,7 +151,8 @@ public class MergeController : MonoBehaviour
         }
 
 
-        if (DialogueUI.IsDialogueBlockingInput || GameFlow.InputBlocked) return;
+        if (DialogueUI.IsDialogueBlockingInput || GameFlow.InputBlocked ||
+            GameFlow.Paused || GameFlow.PhotoMode) return;
         if (DeathRunMode.Active) return;
 
         if (!PlayerInput.MergePressed()) return;

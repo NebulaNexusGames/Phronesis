@@ -258,20 +258,13 @@ public class DialogueUI : MonoBehaviour
 
         UpdatePortraitScales();
 
-        bool pressed = false;
-        try { pressed = Input.GetKeyDown(continueKey) || (continueOnMouseClick && Input.GetMouseButtonDown(0)); }
-        catch (System.InvalidOperationException) { pressed = false; }
-        if (!pressed)
-        {
-            try { pressed = Input.GetKeyDown(KeyCode.Space) || Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.E); }
-            catch (System.InvalidOperationException) { }
-        }
-#if ENABLE_INPUT_SYSTEM
-        var kb = UnityEngine.InputSystem.Keyboard.current;
-        var mouse = UnityEngine.InputSystem.Mouse.current;
-        if (!pressed && kb != null && (kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame || kb.eKey.wasPressedThisFrame)) pressed = true;
-        if (!pressed && continueOnMouseClick && mouse != null && mouse.leftButton.wasPressedThisFrame) pressed = true;
-#endif
+        bool pressed = PlayerInput.KeyPressedRaw(continueKey) ||
+                       PlayerInput.KeyPressedRaw(KeyCode.Space) ||
+                       PlayerInput.KeyPressedRaw(KeyCode.Return) ||
+                       PlayerInput.KeyPressedRaw(KeyCode.KeypadEnter) ||
+                       PlayerInput.KeyPressedRaw(KeyCode.E);
+        if (!pressed && continueOnMouseClick)
+            pressed = PlayerInput.KeyPressedRaw(KeyCode.Mouse0);
         if (!pressed) return;
 
         if (IsTyping)

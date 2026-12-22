@@ -297,6 +297,7 @@ public class BossController : MonoBehaviour
     /// <summary>Knockback + three-second stagger after a successful player parry.</summary>
     private void BeginStun()
     {
+        ReplayManager.RecordActorAction(this, "BossStunned", "", parryStunDuration);
         stunnedUntil = Mathf.Max(stunnedUntil, Time.time + parryStunDuration);
 
         if (attackRoutine != null) StopCoroutine(attackRoutine);
@@ -551,9 +552,51 @@ public class BossController : MonoBehaviour
 
     // -------------------------------------------------------------- attacks ---
 
+    public bool ApplyReplayAction(ReplayEvent replayEvent)
+    {
+        if (replayEvent == null) return false;
+        switch (replayEvent.action)
+        {
+            case "BossAttackStarted":
+                WeaponDefinition weapon = FindReplayWeapon(replayEvent.detail);
+                if (weapon != null)
+                {
+                    if (attackRoutine != null) StopCoroutine(attackRoutine);
+                    attackRoutine = null;
+                    attacking = false;
+                    StartAttack(weapon);
+                }
+                return true;
+            case "BossDash":
+                StartDash(replayEvent.detail == "Right" ? 1f : -1f, true);
+                return true;
+            case "BossStunned":
+                BeginStun();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private WeaponDefinition FindReplayWeapon(string kindName)
+    {
+        if (!System.Enum.TryParse(kindName, out WeaponKind kind)) return null;
+        if (inventory == null) inventory = FindAnyObjectByType<PlayerInventory>();
+        if (inventory != null)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                WeaponDefinition candidate = inventory.QuickSlotWeapon(i);
+                if (candidate != null && candidate.kind == kind) return candidate;
+            }
+        }
+        return fallbackWeapon != null && fallbackWeapon.kind == kind ? fallbackWeapon : null;
+    }
+
     private void StartAttack(WeaponDefinition weapon)
     {
         if (weapon == null || attacking) return;
+        ReplayManager.RecordActorAction(this, "BossAttackStarted", weapon.kind.ToString());
         attacking = true;
         moveAxis = 0f;
         runIntent = false;
@@ -849,11 +892,13 @@ public class BossController : MonoBehaviour
         body.dashQueued = false;
     }
 
-    private void StartDash(float direction)
+    private void StartDash(float direction, bool replayForce = false)
     {
-        if (body == null) return;
-        if (body.dashCooldownTimer > 0f || body.attackMoveLock > 0f || body.dashing) return;
+        if (body == null || (body.dashing && !replayForce)) return;
+        if (!replayForce && (body.dashCooldownTimer > 0f || body.attackMoveLock > 0f)) return;
 
+        ReplayManager.RecordActorAction(this, "BossDash",
+            direction >= 0f ? "Right" : "Left", dashDuration);
         body.FaceTowards(new Vector3(direction == 0f ? 1f : direction, 0f, 0f));
         body.dashing = true;
         body.dashTimer = dashDuration;

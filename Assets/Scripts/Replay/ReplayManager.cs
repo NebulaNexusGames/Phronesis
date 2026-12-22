@@ -12,14 +12,45 @@ using UnityEngine.UI;
 using UnityEngine.InputSystem;
 #endif
 
+public enum ReplayInputCommandType
+{
+    KeyDown,
+    KeyUp,
+    KeyState,
+    MousePosition,
+    AnyKeyDown
+}
+
+[Serializable]
+public sealed class ReplayInputCommand
+{
+    public float time;
+    public int type;
+    public int keyCode;
+    public bool held;
+    public Vector2 mousePosition;
+}
+
 [Serializable]
 public sealed class ReplayData
 {
-    public int version = 1;
+    // Version 1 is the legacy sampled-transform format. New replays use version
+    // 2: a single actor checkpoint followed by sparse input/action commands.
+    public int version = 2;
     public string title = "Replay";
     public string createdUtc = "";
     public string startScene = "";
     public float duration;
+    public ReplayInputCommand[] inputs = Array.Empty<ReplayInputCommand>();
+    public int[] inputBindings = Array.Empty<int>();
+    public ReplayNodeState[] initialActors = Array.Empty<ReplayNodeState>();
+    public bool hasPlayerState;
+    public bool initialInputBlocked;
+    public int bluHp;
+    public int roseHp;
+    public bool merged;
+    // Kept for playback of replays saved by the previous version. Version 2
+    // recordings never populate this per-sample world snapshot array.
     public ReplayFrame[] frames = Array.Empty<ReplayFrame>();
     public ReplayEvent[] events = Array.Empty<ReplayEvent>();
 }
@@ -86,20 +117,25 @@ public sealed class ReplayEvent
     public float time;
     public string name = "";
     public string detail = "";
+    public string actorId = "";
+    public string action = "";
+    public Vector3 position;
+    public Vector3 targetPosition;
+    public bool hasTargetPosition;
+    public float value;
 }
 
 /// <summary>
-/// Records a compact timeline of gameplay transforms, physics velocities,
-/// animator states/parameters, health, input presses and scene changes. F5
-/// toggles recording in gameplay; F5 in the menu opens the replay browser.
-/// Playback is a HUD-free photo mode with a free camera, pause, reverse scrub,
-/// first-person view and scene fades.
+/// Records a sparse command stream instead of copying the gameplay world every
+/// few frames. Player key transitions and important actor actions are timestamped
+/// on simulation time; playback loads the real scene and runs its gameplay,
+/// physics and animations again. Version-1 sampled replays remain readable.
+/// F5 toggles recording in gameplay; F5 in the menu opens the replay browser.
 /// </summary>
-[DefaultExecutionOrder(10000)]
+[DefaultExecutionOrder(-10000)]
 [DisallowMultipleComponent]
 public sealed class ReplayManager : MonoBehaviour
 {
-    private const float SampleInterval = 0.1f;
     private const float MaxRecordingSeconds = 1800f;
     private const string ReplayFolderName = "Replays";
     private const int BrowserCanvasOrder = 1200;
@@ -109,23 +145,45 @@ public sealed class ReplayManager : MonoBehaviour
     public static bool IsPlaying => instance != null &&
         (instance.playback != null || instance.exitingPlayback);
     public static bool IsRecording => instance != null && instance.recording != null;
+    public static bool IsCommandPlayback => instance != null && instance.playback != null &&
+        instance.playback.version >= 2;
 
-    private readonly List<ReplayFrame> recordingFrames = new List<ReplayFrame>();
+    private readonly List<ReplayInputCommand> recordingInputs = new List<ReplayInputCommand>();
     private readonly List<ReplayEvent> recordingEvents = new List<ReplayEvent>();
+    private readonly Dictionary<int, bool> recordedKeyStates = new Dictionary<int, bool>();
+    private readonly Dictionary<int, int> lastRecordedKeyEdgeFrame = new Dictionary<int, int>();
     private readonly Dictionary<string, Transform> playbackNodes = new Dictionary<string, Transform>();
     private readonly Dictionary<string, ReplayNodeState> nextFrameNodes = new Dictionary<string, ReplayNodeState>();
+    private readonly HashSet<int> playbackHeldKeys = new HashSet<int>();
+    private readonly HashSet<int> playbackPressedKeys = new HashSet<int>();
+    private readonly HashSet<int> playbackReleasedKeys = new HashSet<int>();
+    private readonly Dictionary<Animator, AnimatorCullingMode> playbackAnimatorCullingModes =
+        new Dictionary<Animator, AnimatorCullingMode>();
 
     private ReplayData recording;
     private ReplayData playback;
     private float recordingStartedAt;
-    private float nextSampleAt;
+    private int playbackInputIndex;
+    private int playbackEventIndex;
+    private bool playbackInitialStatePending;
     private bool exitingPlayback;
     private bool playbackPaused;
     private bool loadingScene;
     private bool firstPerson;
     private bool freeCameraOverride;
     private bool photoUiVisible = true;
+    private bool hasPlaybackMousePosition;
+    private bool playbackAnyKeyPressed;
+    private int lastRecordedAnyKeyFrame = -1;
+    private Vector2 playbackMousePosition;
+    private bool hasRecordingMousePosition;
+    private Vector2 recordingMousePosition;
     private float playbackTime;
+
+    private bool IsCommandPlaybackActive => playback != null && playback.version >= 2 && !loadingScene;
+    private float RecordingElapsed => recording != null
+        ? Mathf.Max(0f, Time.time - recordingStartedAt)
+        : 0f;
     private float freeCameraYaw;
     private float freeCameraPitch;
     private float firstPersonYawOffset;
@@ -133,6 +191,8 @@ public sealed class ReplayManager : MonoBehaviour
     private Vector3 freeCameraPosition;
     private Quaternion freeCameraRotation;
     private Camera replayCamera;
+    private FollowCamera[] playbackFollowCameras;
+    private bool[] playbackFollowCameraStates;
     private Coroutine sceneLoadRoutine;
     private Coroutine sceneSetupRoutine;
 
@@ -160,9 +220,199 @@ public sealed class ReplayManager : MonoBehaviour
         });
     }
 
-    private float RecordingElapsed => recording != null
-        ? Mathf.Max(0f, Time.realtimeSinceStartup - recordingStartedAt)
-        : 0f;
+    /// <summary>Records a sparse, semantic action from a player or gameplay actor.</summary>
+    public static void RecordActorAction(Component actor, string action, string detail = "",
+        float value = 0f)
+    {
+        RecordActorAction(actor, action, detail, Vector3.zero, false, value);
+    }
+
+    /// <summary>Adds an actor created during playback to the event dispatch map.</summary>
+    public static void RegisterCommandReplayActor(Transform actor)
+    {
+        if (!IsCommandPlayback || actor == null) return;
+        instance.playbackNodes[StableObjectId(actor)] = actor;
+    }
+
+    public static void RecordActorActionAtTarget(Component actor, string action, string detail,
+        Vector3 targetPosition, float value = 0f)
+    {
+        RecordActorAction(actor, action, detail, targetPosition, true, value);
+    }
+
+    private static void RecordActorAction(Component actor, string action, string detail,
+        Vector3 targetPosition, bool hasTargetPosition, float value)
+    {
+        if (instance == null || instance.recording == null || actor == null ||
+            string.IsNullOrEmpty(action)) return;
+        instance.recordingEvents.Add(new ReplayEvent
+        {
+            time = instance.RecordingElapsed,
+            name = "ActorAction",
+            actorId = StableObjectId(actor.transform),
+            action = action,
+            detail = detail ?? string.Empty,
+            position = actor.transform.position,
+            targetPosition = targetPosition,
+            hasTargetPosition = hasTargetPosition,
+            value = value
+        });
+    }
+
+    /// <summary>Returns the replayed keyboard/mouse button state when simulating a v2 replay.</summary>
+    public static bool TryGetReplayKeyHeld(KeyCode key, out bool held)
+    {
+        held = false;
+        if (!IsCommandPlayback) return false;
+        held = instance.playbackHeldKeys.Contains((int)key);
+        return true;
+    }
+
+    public static bool TryGetReplayKeyPressed(KeyCode key, out bool pressed)
+    {
+        pressed = false;
+        if (!IsCommandPlayback) return false;
+        pressed = instance.playbackPressedKeys.Contains((int)key);
+        return true;
+    }
+
+    public static bool TryGetReplayKeyReleased(KeyCode key, out bool released)
+    {
+        released = false;
+        if (!IsCommandPlayback) return false;
+        released = instance.playbackReleasedKeys.Contains((int)key);
+        return true;
+    }
+
+    public static bool CommandAnyKeyPressed => IsCommandPlayback &&
+        (instance.playbackAnyKeyPressed || instance.playbackPressedKeys.Count > 0);
+
+    public static bool TryGetReplayMousePosition(out Vector2 position)
+    {
+        position = Vector2.zero;
+        if (!IsCommandPlayback) return false;
+        position = instance.hasPlaybackMousePosition
+            ? instance.playbackMousePosition
+            : new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+        return true;
+    }
+
+    /// <summary>Prevents off-screen actor animators from being culled during command playback.</summary>
+    public static void EnsureReplayAnimatorAlwaysAnimate(Animator animator)
+    {
+        if (IsCommandPlayback && animator != null)
+            instance.SetReplayAnimatorAlwaysAnimate(animator);
+    }
+
+    public static bool TryGetReplayBinding(ControlLayout layout, PlayerAction action,
+        out KeyCode key)
+    {
+        key = KeyCode.None;
+        if (!IsCommandPlayback || instance.playback.inputBindings == null) return false;
+        int layoutIndex = (int)layout;
+        int actionIndex = (int)action;
+        int index = layoutIndex * GameSettings.ActionCount + actionIndex;
+        if (layoutIndex < 0 || layoutIndex >= GameSettings.LayoutCount ||
+            actionIndex < 0 || actionIndex >= GameSettings.ActionCount ||
+            index >= instance.playback.inputBindings.Length) return false;
+        key = (KeyCode)instance.playback.inputBindings[index];
+        return true;
+    }
+
+    private static int[] CaptureInputBindings()
+    {
+        int[] result = new int[GameSettings.LayoutCount * GameSettings.ActionCount];
+        for (int layout = 0; layout < GameSettings.LayoutCount; layout++)
+            for (int action = 0; action < GameSettings.ActionCount; action++)
+                result[layout * GameSettings.ActionCount + action] =
+                    (int)GameSettings.GetKey((ControlLayout)layout, (PlayerAction)action);
+        return result;
+    }
+
+    public static void RecordKeyHeld(KeyCode key, bool held)
+    {
+        if (instance != null) instance.AddKeyState(key, held);
+    }
+
+    public static void RecordKeyPressed(KeyCode key)
+    {
+        if (instance != null) instance.AddKeyEdge(key, true);
+    }
+
+    public static void RecordKeyReleased(KeyCode key)
+    {
+        if (instance != null) instance.AddKeyEdge(key, false);
+    }
+
+    public static void RecordAnyKeyPressed()
+    {
+        if (instance != null) instance.AddAnyKeyEdge();
+    }
+
+    public static void RecordMousePosition(Vector2 position)
+    {
+        if (instance != null) instance.AddMousePosition(position);
+    }
+
+    private void AddKeyState(KeyCode key, bool held)
+    {
+        if (recording == null || key == KeyCode.None) return;
+        int code = (int)key;
+        if (recordedKeyStates.TryGetValue(code, out bool previous) && previous == held) return;
+        recordedKeyStates[code] = held;
+        if (!held && !previous) return;
+        recordingInputs.Add(new ReplayInputCommand
+        {
+            time = RecordingElapsed,
+            type = (int)ReplayInputCommandType.KeyState,
+            keyCode = code,
+            held = held
+        });
+    }
+
+    private void AddKeyEdge(KeyCode key, bool down)
+    {
+        if (recording == null || key == KeyCode.None) return;
+        int code = (int)key;
+        if (lastRecordedKeyEdgeFrame.TryGetValue(code, out int frame) && frame == Time.frameCount) return;
+        lastRecordedKeyEdgeFrame[code] = Time.frameCount;
+        recordedKeyStates[code] = down;
+        recordingInputs.Add(new ReplayInputCommand
+        {
+            time = RecordingElapsed,
+            type = (int)(down ? ReplayInputCommandType.KeyDown : ReplayInputCommandType.KeyUp),
+            keyCode = code,
+            held = down
+        });
+    }
+
+    private void AddAnyKeyEdge()
+    {
+        if (recording == null || lastRecordedAnyKeyFrame == Time.frameCount) return;
+        lastRecordedAnyKeyFrame = Time.frameCount;
+        recordingInputs.Add(new ReplayInputCommand
+        {
+            time = RecordingElapsed,
+            type = (int)ReplayInputCommandType.AnyKeyDown
+        });
+    }
+
+    private void AddMousePosition(Vector2 position)
+    {
+        if (recording == null || float.IsNaN(position.x) || float.IsNaN(position.y)) return;
+        if (hasRecordingMousePosition && (position - recordingMousePosition).sqrMagnitude < 1f) return;
+        hasRecordingMousePosition = true;
+        recordingMousePosition = position;
+        Vector2 normalized = new Vector2(
+            position.x / Mathf.Max(1, Screen.width),
+            position.y / Mathf.Max(1, Screen.height));
+        recordingInputs.Add(new ReplayInputCommand
+        {
+            time = RecordingElapsed,
+            type = (int)ReplayInputCommandType.MousePosition,
+            mousePosition = normalized
+        });
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -202,6 +452,8 @@ public sealed class ReplayManager : MonoBehaviour
     private void OnDestroy()
     {
         SceneManager.sceneLoaded -= OnSceneLoaded;
+        RestoreFollowCameras();
+        RestoreReplayAnimatorCulling();
         if (instance == this) instance = null;
     }
 
@@ -234,31 +486,31 @@ public sealed class ReplayManager : MonoBehaviour
 
         if (recording != null)
         {
-            RecordInputEvents();
             if (KeyPressed(KeyCode.F5))
             {
                 StopRecording();
                 return;
             }
 
+            PlayerInput.CaptureReplayInputState();
             if (RecordingElapsed >= MaxRecordingSeconds)
             {
                 StopRecording();
                 return;
             }
-            if (Time.realtimeSinceStartup >= nextSampleAt) CaptureFrame(false);
             return;
         }
 
         if (sceneName == "AlphaIntro") return;
         if (KeyPressed(KeyCode.F5)) StartRecording();
+        if (recording != null) PlayerInput.CaptureReplayInputState();
     }
 
     private void LateUpdate()
     {
         if (playback == null || loadingScene) return;
 
-        ApplyPlaybackAt(playbackTime);
+        if (!IsCommandPlaybackActive) ApplyPlaybackAt(playbackTime);
         if (firstPerson) UpdateFirstPersonCamera();
         UpdatePlaybackOverlay();
     }
@@ -275,7 +527,6 @@ public sealed class ReplayManager : MonoBehaviour
             else
             {
                 RecordEvent("SceneLoaded", scene.name);
-                CaptureFrame(true);
             }
         }
 
@@ -291,12 +542,25 @@ public sealed class ReplayManager : MonoBehaviour
 
         if (playback != null && scene.name != "Menu")
         {
+            RestoreFollowCameras();
+            RestoreReplayAnimatorCulling();
+            firstPerson = false;
+            freeCameraOverride = false;
             loadingScene = true;
-            Time.timeScale = 0f;
-            GameFlow.PhotoMode = true;
-            GameFlow.Paused = false;
-            GameFlow.InputBlocked = true;
             HudPresence.SetReplayHidden(true);
+            if (playback.version >= 2)
+            {
+                Time.timeScale = 0f;
+                GameFlow.PhotoMode = false;
+                GameFlow.Paused = true;
+            }
+            else
+            {
+                Time.timeScale = 0f;
+                GameFlow.InputBlocked = true;
+                GameFlow.PhotoMode = true;
+                GameFlow.Paused = false;
+            }
             if (sceneSetupRoutine != null) StopCoroutine(sceneSetupRoutine);
             sceneSetupRoutine = StartCoroutine(PreparePlaybackScene());
         }
@@ -309,29 +573,46 @@ public sealed class ReplayManager : MonoBehaviour
 
         recording = new ReplayData
         {
+            version = 2,
             title = "Replay " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
             createdUtc = DateTime.UtcNow.ToString("o"),
-            startScene = sceneName
+            startScene = sceneName,
+            initialInputBlocked = GameFlow.InputBlocked,
+            inputBindings = CaptureInputBindings(),
+            initialActors = CaptureNodeStates()
         };
-        recordingFrames.Clear();
+        recordingInputs.Clear();
         recordingEvents.Clear();
-        recordingStartedAt = Time.realtimeSinceStartup;
-        nextSampleAt = recordingStartedAt;
+        recordedKeyStates.Clear();
+        lastRecordedKeyEdgeFrame.Clear();
+        lastRecordedAnyKeyFrame = -1;
+        hasRecordingMousePosition = false;
+        recordingStartedAt = Time.time;
+
+        PlayerHealth health = PlayerHealth.Instance;
+        if (health != null)
+        {
+            recording.hasPlayerState = true;
+            recording.bluHp = health.BluHp;
+            recording.roseHp = health.RoseHp;
+        }
+        MergeController merge = MergeController.Instance;
+        recording.merged = merge == null || merge.IsMerged;
+
         RecordEvent("RecordingStarted", sceneName);
-        CaptureFrame(true);
-        Debug.Log("[Replay] Запись началась. Нажмите F5 ещё раз, чтобы сохранить реплей.");
+        RecordMousePosition(PlayerInput.MouseScreenPosition());
+        Debug.Log("[Replay] Запись инструкций началась. Нажмите F5 ещё раз, чтобы сохранить реплей.");
     }
 
     private void StopRecording()
     {
         if (recording == null) return;
-        if (SceneManager.GetActiveScene().name != "Menu") CaptureFrame(true);
         RecordEvent("RecordingStopped");
 
-        recording.frames = recordingFrames.ToArray();
+        recording.inputs = recordingInputs.ToArray();
+        recording.frames = Array.Empty<ReplayFrame>();
         recording.events = recordingEvents.ToArray();
-        recording.duration = recording.frames.Length > 0
-            ? recording.frames[recording.frames.Length - 1].time : 0f;
+        recording.duration = RecordingElapsed;
 
         try
         {
@@ -348,58 +629,12 @@ public sealed class ReplayManager : MonoBehaviour
         }
 
         recording = null;
-        recordingFrames.Clear();
+        recordingInputs.Clear();
         recordingEvents.Clear();
-    }
-
-    private void CaptureFrame(bool force)
-    {
-        if (recording == null) return;
-        float elapsed = RecordingElapsed;
-        if (!force && elapsed < nextSampleAt) return;
-        nextSampleAt = elapsed + SampleInterval;
-
-        ReplayFrame frame = new ReplayFrame
-        {
-            time = elapsed,
-            scene = SceneManager.GetActiveScene().name,
-            nodes = CaptureNodeStates()
-        };
-
-        Camera cam = FindGameplayCamera();
-        if (cam != null)
-        {
-            frame.hasCamera = true;
-            frame.cameraPosition = cam.transform.position;
-            frame.cameraRotation = cam.transform.rotation;
-            frame.cameraFieldOfView = cam.fieldOfView;
-            frame.cameraOrthographic = cam.orthographic;
-            frame.cameraOrthographicSize = cam.orthographicSize;
-        }
-
-        PlayerHealth health = PlayerHealth.Instance;
-        if (health != null)
-        {
-            frame.bluHp = health.BluHp;
-            frame.roseHp = health.RoseHp;
-        }
-        MergeController merge = MergeController.Instance;
-        frame.merged = merge == null || merge.IsMerged;
-
-        recordingFrames.Add(frame);
-    }
-
-    private void RecordInputEvents()
-    {
-        for (int layout = 0; layout < GameSettings.LayoutCount; layout++)
-        {
-            for (int action = 0; action < GameSettings.ActionCount; action++)
-            {
-                KeyCode key = GameSettings.GetKey((ControlLayout)layout, (PlayerAction)action);
-                if (key == KeyCode.None || !KeyPressed(key)) continue;
-                RecordEvent("Input", ((ControlLayout)layout) + ":" + (PlayerAction)action);
-            }
-        }
+        recordedKeyStates.Clear();
+        lastRecordedKeyEdgeFrame.Clear();
+        lastRecordedAnyKeyFrame = -1;
+        hasRecordingMousePosition = false;
     }
 
     private static ReplayNodeState[] CaptureNodeStates()
@@ -572,6 +807,11 @@ public sealed class ReplayManager : MonoBehaviour
             case "MobHealth":
             case "CrystalFrog":
             case "CrystalRoller":
+            case "PlayerAnimator":
+            case "PlayerCombat":
+            case "PlayerShield":
+            case "PlayerHealth":
+            case "MergeController":
             case "BossController":
             case "BossHealth":
             case "BossArena":
@@ -796,17 +1036,30 @@ public sealed class ReplayManager : MonoBehaviour
         loadingScene = true;
         firstPerson = false;
         freeCameraOverride = false;
+        playbackInitialStatePending = data.version >= 2;
+        playbackInputIndex = 0;
+        playbackEventIndex = 0;
         playbackNodes.Clear();
         nextFrameNodes.Clear();
+        playbackHeldKeys.Clear();
+        playbackPressedKeys.Clear();
+        playbackReleasedKeys.Clear();
+        playbackAnyKeyPressed = false;
+        playbackMousePosition = Vector2.zero;
+        hasPlaybackMousePosition = false;
         photoUiVisible = true;
+        RestoreFollowCameras();
+        RestoreReplayAnimatorCulling();
 
         EnsurePlaybackUi();
         if (playbackCanvasRoot != null) playbackCanvasRoot.SetActive(true);
         if (playbackOverlay != null) playbackOverlay.SetActive(true);
-        GameFlow.PhotoMode = true;
-        GameFlow.Paused = false;
+        bool commandPlayback = data.version >= 2;
+        GameFlow.PhotoMode = !commandPlayback;
+        GameFlow.Paused = commandPlayback;
         GameFlow.InputBlocked = true;
         Time.timeScale = 0f;
+        if (seekSlider != null) seekSlider.interactable = !commandPlayback;
         HudPresence.SetReplayHidden(true);
 
         if (sceneLoadRoutine != null) StopCoroutine(sceneLoadRoutine);
@@ -824,6 +1077,41 @@ public sealed class ReplayManager : MonoBehaviour
 
     private IEnumerator PreparePlaybackScene()
     {
+        if (playback != null && playback.version >= 2)
+        {
+            loadingScene = true;
+            Time.timeScale = 0f;
+            GameFlow.PhotoMode = false;
+            GameFlow.Paused = true;
+            HudPresence.SetReplayHidden(true);
+
+            // Allow Awake/Start and one render boundary to complete before the
+            // one-time actor checkpoint is applied. After that, the scene runs
+            // normally with virtual input, physics, AI and Animator ticking.
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            if (playback == null) yield break;
+
+            replayCamera = FindGameplayCamera();
+            ForceReplayAnimatorUpdates();
+            playbackNodes.Clear();
+            List<Transform> actors = CollectReplayNodes();
+            for (int i = 0; i < actors.Count; i++)
+                if (actors[i] != null) playbackNodes[StableObjectId(actors[i])] = actors[i];
+            if (playbackInitialStatePending)
+            {
+                ApplyInitialActorState();
+                GameFlow.InputBlocked = playback.initialInputBlocked;
+                playbackInitialStatePending = false;
+            }
+
+            loadingScene = false;
+            sceneSetupRoutine = null;
+            Time.timeScale = playbackPaused ? 0f : 1f;
+            SetPlaybackLock();
+            yield break;
+        }
+
         loadingScene = true;
         Time.timeScale = 0f;
         GameFlow.PhotoMode = true;
@@ -869,15 +1157,113 @@ public sealed class ReplayManager : MonoBehaviour
         sceneSetupRoutine = null;
     }
 
+    private void ForceReplayAnimatorUpdates()
+    {
+        Animator[] animators = FindObjectsByType<Animator>(FindObjectsInactive.Include,
+            FindObjectsSortMode.None);
+        for (int i = 0; i < animators.Length; i++)
+            SetReplayAnimatorAlwaysAnimate(animators[i]);
+    }
+
+    private void SetReplayAnimatorAlwaysAnimate(Animator animator)
+    {
+        if (animator == null) return;
+        if (!playbackAnimatorCullingModes.ContainsKey(animator))
+            playbackAnimatorCullingModes.Add(animator, animator.cullingMode);
+        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+    }
+
+    private void RestoreReplayAnimatorCulling()
+    {
+        foreach (KeyValuePair<Animator, AnimatorCullingMode> pair in playbackAnimatorCullingModes)
+            if (pair.Key != null) pair.Key.cullingMode = pair.Value;
+        playbackAnimatorCullingModes.Clear();
+    }
+
+    private void ApplyInitialActorState()
+    {
+        if (playback == null) return;
+
+        MergeController merge = MergeController.Instance;
+        if (merge != null && merge.IsMerged != playback.merged)
+            merge.RestoreMergedState(playback.merged);
+
+        PlayerHealth playerHealth = PlayerHealth.Instance;
+        if (playerHealth != null && playback.hasPlayerState)
+            playerHealth.RestoreState(playback.bluHp, playback.roseHp);
+
+        ReplayNodeState[] actors = playback.initialActors;
+        if (actors == null) return;
+        for (int i = 0; i < actors.Length; i++)
+        {
+            ReplayNodeState state = actors[i];
+            if (state == null || string.IsNullOrEmpty(state.id) ||
+                !playbackNodes.TryGetValue(state.id, out Transform target) || target == null)
+                continue;
+
+            if (target.gameObject.activeSelf != state.active)
+                target.gameObject.SetActive(state.active);
+            target.SetPositionAndRotation(state.position, state.rotation);
+            target.localScale = state.scale;
+
+            Rigidbody body = target.GetComponent<Rigidbody>();
+            if (body != null && state.hasRigidbody)
+            {
+                body.isKinematic = state.rigidbodyKinematic;
+                body.position = state.position;
+                body.rotation = state.rotation;
+                if (!body.isKinematic) body.linearVelocity = state.velocity;
+            }
+
+            CharacterBody character = target.GetComponent<CharacterBody>();
+            if (character != null && state.hasCharacterBody)
+            {
+                character.FacingDirection = state.facingDirection;
+                character.ApplyFacing();
+                character.frozen = state.characterFrozen;
+                character.scriptedMove = state.characterScriptedMove;
+            }
+
+            MobHealth mobHealth = target.GetComponent<MobHealth>();
+            if (mobHealth != null && state.hasMobHealth)
+                mobHealth.RestoreHp(state.mobHp);
+
+            BossHealth bossHealth = target.GetComponent<BossHealth>();
+            if (bossHealth != null && state.hasBossHealth)
+                bossHealth.ApplyReplaySnapshot(state.bossBluHp, state.bossRoseHp,
+                    state.bossFightStarted, state.bossDefeated);
+
+            Animator animator = target.GetComponent<Animator>();
+            if (animator != null) ApplyAnimator(animator, state);
+        }
+    }
+
     private void DisableFollowCameras()
     {
-        FollowCamera[] cameras = FindObjectsByType<FollowCamera>(FindObjectsInactive.Include,
+        if (playbackFollowCameras != null) return;
+        playbackFollowCameras = FindObjectsByType<FollowCamera>(FindObjectsInactive.Include,
             FindObjectsSortMode.None);
-        for (int i = 0; i < cameras.Length; i++)
+        playbackFollowCameraStates = new bool[playbackFollowCameras.Length];
+        for (int i = 0; i < playbackFollowCameras.Length; i++)
         {
-            FollowCamera follow = cameras[i];
-            if (follow != null) follow.enabled = false;
+            FollowCamera follow = playbackFollowCameras[i];
+            if (follow == null) continue;
+            playbackFollowCameraStates[i] = follow.enabled;
+            follow.enabled = false;
         }
+    }
+
+    private void RestoreFollowCameras()
+    {
+        if (playbackFollowCameras == null || playbackFollowCameraStates == null) return;
+        for (int i = 0; i < playbackFollowCameras.Length &&
+             i < playbackFollowCameraStates.Length; i++)
+        {
+            if (playbackFollowCameras[i] != null)
+                playbackFollowCameras[i].enabled = playbackFollowCameraStates[i];
+        }
+        playbackFollowCameras = null;
+        playbackFollowCameraStates = null;
     }
 
     private void UpdatePlayback()
@@ -888,6 +1274,12 @@ public sealed class ReplayManager : MonoBehaviour
         if (loadingScene)
         {
             SetPlaybackLock();
+            return;
+        }
+
+        if (IsCommandPlaybackActive)
+        {
+            UpdateCommandPlayback();
             return;
         }
 
@@ -911,6 +1303,170 @@ public sealed class ReplayManager : MonoBehaviour
         SetPlaybackLock();
     }
 
+    private void UpdateCommandPlayback()
+    {
+        playbackPressedKeys.Clear();
+        playbackReleasedKeys.Clear();
+        playbackAnyKeyPressed = false;
+
+        if (!playbackPaused)
+            playbackTime = Mathf.Min(ReplayDuration, playbackTime + Time.deltaTime);
+
+        ProcessCommandInputs();
+        if (ProcessRecordedEvents())
+        {
+            SetPlaybackLock();
+            return;
+        }
+
+        HandlePhotoCamera(Time.unscaledDeltaTime);
+
+        if (!playbackPaused && playbackTime >= ReplayDuration)
+        {
+            playbackPaused = true;
+            Time.timeScale = 0f;
+        }
+
+        SetPlaybackLock();
+    }
+
+    private void ProcessCommandInputs()
+    {
+        ReplayInputCommand[] commands = playback != null ? playback.inputs : null;
+        if (commands == null) return;
+
+        while (playbackInputIndex < commands.Length &&
+               commands[playbackInputIndex] != null &&
+               commands[playbackInputIndex].time <= playbackTime + 0.0001f)
+        {
+            ReplayInputCommand command = commands[playbackInputIndex++];
+            int key = command.keyCode;
+            switch ((ReplayInputCommandType)command.type)
+            {
+                case ReplayInputCommandType.KeyDown:
+                    playbackHeldKeys.Add(key);
+                    playbackPressedKeys.Add(key);
+                    break;
+                case ReplayInputCommandType.KeyUp:
+                    playbackHeldKeys.Remove(key);
+                    playbackReleasedKeys.Add(key);
+                    break;
+                case ReplayInputCommandType.KeyState:
+                    if (command.held) playbackHeldKeys.Add(key);
+                    else playbackHeldKeys.Remove(key);
+                    break;
+                case ReplayInputCommandType.MousePosition:
+                    playbackMousePosition = new Vector2(
+                        command.mousePosition.x * Screen.width,
+                        command.mousePosition.y * Screen.height);
+                    hasPlaybackMousePosition = true;
+                    break;
+                case ReplayInputCommandType.AnyKeyDown:
+                    playbackAnyKeyPressed = true;
+                    break;
+            }
+        }
+    }
+
+    private bool ProcessRecordedEvents()
+    {
+        ReplayEvent[] events = playback != null ? playback.events : null;
+        if (events == null) return false;
+
+        while (playbackEventIndex < events.Length)
+        {
+            ReplayEvent replayEvent = events[playbackEventIndex];
+            if (replayEvent == null)
+            {
+                playbackEventIndex++;
+                continue;
+            }
+            if (replayEvent.time > playbackTime + 0.0001f) break;
+            playbackEventIndex++;
+
+            if (replayEvent.name == "ActorAction")
+            {
+                ApplyRecordedActorAction(replayEvent);
+                continue;
+            }
+
+            if (replayEvent.name != "SceneLoaded" || string.IsNullOrEmpty(replayEvent.detail) ||
+                replayEvent.detail == SceneManager.GetActiveScene().name || replayEvent.detail == "Menu")
+                continue;
+
+            BeginSceneTransition(replayEvent.detail);
+            return true;
+        }
+        return false;
+    }
+
+    private void ApplyRecordedActorAction(ReplayEvent replayEvent)
+    {
+        if (replayEvent == null || string.IsNullOrEmpty(replayEvent.actorId) ||
+            !playbackNodes.TryGetValue(replayEvent.actorId, out Transform actor) || actor == null)
+            return;
+
+        CrystalFrog frog = actor.GetComponent<CrystalFrog>();
+        if (frog != null && frog.ApplyReplayAction(replayEvent)) return;
+        CrystalRoller roller = actor.GetComponent<CrystalRoller>();
+        if (roller != null && roller.ApplyReplayAction(replayEvent)) return;
+        BossController boss = actor.GetComponent<BossController>();
+        if (boss != null && boss.ApplyReplayAction(replayEvent)) return;
+
+        Animator[] animators = actor.GetComponentsInChildren<Animator>(true);
+        if (animators == null || animators.Length == 0) return;
+
+        if (replayEvent.action == "AnimationState" && !string.IsNullOrEmpty(replayEvent.detail))
+        {
+            int stateHash = Animator.StringToHash(replayEvent.detail);
+            for (int i = 0; i < animators.Length; i++)
+            {
+                Animator animator = animators[i];
+                if (animator == null || !animator.enabled || animator.layerCount == 0 ||
+                    !animator.HasState(0, stateHash)) continue;
+                animator.Play(replayEvent.detail, 0, 0f);
+            }
+        }
+        else if (replayEvent.action == "AnimationTrigger" && !string.IsNullOrEmpty(replayEvent.detail))
+        {
+            for (int i = 0; i < animators.Length; i++)
+            {
+                Animator animator = animators[i];
+                if (animator == null || !animator.enabled) continue;
+                AnimatorControllerParameter[] parameters = animator.parameters;
+                for (int p = 0; p < parameters.Length; p++)
+                {
+                    AnimatorControllerParameter parameter = parameters[p];
+                    if (parameter.type == AnimatorControllerParameterType.Trigger &&
+                        parameter.name == replayEvent.detail)
+                    {
+                        animator.SetTrigger(parameter.nameHash);
+                        break;
+                    }
+                }
+            }
+        }
+        else if (replayEvent.action == "AnimationBool" && !string.IsNullOrEmpty(replayEvent.detail))
+        {
+            for (int i = 0; i < animators.Length; i++)
+            {
+                Animator animator = animators[i];
+                if (animator == null || !animator.enabled) continue;
+                AnimatorControllerParameter[] parameters = animator.parameters;
+                for (int p = 0; p < parameters.Length; p++)
+                {
+                    AnimatorControllerParameter parameter = parameters[p];
+                    if (parameter.type == AnimatorControllerParameterType.Bool &&
+                        parameter.name == replayEvent.detail)
+                    {
+                        animator.SetBool(parameter.nameHash, replayEvent.value > 0.5f);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     private void HandlePlaybackKeys()
     {
         if (KeyPressed(KeyCode.Escape))
@@ -919,12 +1475,18 @@ public sealed class ReplayManager : MonoBehaviour
             return;
         }
 
-        if (KeyPressed(KeyCode.P)) playbackPaused = !playbackPaused;
+        if (KeyPressed(KeyCode.P))
+        {
+            playbackPaused = !playbackPaused;
+            if (playback != null && playback.version >= 2)
+                Time.timeScale = playbackPaused ? 0f : 1f;
+        }
         if (KeyPressed(KeyCode.V)) ToggleFirstPerson();
         if (KeyPressed(KeyCode.T))
         {
             firstPerson = false;
             freeCameraOverride = false;
+            if (playback != null && playback.version >= 2) RestoreFollowCameras();
         }
         if (KeyPressed(KeyCode.C))
         {
@@ -936,17 +1498,37 @@ public sealed class ReplayManager : MonoBehaviour
 
     private void SetPlaybackLock()
     {
+        HudPresence.SetReplayHidden(true);
+
+        if (playback != null && playback.version >= 2)
+        {
+            GameFlow.PhotoMode = false;
+            GameFlow.Paused = playbackPaused || loadingScene;
+            if ((playbackPaused || loadingScene) && !Mathf.Approximately(Time.timeScale, 0f))
+                Time.timeScale = 0f;
+            return;
+        }
+
+        GameFlow.InputBlocked = true;
         GameFlow.PhotoMode = true;
         GameFlow.Paused = false;
-        GameFlow.InputBlocked = true;
         if (!Mathf.Approximately(Time.timeScale, 0f)) Time.timeScale = 0f;
-        HudPresence.SetReplayHidden(true);
     }
 
     private void BeginSceneTransition(string sceneName)
     {
         if (loadingScene || playback == null) return;
         loadingScene = true;
+        RestoreFollowCameras();
+        RestoreReplayAnimatorCulling();
+        firstPerson = false;
+        freeCameraOverride = false;
+        if (playback.version >= 2)
+        {
+            Time.timeScale = 0f;
+            GameFlow.PhotoMode = false;
+            GameFlow.Paused = true;
+        }
         if (sceneLoadRoutine != null) StopCoroutine(sceneLoadRoutine);
         sceneLoadRoutine = StartCoroutine(LoadPlaybackTransition(sceneName));
     }
@@ -1160,9 +1742,30 @@ public sealed class ReplayManager : MonoBehaviour
         return before;
     }
 
-    private float ReplayDuration => playback != null && playback.frames != null && playback.frames.Length > 0
-        ? Mathf.Max(playback.duration, playback.frames[playback.frames.Length - 1].time)
-        : 0f;
+    private float ReplayDuration
+    {
+        get
+        {
+            if (playback == null) return 0f;
+            if (playback.version < 2)
+                return playback.frames != null && playback.frames.Length > 0
+                    ? Mathf.Max(playback.duration, playback.frames[playback.frames.Length - 1].time)
+                    : 0f;
+
+            float duration = Mathf.Max(0f, playback.duration);
+            if (playback.inputs != null && playback.inputs.Length > 0)
+            {
+                ReplayInputCommand last = playback.inputs[playback.inputs.Length - 1];
+                if (last != null) duration = Mathf.Max(duration, last.time);
+            }
+            if (playback.events != null && playback.events.Length > 0)
+            {
+                ReplayEvent last = playback.events[playback.events.Length - 1];
+                if (last != null) duration = Mathf.Max(duration, last.time);
+            }
+            return duration;
+        }
+    }
 
     private void HandlePhotoCamera(float dt)
     {
@@ -1181,7 +1784,11 @@ public sealed class ReplayManager : MonoBehaviour
         float scroll = ReadScroll();
 
         if (rotating || move.sqrMagnitude > 0.0001f || Mathf.Abs(scroll) > 0.01f)
+        {
+            if (!freeCameraOverride && IsCommandPlaybackActive)
+                DisableFollowCameras();
             freeCameraOverride = true;
+        }
 
         if (rotating)
         {
@@ -1215,6 +1822,7 @@ public sealed class ReplayManager : MonoBehaviour
 
         if (!firstPerson)
         {
+            if (IsCommandPlaybackActive) DisableFollowCameras();
             freeCameraPosition = replayCamera.transform.position;
             freeCameraRotation = replayCamera.transform.rotation;
             firstPersonYawOffset = 0f;
@@ -1224,6 +1832,7 @@ public sealed class ReplayManager : MonoBehaviour
         else
         {
             firstPerson = false;
+            if (IsCommandPlaybackActive && !freeCameraOverride) RestoreFollowCameras();
             replayCamera.transform.SetPositionAndRotation(freeCameraPosition, freeCameraRotation);
             freeCameraYaw = freeCameraRotation.eulerAngles.y;
             freeCameraPitch = NormalizeAngle(freeCameraRotation.eulerAngles.x);
@@ -1280,9 +1889,16 @@ public sealed class ReplayManager : MonoBehaviour
             playbackTitle.text = (playback != null ? playback.title : "Replay") +
                 (playbackPaused ? "  [Пауза]" : "") + (KeyHeld(KeyCode.R) ? "  [Назад]" : "");
         if (playbackHints != null)
-            playbackHints.text = firstPerson
-                ? "P — пауза   R — назад   V — свободная камера   T — сброс камеры   F12 — снимок   Esc — выход"
-                : "P — пауза   R (удерживать) — назад   V — вид от первого лица   WASD + ПКМ — камера   T — сброс   Esc — выход";
+        {
+            if (IsCommandPlaybackActive)
+                playbackHints.text = firstPerson
+                    ? "P — пауза   C — скрыть интерфейс   V — свободная камера   T — сброс   F12 — снимок   Esc — выход"
+                    : "P — пауза   C — скрыть интерфейс   V — вид от первого лица   WASD + ПКМ — камера   T — сброс   F12 — снимок   Esc — выход";
+            else
+                playbackHints.text = firstPerson
+                    ? "P — пауза   R — назад   C — скрыть интерфейс   V — свободная камера   T — сброс камеры   F12 — снимок   Esc — выход"
+                    : "P — пауза   R (удерживать) — назад   C — скрыть интерфейс   V — вид от первого лица   WASD + ПКМ — камера   T — сброс   Esc — выход";
+        }
         if (playbackTimeLabel != null)
             playbackTimeLabel.text = FormatTime(playbackTime) + " / " + FormatTime(ReplayDuration);
         if (seekSlider != null && !updatingSeekSlider)
@@ -1345,7 +1961,7 @@ public sealed class ReplayManager : MonoBehaviour
 
     private void OnSeekChanged(float normalized)
     {
-        if (updatingSeekSlider || playback == null) return;
+        if (updatingSeekSlider || playback == null || playback.version >= 2) return;
         playbackTime = Mathf.Clamp01(normalized) * ReplayDuration;
         playbackPaused = true;
         ReplayFrame frame = FrameAt(playbackTime);
@@ -1375,6 +1991,12 @@ public sealed class ReplayManager : MonoBehaviour
     {
         if (playback == null) return;
         playback = null;
+        RestoreFollowCameras();
+        RestoreReplayAnimatorCulling();
+        playbackHeldKeys.Clear();
+        playbackPressedKeys.Clear();
+        playbackReleasedKeys.Clear();
+        playbackAnyKeyPressed = false;
         exitingPlayback = true;
         loadingScene = false;
         playbackPaused = true;
@@ -1417,20 +2039,53 @@ public sealed class ReplayManager : MonoBehaviour
 
     private static bool IsValidReplay(ReplayData data)
     {
-        if (data == null || data.version != 1 || data.frames == null || data.frames.Length == 0 ||
+        if (data == null || (data.version != 1 && data.version != 2) ||
             string.IsNullOrEmpty(data.startScene) || data.duration < 0f ||
             float.IsNaN(data.duration) || float.IsInfinity(data.duration)) return false;
 
-        float previousTime = -1f;
-        for (int i = 0; i < data.frames.Length; i++)
+        if (data.version == 1)
         {
-            ReplayFrame frame = data.frames[i];
-            if (frame == null || string.IsNullOrEmpty(frame.scene) || frame.time < 0f ||
-                float.IsNaN(frame.time) || float.IsInfinity(frame.time) || frame.time < previousTime)
-                return false;
-            if (i == 0 && frame.scene != data.startScene) return false;
-            previousTime = frame.time;
+            if (data.frames == null || data.frames.Length == 0) return false;
+            float previousFrameTime = -1f;
+            for (int i = 0; i < data.frames.Length; i++)
+            {
+                ReplayFrame frame = data.frames[i];
+                if (frame == null || string.IsNullOrEmpty(frame.scene) || frame.time < 0f ||
+                    float.IsNaN(frame.time) || float.IsInfinity(frame.time) ||
+                    frame.time < previousFrameTime) return false;
+                if (i == 0 && frame.scene != data.startScene) return false;
+                previousFrameTime = frame.time;
+            }
+            return true;
         }
+
+        float previousCommandTime = -1f;
+        if (data.inputs != null)
+        {
+            for (int i = 0; i < data.inputs.Length; i++)
+            {
+                ReplayInputCommand command = data.inputs[i];
+                if (command == null || command.time < 0f || float.IsNaN(command.time) ||
+                    float.IsInfinity(command.time) || command.time < previousCommandTime ||
+                    command.type < 0 || command.type > (int)ReplayInputCommandType.AnyKeyDown)
+                    return false;
+                previousCommandTime = command.time;
+            }
+        }
+
+        float previousEventTime = -1f;
+        if (data.events != null)
+        {
+            for (int i = 0; i < data.events.Length; i++)
+            {
+                ReplayEvent replayEvent = data.events[i];
+                if (replayEvent == null || replayEvent.time < 0f ||
+                    float.IsNaN(replayEvent.time) || float.IsInfinity(replayEvent.time) ||
+                    replayEvent.time < previousEventTime) return false;
+                previousEventTime = replayEvent.time;
+            }
+        }
+
         return true;
     }
 

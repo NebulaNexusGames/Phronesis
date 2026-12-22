@@ -630,7 +630,8 @@ public class BridgeCutscene : MonoBehaviour
 
     private void DisableFollowCameras()
     {
-        followCameras = FindObjectsByType<FollowCamera>(FindObjectsInactive.Include);
+        followCameras = FindObjectsByType<FollowCamera>(FindObjectsInactive.Include,
+            FindObjectsSortMode.None);
         followCameraStates = new bool[followCameras.Length];
         for (int i = 0; i < followCameras.Length; i++)
         {
