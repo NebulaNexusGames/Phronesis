@@ -253,7 +253,8 @@ public static class GameAudio
         string clip = source.clip != null ? source.clip.name : string.Empty;
         string go = source.gameObject.name;
         return Contains(clip, "music") || Contains(clip, "theme") || Contains(clip, "song") ||
-               Contains(go, "music") || Contains(go, "theme") || Contains(go, "song");
+               Contains(go, "music") || Contains(go, "theme") || Contains(go, "song") ||
+               string.Equals(go, "AmbientCave", System.StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool Contains(string value, string token)

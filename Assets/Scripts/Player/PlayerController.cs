@@ -438,16 +438,18 @@ public class PlayerController : MonoBehaviour
         else
         {
             float currentVx = b.Body.linearVelocity.x;
+            float deathTimeScale = DeathRunMode.Active ? Mathf.Max(1f, Time.timeScale) : 1f;
             float topSpeed = DeathRunMode.Active
-                ? DeathRunMode.WalkSpeed
+                ? DeathRunMode.WalkSpeed / deathTimeScale
                 : b.runHeld ? runSpeed : walkSpeed;
 
             if (DeathRunMode.Active)
             {
-                // The death walk is deliberately slow and cannot be dashed,
-                // crouched or sped up.
+                // The world clock may run faster in the death walk, but Love's
+                // world-space travel per real second stays at WalkSpeed.
+                float acceleration = groundAcceleration / (deathTimeScale * deathTimeScale);
                 vx = Mathf.MoveTowards(currentVx, b.axisInput * topSpeed,
-                    groundAcceleration * dt);
+                    acceleration * dt);
             }
             else if (!grounded)
             {
@@ -489,7 +491,10 @@ public class PlayerController : MonoBehaviour
         if (gs > 0f && !unscaledStep)
         {
             // 3D Rigidbody has no per-body gravity scale, so gravity is applied manually.
-            vy += Physics.gravity.y * gs * dt;
+            // Compensate for accelerated world time just like the horizontal
+            // death-walk speed, keeping the player's fall rate in real seconds.
+            float gravityTimeScale = DeathRunMode.Active ? Mathf.Max(1f, Time.timeScale) : 1f;
+            vy += Physics.gravity.y * gs * dt / (gravityTimeScale * gravityTimeScale);
         }
 
         Vector3 stepVelocity = new Vector3(vx, vy, 0f);

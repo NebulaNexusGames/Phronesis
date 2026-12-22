@@ -44,10 +44,37 @@ public sealed class ScrollSelectionIntoView : MonoBehaviour
         float overshootTop = corners[1].y - viewCorners[1].y;
         float overshootBottom = viewCorners[0].y - corners[0].y;
 
-        if (overshootTop > 0f) position.y -= overshootTop;
-        else if (overshootBottom > 0f) position.y += overshootBottom;
+        float localTopOvershoot = viewport.InverseTransformVector(Vector3.up * overshootTop).y;
+        float localBottomOvershoot = viewport.InverseTransformVector(Vector3.up * overshootBottom).y;
+        if (overshootTop > 0f) position.y -= localTopOvershoot;
+        else if (overshootBottom > 0f) position.y += localBottomOvershoot;
         else return;
 
+        float maxScroll = Mathf.Max(0f, content.rect.height - viewport.rect.height);
+        position.y = Mathf.Clamp(position.y, 0f, maxScroll);
         content.anchoredPosition = position;
+        scroll.StopMovement();
+    }
+}
+
+/// <summary>
+/// The viewport is the raycast target for the settings panel. Relay wheel input
+/// from it to the ScrollRect explicitly so nested buttons/text cannot swallow
+/// scrolling and the full content range remains reachable.
+/// </summary>
+[DisallowMultipleComponent]
+public sealed class ScrollWheelRelay : MonoBehaviour, IScrollHandler
+{
+    private ScrollRect target;
+
+    public void Configure(ScrollRect scrollRect)
+    {
+        target = scrollRect;
+    }
+
+    public void OnScroll(PointerEventData eventData)
+    {
+        if (target == null || eventData == null) return;
+        target.OnScroll(eventData);
     }
 }

@@ -5,6 +5,9 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 /// <summary>
 /// The death screen ("Great Core"): an endless white void with a slow, stripped
@@ -28,6 +31,7 @@ public sealed class DeathSceneController : MonoBehaviour
     private const float BackgroundZ = 22f;
     private const float IntroHoldSeconds = 2.4f;
     private const float IntroGlideSeconds = 1.8f;
+    private const float FastTimeScale = 2f;
 
     private sealed class PlatformState
     {
@@ -54,6 +58,9 @@ public sealed class DeathSceneController : MonoBehaviour
     private CharacterBody love;
     private FollowCamera follow;
     private Camera viewCamera;
+    private Animator deathPlayerAnimator;
+    private float deathPlayerAnimatorBaseSpeed = 1f;
+    private float appliedDeathTimeScale = 1f;
 
     private CanvasGroup titleGroup;
     private CanvasGroup hintGroup;
@@ -134,6 +141,9 @@ public sealed class DeathSceneController : MonoBehaviour
         love = merge.Love;
         viewCamera = Camera.main;
         follow = love.GetComponent<FollowCamera>();
+        deathPlayerAnimator = love.GetComponentInChildren<Animator>(true);
+        if (deathPlayerAnimator != null)
+            deathPlayerAnimatorBaseSpeed = Mathf.Max(0.01f, deathPlayerAnimator.speed);
 
         PrepareWorld();
         PreparePlayer();
@@ -743,10 +753,56 @@ public sealed class DeathSceneController : MonoBehaviour
         group.alpha = to;
     }
 
+    private void UpdateTimeScale()
+    {
+        // Pause, photo mode and the shield's parry freeze own their time scale.
+        // Otherwise Shift speeds the world while the scripted pull stays at
+        // normal speed and cannot be skipped.
+        if (GameFlow.Paused || GameFlow.PhotoMode || PlayerShield.WorldFrozen) return;
+
+        float targetScale = !pulling && ShiftHeld() ? FastTimeScale : 1f;
+        SetWorldTimeScale(targetScale);
+    }
+
+    private void SetWorldTimeScale(float scale)
+    {
+        scale = Mathf.Max(0.01f, scale);
+        if (!Mathf.Approximately(appliedDeathTimeScale, scale))
+        {
+            // Rigidbody velocities are expressed per game-time second. Rescale
+            // the player's current momentum when the world clock changes so the
+            // death-walk body keeps the same real-time movement speed.
+            if (love != null && love.Body != null && appliedDeathTimeScale > 0.01f)
+                love.Body.linearVelocity *= appliedDeathTimeScale / scale;
+            appliedDeathTimeScale = scale;
+        }
+
+        if (!Mathf.Approximately(Time.timeScale, scale)) Time.timeScale = scale;
+        if (deathPlayerAnimator != null)
+            deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed / scale;
+    }
+
+    private static bool ShiftHeld()
+    {
+        try
+        {
+            if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)) return true;
+        }
+        catch (System.InvalidOperationException) { }
+#if ENABLE_INPUT_SYSTEM
+        Keyboard keyboard = Keyboard.current;
+        return keyboard != null &&
+               (keyboard.leftShiftKey.isPressed || keyboard.rightShiftKey.isPressed);
+#else
+        return false;
+#endif
+    }
+
     private void Update()
     {
         if (!ready) return;
 
+        UpdateTimeScale();
         AnimatePlatforms();
         RevealGallery();
         FollowDarkness();
@@ -839,6 +895,7 @@ public sealed class DeathSceneController : MonoBehaviour
         if (pulling) yield break;
         pulling = true;
         DeathRunMode.Active = true;
+        SetWorldTimeScale(1f);
         love.frozen = true;
         PlayerAnimator animator = love.GetComponent<PlayerAnimator>();
         if (animator != null) animator.PlayStateNow("Flying");
@@ -864,6 +921,7 @@ public sealed class DeathSceneController : MonoBehaviour
         if (pulling) yield break;
         pulling = true;
         DeathRunMode.Active = true;
+        SetWorldTimeScale(1f);
         love.frozen = true;
         PlayerAnimator animator = love.GetComponent<PlayerAnimator>();
         if (animator != null) animator.PlayStateNow("Flying");
@@ -982,6 +1040,9 @@ public sealed class DeathSceneController : MonoBehaviour
     private void OnDestroy()
     {
         DeathRunMode.Active = false;
+        Time.timeScale = 1f;
+        if (deathPlayerAnimator != null)
+            deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
         for (int i = 0; i < ownedMaterials.Count; i++)
             if (ownedMaterials[i] != null) Destroy(ownedMaterials[i]);
         if (darknessTexture != null) Destroy(darknessTexture);

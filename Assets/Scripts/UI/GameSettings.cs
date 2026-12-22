@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -29,14 +30,15 @@ public enum GraphicsQuality
 }
 
 /// <summary>
-/// Session user settings: key binds for both layouts, language, the three
-/// volume channels and the graphics options. Everything is kept in memory only —
-/// the game deliberately does not persist anything between sessions.
+/// User settings: key binds for both layouts, language, the three volume
+/// channels and graphics options. Values are loaded once from PlayerPrefs and
+/// written back whenever a setting changes.
 /// </summary>
 public static class GameSettings
 {
     public const int LayoutCount = 2;
     public const int ActionCount = 11;
+    private const string PreferencesPrefix = "Phronesis.Settings.v1.";
 
     private static readonly KeyCode[,] binds = new KeyCode[LayoutCount, ActionCount];
     private static bool loaded;
@@ -93,9 +95,75 @@ public static class GameSettings
             for (int a = 0; a < ActionCount; a++)
                 binds[l, a] = DefaultFor(l, a);
 
-        Fullscreen = Screen.fullScreen;
+        bool hasSavedSettings = PlayerPrefs.GetInt(PreferencesPrefix + "Version", 0) > 0;
+        if (hasSavedSettings)
+        {
+            MasterVolume = ReadFloat("MasterVolume", 1f, 0f, 1f);
+            MusicVolume = ReadFloat("MusicVolume", 1f, 0f, 1f);
+            SfxVolume = ReadFloat("SfxVolume", 1f, 0f, 1f);
+
+            int language = PlayerPrefs.GetInt(PreferencesPrefix + "Language", (int)Language);
+            if (Enum.IsDefined(typeof(GameLanguage), language)) Language = (GameLanguage)language;
+
+            int quality = PlayerPrefs.GetInt(PreferencesPrefix + "Quality", (int)Quality);
+            if (Enum.IsDefined(typeof(GraphicsQuality), quality)) Quality = (GraphicsQuality)quality;
+            RenderScale = ReadFloat("RenderScale", RenderScale, 0.5f, 1.5f);
+            AntiAliasing = Mathf.Clamp(PlayerPrefs.GetInt(PreferencesPrefix + "AntiAliasing", AntiAliasing), 0, 8);
+            Shadows = PlayerPrefs.GetInt(PreferencesPrefix + "Shadows", Shadows ? 1 : 0) != 0;
+            VSync = PlayerPrefs.GetInt(PreferencesPrefix + "VSync", VSync ? 1 : 0) != 0;
+            Fullscreen = PlayerPrefs.GetInt(PreferencesPrefix + "Fullscreen", Screen.fullScreen ? 1 : 0) != 0;
+            FpsLimit = Mathf.Max(0, PlayerPrefs.GetInt(PreferencesPrefix + "FpsLimit", FpsLimit));
+
+            for (int l = 0; l < LayoutCount; l++)
+            {
+                for (int a = 0; a < ActionCount; a++)
+                {
+                    int value = PlayerPrefs.GetInt(BindPreferenceKey(l, a), (int)DefaultFor(l, a));
+                    if (Enum.IsDefined(typeof(KeyCode), value)) binds[l, a] = (KeyCode)value;
+                }
+            }
+        }
+        else
+        {
+            Fullscreen = Screen.fullScreen;
+        }
+
         Localization.SetLanguage(Language);
         ApplyGraphics();
+    }
+
+    private static float ReadFloat(string key, float fallback, float min, float max)
+    {
+        float value = PlayerPrefs.GetFloat(PreferencesPrefix + key, fallback);
+        if (float.IsNaN(value) || float.IsInfinity(value)) return fallback;
+        return Mathf.Clamp(value, min, max);
+    }
+
+    private static string BindPreferenceKey(int layout, int action)
+    {
+        return PreferencesPrefix + "Bind." + layout + "." + action;
+    }
+
+    private static void Persist()
+    {
+        PlayerPrefs.SetInt(PreferencesPrefix + "Version", 1);
+        PlayerPrefs.SetFloat(PreferencesPrefix + "MasterVolume", MasterVolume);
+        PlayerPrefs.SetFloat(PreferencesPrefix + "MusicVolume", MusicVolume);
+        PlayerPrefs.SetFloat(PreferencesPrefix + "SfxVolume", SfxVolume);
+        PlayerPrefs.SetInt(PreferencesPrefix + "Language", (int)Language);
+        PlayerPrefs.SetInt(PreferencesPrefix + "Quality", (int)Quality);
+        PlayerPrefs.SetFloat(PreferencesPrefix + "RenderScale", RenderScale);
+        PlayerPrefs.SetInt(PreferencesPrefix + "AntiAliasing", AntiAliasing);
+        PlayerPrefs.SetInt(PreferencesPrefix + "Shadows", Shadows ? 1 : 0);
+        PlayerPrefs.SetInt(PreferencesPrefix + "VSync", VSync ? 1 : 0);
+        PlayerPrefs.SetInt(PreferencesPrefix + "Fullscreen", Fullscreen ? 1 : 0);
+        PlayerPrefs.SetInt(PreferencesPrefix + "FpsLimit", FpsLimit);
+
+        for (int l = 0; l < LayoutCount; l++)
+            for (int a = 0; a < ActionCount; a++)
+                PlayerPrefs.SetInt(BindPreferenceKey(l, a), (int)binds[l, a]);
+
+        PlayerPrefs.Save();
     }
 
     public static KeyCode GetKey(ControlLayout layout, PlayerAction action)
@@ -110,6 +178,7 @@ public static class GameSettings
         EnsureLoaded();
         int l = Mathf.Clamp((int)layout, 0, LayoutCount - 1);
         binds[l, (int)action] = key;
+        Persist();
     }
 
     public static void ResetKey(ControlLayout layout, PlayerAction action)
@@ -117,36 +186,46 @@ public static class GameSettings
         EnsureLoaded();
         int l = Mathf.Clamp((int)layout, 0, LayoutCount - 1);
         binds[l, (int)action] = DefaultFor(l, (int)action);
+        Persist();
     }
 
     public static void SetMasterVolume(float value)
     {
+        EnsureLoaded();
         MasterVolume = Mathf.Clamp01(value);
+        Persist();
     }
 
     public static void SetMusicVolume(float value)
     {
+        EnsureLoaded();
         MusicVolume = Mathf.Clamp01(value);
+        Persist();
     }
 
     public static void SetSfxVolume(float value)
     {
+        EnsureLoaded();
         SfxVolume = Mathf.Clamp01(value);
+        Persist();
     }
 
     public static void SetLanguage(GameLanguage language)
     {
-        Language = language;
-        Localization.SetLanguage(language);
+        EnsureLoaded();
+        Language = Enum.IsDefined(typeof(GameLanguage), language) ? language : GameLanguage.Russian;
+        Localization.SetLanguage(Language);
+        Persist();
     }
 
     // -------------------------------------------------------------- graphics ---
 
     public static void SetQuality(GraphicsQuality quality)
     {
-        Quality = quality;
+        EnsureLoaded();
+        Quality = Enum.IsDefined(typeof(GraphicsQuality), quality) ? quality : GraphicsQuality.High;
 
-        switch (quality)
+        switch (Quality)
         {
             case GraphicsQuality.Low:
                 RenderScale = 0.7f;
@@ -172,49 +251,62 @@ public static class GameSettings
 
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     public static void SetRenderScale(float value)
     {
+        EnsureLoaded();
         RenderScale = Mathf.Clamp(value, 0.5f, 1.5f);
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     public static void SetAntiAliasing(int samples)
     {
+        EnsureLoaded();
         AntiAliasing = Mathf.Clamp(samples, 0, 8);
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     public static void SetShadows(bool enabled)
     {
+        EnsureLoaded();
         Shadows = enabled;
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     public static void SetVSync(bool enabled)
     {
+        EnsureLoaded();
         VSync = enabled;
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     public static void SetFullscreen(bool enabled)
     {
+        EnsureLoaded();
         Fullscreen = enabled;
         Screen.fullScreen = enabled;
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     public static void SetFpsLimit(int limit)
     {
+        EnsureLoaded();
         FpsLimit = Mathf.Max(0, limit);
         ApplyGraphics();
         GraphicsChanged?.Invoke();
+        Persist();
     }
 
     /// <summary>Pushes every graphics option to Unity and the active URP asset.</summary>

@@ -287,7 +287,7 @@ public class BossController : MonoBehaviour
 
         if (health != null) health.RegisterPlayerParry();
 
-        // The third counter starts the escape cutscene; do not stun him then.
+        // Entering the final HP starts the escape cutscene; do not stun him then.
         if (health == null || health.Defeated || escaping) return;
 
         health.BeginStun(parryStunDuration);

@@ -4,8 +4,8 @@ using UnityEngine;
 /// The boss carries two four-point mech health pools: Blu (blue) is the armoured
 /// front mech, Rose (pink) is the core behind it. Every hit lands on Blu first;
 /// Blu can never drop below one point while Rose lives, so the overflow passes to
-/// Rose. The encounter ends when Rose reaches zero with Blu left on exactly one
-/// point, which is the authored escape pose.
+/// Rose. Each parry removes exactly one point, and the escape/death sequence
+/// begins as soon as Rose reaches one HP.
 /// The boss is also immune to poison: acid clouds skip it, so his own acid throw
 /// can never melt the armour he fights in.
 /// </summary>
@@ -30,7 +30,7 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     /// <summary>Raised whenever a half changes, so the HUD can redraw.</summary>
     public event System.Action<BossHealth> Changed;
 
-    /// <summary>Raised once when Rose's mech reaches zero.</summary>
+    /// <summary>Raised once when Rose reaches the one-HP escape threshold.</summary>
     public event System.Action<BossHealth> DefeatedEvent;
 
     public int RoseHp => roseHp;
@@ -91,6 +91,17 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
         tactility = 0f;
     }
 
+    /// <summary>Applies a recorded health snapshot without firing defeat side effects.</summary>
+    public void ApplyReplaySnapshot(int blu, int rose, bool fightStarted, bool defeated)
+    {
+        bluHp = Mathf.Clamp(blu, 0, MaxHalfHp);
+        roseHp = Mathf.Clamp(rose, 0, MaxHalfHp);
+        FightStarted = fightStarted;
+        Defeated = defeated;
+        tactility = 0f;
+        Changed?.Invoke(this);
+    }
+
     /// <summary>
     /// Fills after the boss's parry stun ends, like the player's own meter. It
     /// never fills while he is stunned; a player hit resets it to zero.
@@ -140,6 +151,7 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
         if (!FightStarted || Defeated || IsInvulnerable) return;
 
         ParriesTaken++;
+        ReplayManager.RecordEvent("BossParried", "Blu=" + bluHp + ";Rose=" + roseHp);
         ApplyHits(1);
     }
 
@@ -183,16 +195,19 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
         tactility = 0f;
         Changed?.Invoke(this);
 
-        if (roseHp <= 0) Defeat();
+        if (roseHp <= 1) Defeat();
     }
 
     private void Defeat()
     {
         if (Defeated) return;
 
-        roseHp = 0;
+        // Keep the terminal value at one: the death/escape trigger is the
+        // transition into the last HP, not a hidden extra hit that removes it.
+        roseHp = 1;
         bluHp = 1;
         Defeated = true;
+        ReplayManager.RecordEvent("BossDefeated", "final HP = 1");
         FightStarted = false;
         Changed?.Invoke(this);
         DefeatedEvent?.Invoke(this);
