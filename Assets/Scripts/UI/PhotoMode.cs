@@ -286,6 +286,16 @@ public sealed class PhotoMode : MonoBehaviour
 
     private void RestoreWorld()
     {
+        // Put the camera back before re-enabling its follow controller. The
+        // controller must resume from the gameplay pose, never a free-camera pose.
+        if (cameraComponent != null && cameraTransform != null)
+        {
+            cameraTransform.SetPositionAndRotation(savedCameraPosition, savedCameraRotation);
+            cameraComponent.fieldOfView = savedFieldOfView;
+            cameraComponent.orthographic = savedOrthographic;
+            cameraComponent.orthographicSize = savedOrthographicSize;
+        }
+
         for (int i = 0; i < frozenBodies.Count; i++)
         {
             Rigidbody rigidbody = frozenBodies[i];
@@ -303,14 +313,6 @@ public sealed class PhotoMode : MonoBehaviour
         }
         followCameras.Clear();
         followCameraStates.Clear();
-
-        if (cameraComponent != null && cameraTransform != null)
-        {
-            cameraTransform.SetPositionAndRotation(savedCameraPosition, savedCameraRotation);
-            cameraComponent.fieldOfView = savedFieldOfView;
-            cameraComponent.orthographic = savedOrthographic;
-            cameraComponent.orthographicSize = savedOrthographicSize;
-        }
     }
 
     private void Exit()

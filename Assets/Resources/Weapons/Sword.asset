@@ -18,7 +18,7 @@ MonoBehaviour:
   cooldown: 0.4
   swingDuration: 0.33333334
   swingArcDegrees: 190
-  swingReach: 0.7
+  swingReach: 1
   faceMovementDirection: 1
   hammerJump: 0
   hammerJumpVelocity: 0
