@@ -12,7 +12,10 @@ public class Shockwave : ParryableProjectile
 {
     [SerializeField] private float speed = 9f;
     [SerializeField] private float lifetime = 1.8f;
-    [SerializeField] private float radius = 0.4f;
+    [Tooltip("Horizontal half-width of the damage hitbox.")]
+    [SerializeField, Min(0.1f)] private float radius = 0.4f;
+    [Tooltip("Vertical half-height of the damage hitbox; kept taller so low, small enemies can be hit.")]
+    [SerializeField, Min(0.1f)] private float verticalRadius = 1.6f;
 
     private GameObject owner;
     private Vector3 direction;
@@ -100,7 +103,8 @@ public class Shockwave : ParryableProjectile
         pos.z = planeZ;
         transform.position = pos;
 
-        Collider[] hits = DamageQueryFilter.OverlapSideView(pos, radius);
+        Collider[] hits = DamageQueryFilter.OverlapSideView(pos,
+            new Vector3(radius, verticalRadius, 0f));
         for (int i = 0; i < hits.Length; i++)
         {
             Collider hit = hits[i];

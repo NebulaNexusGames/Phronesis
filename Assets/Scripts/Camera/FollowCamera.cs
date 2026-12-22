@@ -58,19 +58,47 @@ public class FollowCamera : MonoBehaviour
     private BorderMode originalMode;
     private static Transform sharedFocusTarget;
 
+    // All player controllers in a scene share the same camera. Keep one baseline
+    // for that camera so a collision-shortened position or photo-mode movement
+    // can never become the new "fully zoomed out" depth when a controller wakes.
+    private static Camera sharedDepthCamera;
+    private static float sharedBaseDepth;
+    private static bool hasSharedBaseDepth;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetDepthBaseline()
+    {
+        sharedDepthCamera = null;
+        sharedBaseDepth = 0f;
+        hasSharedBaseDepth = false;
+    }
+
     private void Awake()
     {
         body = GetComponent<Rigidbody>();
         originalMode = borderMode;
-        if (targetCamera != null) baseDepth = targetCamera.transform.position.z;
+        EnsureDepthBaseline();
     }
 
     private void OnEnable()
     {
-        // Re-capture the authored depth whenever the camera is handed back
-        // (death intro, boss arena, photo mode) so collision zoom always has a
-        // clean distance to return to.
-        if (targetCamera != null) baseDepth = targetCamera.transform.position.z;
+        // Reuse the original camera depth on handoff. Re-capturing here would
+        // preserve a collision zoom or photo-mode close-up forever.
+        EnsureDepthBaseline();
+    }
+
+    private void EnsureDepthBaseline()
+    {
+        if (targetCamera == null) return;
+
+        if (!hasSharedBaseDepth || sharedDepthCamera != targetCamera)
+        {
+            sharedDepthCamera = targetCamera;
+            sharedBaseDepth = targetCamera.transform.position.z;
+            hasSharedBaseDepth = true;
+        }
+
+        baseDepth = sharedBaseDepth;
     }
 
     public void SetTemporaryMode(BorderMode mode)
@@ -242,8 +270,10 @@ public class FollowCamera : MonoBehaviour
         {
             Collider collider = hits[i].collider;
             if (collider == null || collider.isTrigger) continue;
-            // The camera follows from beside/behind the player; their body and
-            // nearby actors must not force it into an extreme close-up.
+            // Ignore the followed hierarchy itself even if a visual child has a
+            // collider without CharacterBody/PlayerHealth on that child.
+            if (IsFollowedCharacterCollider(collider)) continue;
+            // Nearby actors must not force the camera into an extreme close-up.
             if (collider.GetComponentInParent<CharacterBody>() != null) continue;
             if (collider.GetComponentInParent<PlayerHealth>() != null) continue;
             if (collider.GetComponentInParent<MobHealth>() != null) continue;
@@ -256,6 +286,13 @@ public class FollowCamera : MonoBehaviour
         float allowed = Mathf.Clamp(startOffset + nearest - collisionPadding,
             Mathf.Min(minimumDistance, distance), distance);
         return anchor + direction * allowed;
+    }
+
+    private bool IsFollowedCharacterCollider(Collider collider)
+    {
+        Transform colliderTransform = collider.transform;
+        if (colliderTransform == transform || colliderTransform.IsChildOf(transform)) return true;
+        return body != null && collider.attachedRigidbody == body;
     }
 
     private void ApplyShake()

@@ -106,3 +106,4 @@ MonoBehaviour:
   speed: 9
   lifetime: 1.8
   radius: 0.85
+  verticalRadius: 1.6
