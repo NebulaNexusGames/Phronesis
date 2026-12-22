@@ -181,7 +181,24 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     private MobHealth myHealth;
     private GameObject childPrefab;
     private bool childPrefabResolved;
+    [SerializeField, HideInInspector] private bool spawnedChild;
+    [SerializeField, HideInInspector] private string spawnedSaveId = string.Empty;
     [SerializeField] private float gravityScale = 1f;
+
+    /// <summary>True when this ordinary frog was born from a Mother at runtime.</summary>
+    public bool IsSpawnedChild => spawnedChild;
+
+    /// <summary>Stable save identity assigned to a spawned child.</summary>
+    public string SpawnedSaveId => spawnedSaveId;
+
+    /// <summary>Returns the child's persistent save identity, assigning one if needed.</summary>
+    public string EnsureSpawnedSaveId()
+    {
+        if (!spawnedChild) return string.Empty;
+        if (string.IsNullOrEmpty(spawnedSaveId))
+            spawnedSaveId = System.Guid.NewGuid().ToString("N");
+        return spawnedSaveId;
+    }
 
     private float jumpTimer;
     private bool isJumping;
@@ -3344,6 +3361,35 @@ public void OnMouthOpened()
     }
 
     /// <summary>
+    /// Recreates one previously born child while restoring a world snapshot.
+    /// The save ID is retained so later captures match this instance rather
+    /// than creating another child on every load.
+    /// </summary>
+    public CrystalFrog CreateRestoredChild(Vector3 position, Quaternion rotation,
+        float scale, string saveId)
+    {
+        if (!isMother || string.IsNullOrEmpty(saveId)) return null;
+
+        GameObject prefab = ResolveChildPrefab();
+        if (prefab == null) return null;
+
+        GameObject child = Instantiate(prefab, position, rotation);
+        if (child == null) return null;
+
+        CrystalFrog childFrog = child.GetComponent<CrystalFrog>();
+        if (childFrog == null)
+        {
+            Debug.LogWarning("[CrystalFrog] Cannot restore spawned child: prefab has no CrystalFrog component.", child);
+            Destroy(child);
+            return null;
+        }
+
+        childFrog.MakeChild(scale, saveId);
+        IgnoreChildCollisions(child);
+        return childFrog;
+    }
+
+    /// <summary>
     /// Resolves the child prefab once. The direct reference is used first: the
     /// frog prefabs live in Assets/Prefabs, outside every Resources folder, so a
     /// Resources path can never find them. The inspector string stays as a
@@ -3379,9 +3425,13 @@ public void OnMouthOpened()
         return childPrefab;
     }
 
-    private void MakeChild(float scale)
+    private void MakeChild(float scale, string saveId = null)
     {
         isMother = false;
+        spawnedChild = true;
+        spawnedSaveId = string.IsNullOrEmpty(saveId)
+            ? System.Guid.NewGuid().ToString("N")
+            : saveId;
         transform.localScale = Vector3.one * Mathf.Max(0.01f, scale);
         spawnInterval = 0f;
         openMouthState = "MouthOpen";
