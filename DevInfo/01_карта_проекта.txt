@@ -1,0 +1,105 @@
+КАРТА ПРОЕКТА PHRONESIS
+=======================
+
+КОРЕНЬ РЕПОЗИТОРИЯ
+------------------
+Assets/             Сцены, скрипты, модели, анимации, настройки и игровые данные.
+Packages/           Зависимости менеджера пакетов Unity (Unity Package Manager);
+                    версии указаны в manifest.json.
+ProjectSettings/    Версия Unity, список сцен сборки, настройки проекта и платформ.
+Tools/              Вспомогательные скрипты; здесь находится build-linux.sh.
+BUILD_LINUX.md      Инструкция существующего проекта по сборке Linux x86_64.
+DevInfo/            Этот русскоязычный набор документации.
+
+В корне текущей копии README.md не найден. Если инструкция расходится с рабочим
+кодом, проверь ProjectSettings и соответствующий исходник в Assets/Scripts.
+
+КАТАЛОГ ASSETS: ГДЕ ИСКАТЬ ФАЙЛЫ
+---------------------------------
+Assets/Scenes/       Unity-сцены (.unity).
+Assets/Scripts/      C#-логика игры.
+Assets/Resources/    Ресурсы, которые код загружает по имени через Resources.Load.
+                     Путь в Resources.Load задаётся относительно этой папки,
+                     без расширения файла и без слова Resources.
+Assets/Data/         Игровые данные и модели данных проекта.
+Assets/Prefabs/      Префабы — повторно используемые игровые объекты.
+Assets/Models/       Импортированные модели и их части.
+Assets/Anims/        Контроллеры аниматора (Animator Controller) и клипы анимации
+                     (Animation Clip).
+Assets/Audio/        Аудиоресурсы проекта.
+Assets/Materials/    Материалы и текстуры.
+Assets/Settings/     Настройки конвейера рендеринга (Render Pipeline) и платформ
+                     сборки.
+Assets/Editor/       Инструменты редактора Unity; это не игровая логика, которая
+                     выполняется во время игры.
+Assets/ThirdParty/   Сторонние компоненты и ресурсы.
+
+Основные подпапки Assets/Scripts:
+  Audio/          Инициализация и воспроизведение игрового звука.
+  Boss/           Арена, логика босса, здоровье и сценические эпизоды босса.
+  Camera/         FollowCamera и поведение камеры.
+  Combat/         PlayerCombat, WeaponBehaviour, урон, парирование и эффекты боя.
+  Death/          Сцена смерти, журнал причины смерти и переходы после гибели.
+  Dialogue/       DialogueAsset, DialogueTrigger, DialogueUI и система магазинов.
+                  Подпапка Dialogue/Editor содержит окно графового редактора диалогов.
+  Enemies/        Противники, их здоровье и триггеры атак.
+  Interaction/   Триггеры, рычаги, кнопки, точки сохранения, двери и финал уровня.
+  Inventory/      Инвентарь Love, определения оружия, подбор предметов и карта.
+  Level/          Общие компоненты уровня и проверки его завершения.
+  Performance/    Настройки и оптимизационные вспомогательные компоненты.
+  Physics/        Вспомогательная физическая логика.
+  Player/         Ввод персонажей, движение, слияние, здоровье, щит и анимация.
+  Save/           Слоты сохранений, JSON-данные и восстановление состояния сцены.
+  UI/             Меню, экранный игровой интерфейс (HUD), настройки, локализация
+                  и переходы между сценами.
+  Visual/         Визуальные эффекты и вспомогательная графическая логика.
+  Weapons/        Эффекты/скрипты отдельных видов оружия. Общий класс
+                  WeaponBehaviour находится не здесь, а в Combat/WeaponTypes.cs.
+
+ЧТО ЯВЛЯЕТСЯ КОДОМ, А ЧТО — НАСТРОЙКОЙ
+--------------------------------------
+- Основная логика на C# находится преимущественно в Assets/Scripts.
+- Значения [SerializeField] часто переопределены в окне Inspector («Инспектор»)
+  у объекта сцены или в префабе. Изменение значения по умолчанию в C# может не
+  изменить значения, уже сохранённые в сцене.
+- Параметры оружия хранятся в ресурсах Unity типа ScriptableObject; класс данных —
+  WeaponDefinition. В этой копии проекта они находятся в Assets/Resources/Weapons/:
+  Acid.asset, Frisbee.asset, Hammer.asset, Knife.asset, Scythe.asset, Sword.asset.
+- Примеры DialogueAsset находятся в Assets/Scripts/Dialogue/. Звуковые ресурсы
+  диалогов, загружаемые по имени, есть в Assets/Resources/Dialogue/.
+- Сцены содержат сериализованные ссылки на компоненты и ресурсы. Поэтому искать
+  только в C# недостаточно: проверь сцену/префаб и его Inspector («Инспектор»).
+
+КЛЮЧЕВЫЕ СЦЕНЫ
+--------------
+Assets/Scenes/AlphaIntro.unity  Вступительный экран; нажатие клавиши ведёт в Menu.
+Assets/Scenes/Menu.unity        Главное меню, слоты сохранений и настройки.
+Assets/Scenes/Prototype.unity   Основная игровая сцена, указанная как gameScene.
+Assets/Scenes/Death.unity       Сцена последовательности смерти.
+Assets/Scenes/AlphaEnd.unity    Финальная сцена после достижения конца уровня.
+
+В активный список сборки из ProjectSettings/EditorBuildSettings.asset входят
+AlphaIntro, Menu, Prototype, Death и AlphaEnd. GameTestScene.unity и
+PrototypeTestLvl.unity в папке Assets/Scenes тоже существуют, но в этот список
+не включены. Их наличие в Assets само по себе не добавляет их в сборку.
+Имена и регистр букв в путях сцен особенно важны для Linux.
+
+ОСНОВНОЙ МАРШРУТ ПО КОДУ
+------------------------
+- Старт игры и слоты: Assets/Scripts/UI/MainMenu.cs.
+- Переходы с затемнением: Assets/Scripts/UI/SceneFade.cs.
+- Ввод и движение: Assets/Scripts/Player/PlayerInput.cs и PlayerController.cs.
+- Слияние/разделение: Assets/Scripts/Player/MergeController.cs.
+- Бой и инвентарь: Assets/Scripts/Combat/PlayerCombat.cs,
+  Assets/Scripts/Combat/WeaponTypes.cs, Assets/Scripts/Inventory/PlayerInventory.cs.
+- Сохранения и восстановление: Assets/Scripts/Save/SaveSystem.cs,
+  SceneStateSave.cs и SaveGameLoader.cs.
+- Сборка Linux: BUILD_LINUX.md и Tools/build-linux.sh.
+
+ВЕРСИЯ ПРОЕКТА
+--------------
+ProjectSettings/ProjectVersion.txt указывает Unity 6000.6.9f1.
+В Packages/manifest.json среди важных зависимостей указаны пакет Input System
+(система ввода Unity) версии 1.20.1, универсальный конвейер рендеринга URP 17.6.0
+и пакет интерфейса UGUI 2.6.0. Если Unity предлагает обновить пакеты или проект,
+не соглашайся автоматически в рабочей ветке: сначала проверь план обновления.

@@ -180,16 +180,20 @@ public class MergeController : MonoBehaviour
         return false;
     }
 
+    private bool HealOwnsParty => PlayerInput.HealingLocked ||
+        (playerHealth != null && playerHealth.IsHealing);
+
     /// <summary>
     /// Animated split: Love plays the authored UnMerge clip, and the separate
     /// Blu and Rose only appear on the frame it ends. Selected with F.
     /// </summary>
     public void Split()
     {
-        if (DeathRunMode.Active) return;
+        if (DeathRunMode.Active || HealOwnsParty) return;
         if (AnyScripted() || transition != Transition.None) return;
         if (!IsMerged || love == null || blu == null || rose == null) return;
 
+        ReplayManager.RecordEvent("PartySplit", "animated");
         splitOrigin = love.Position;
         float duration = PlayUnmergeOn(love);
         if (duration <= 0f)
@@ -210,6 +214,10 @@ public class MergeController : MonoBehaviour
     /// </summary>
     public void ForceSplit()
     {
+        // The heal freezes Love and owns the entire party until its restore
+        // finishes; even emergency callers must not expose halves mid-heal.
+        if (HealOwnsParty) return;
+
         transition = Transition.None;
         transitionTimer = 0f;
 
@@ -218,6 +226,7 @@ public class MergeController : MonoBehaviour
         // to hand the body to, and hiding Love would leave nothing on screen.
         if (blu == null || rose == null) return;
 
+        ReplayManager.RecordEvent("PartySplit", "forced");
         splitOrigin = love.Position;
         CompleteSplit();
     }
@@ -231,6 +240,7 @@ public class MergeController : MonoBehaviour
         if (!CanMerge || AnyScripted() || transition != Transition.None || IsMerged) return;
         if (love == null || blu == null || rose == null) return;
 
+        ReplayManager.RecordEvent("PartyMerged");
         Vector3 middle = (blu.Position + rose.Position) * 0.5f;
         ApplyState(true);
         love.Teleport(middle);

@@ -58,6 +58,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     private bool healing;
     private float healTimer;
     private HealLinesFx healFx;
+    private CharacterBody healingBody;
+    private bool healingBodyWasFrozen;
     private float corpseTimer;
     private bool corpseQueued;
     private CharacterBody deadBody;
@@ -68,6 +70,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public int BluHp => bluHp;
     public int RoseHp => roseHp;
+    public bool IsHealing => healing;
     /// <summary>The exact party body whose death produced the current corpse.</summary>
     public CharacterBody DeadCharacter => deadBody;
     public bool BothDead => bluHp <= 0 && roseHp <= 0;
@@ -87,6 +90,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (body == null || amount <= 0 || healing || DeathRunMode.Active) return;
         if (merge == null) return;
         if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
+        ReplayManager.RecordEvent("PlayerDamage", body.name + ":" + amount);
         if (body == merge.Love) { DeathLog.SetPendingCause(DeathLog.CrystalFrog); TakeDamageBoth(amount, sourcePosition); return; }
         if (body == merge.Blu)
         {
@@ -195,6 +199,21 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     private void OnDestroy()
     {
+        if (healingBody != null)
+        {
+            healingBody.frozen = healingBodyWasFrozen;
+            Rigidbody body = healingBody.Body;
+            if (body != null) body.linearVelocity = Vector3.zero;
+            healingBody = null;
+        }
+        ScreenEffects.SetHealing(false);
+        if (healFx != null)
+        {
+            healFx.Stop();
+            healFx = null;
+        }
+        healing = false;
+
         if (Instance == this)
         {
             Instance = null;
@@ -231,6 +250,11 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     private void Update()
     {
+        // Replay/photo playback restores health snapshots directly. Do not let
+        // the recorded zero-HP state start a real death transition or let
+        // healing/corpse timers mutate the scene underneath the replay.
+        if (GameFlow.PhotoMode) return;
+
         if (shieldTimer > 0f) shieldTimer -= Time.deltaTime;
 
         if (BothDead)
@@ -238,7 +262,10 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
             // The white flash + Great Core death scene replace the old "press R"
             // panel. DeathFlow guards against starting twice.
             if (!DeathFlow.Busy && !DeathFlow.InDeathScene)
+            {
+                ReplayManager.RecordEvent("PlayerDeath", DeathLog.PendingCause);
                 DeathFlow.Begin(DeathLog.PendingCause);
+            }
             return;
         }
 
@@ -269,6 +296,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
         // Prevent repeated crush callbacks from the same already-dead body.
         if (deadBody == body) return;
+        ReplayManager.RecordEvent("PlayerCrushed", body.name);
 
         bool mobCause = false;
         if (body.ActiveCollider != null)
@@ -356,6 +384,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (amount <= 0 || shieldTimer > 0f || healing || BothDead) return;
         if (PlayerShield.Instance != null &&
             PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
+        ReplayManager.RecordEvent("PlayerDamage", amount.ToString());
 
         bool bluWasAlive = bluHp > 0;
         bool roseWasAlive = roseHp > 0;
@@ -390,6 +419,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (amount <= 0 || healing || BothDead) return false;
         if (PlayerShield.Instance != null &&
             PlayerShield.Instance.BlocksFrontal(sourcePosition)) return false;
+        ReplayManager.RecordEvent("PlayerDamageBoth", amount.ToString());
 
         bool bluWasAlive = bluHp > 0;
         bool roseWasAlive = roseHp > 0;
@@ -963,7 +993,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     {
         if (DeathRunMode.Active) return;
         if (!merge.IsMerged) return;
-        if (merge.AnyScripted()) return;
+        if (merge.IsTransitioning || merge.AnyScripted()) return;
         if (tactility < 1f) return;
         if (healing) return;
 
@@ -983,12 +1013,24 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         healTimer = healDuration;
         PlayerInput.HealingLocked = true;
         ScreenEffects.SetHealing(true);
-        if (merge.Love != null)
+        healingBody = merge != null ? merge.Love : null;
+        if (healingBody != null)
         {
-            healFx = HealLinesFx.Attach(merge.Love.transform);
-            GameSfx.PlayAt(merge.Love.transform.position, "Heal", 0.7f);
+            // Healing owns the merged body, not just its input. Freezing it also
+            // prevents gravity or a queued jump from making Love fall away while
+            // the HP restore animation is running.
+            healingBodyWasFrozen = healingBody.frozen;
+            healingBody.frozen = true;
+            if (healingBody.Body != null)
+            {
+                healingBody.Body.linearVelocity = Vector3.zero;
+                healingBody.Body.angularVelocity = Vector3.zero;
+            }
+            healFx = HealLinesFx.Attach(healingBody.transform);
+            GameSfx.PlayAt(healingBody.transform.position, "Heal", 0.7f);
         }
 
+        ReplayManager.RecordEvent("PlayerHealStarted");
         PlayerAnimator animator = LoveAnimator();
         if (animator != null) animator.PlayHealStart();
     }
@@ -1001,16 +1043,26 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     private void HealTick()
     {
-        merge.Love.axisInput = 0f;
-        merge.Love.Body.linearVelocity = new Vector3(0f, merge.Love.Body.linearVelocity.y, 0f);
+        if (healingBody == null || merge == null || merge.Love != healingBody)
+        {
+            StopHeal();
+            return;
+        }
+
+        healingBody.axisInput = 0f;
+        if (healingBody.Body != null)
+        {
+            healingBody.Body.linearVelocity = Vector3.zero;
+            healingBody.Body.angularVelocity = Vector3.zero;
+        }
         // The press that started the heal (or an action queued on the same frame)
         // must not fire while the character is locked.
-        merge.Love.jumpQueued = false;
-        merge.Love.dashQueued = false;
-        merge.Love.jumpHeld = false;
-        merge.Love.runHeld = false;
-        merge.Love.interactHeld = false;
-        merge.Love.interactPressed = false;
+        healingBody.jumpQueued = false;
+        healingBody.dashQueued = false;
+        healingBody.jumpHeld = false;
+        healingBody.runHeld = false;
+        healingBody.interactHeld = false;
+        healingBody.interactPressed = false;
 
         healTimer -= Time.deltaTime;
         // The meter is consumed linearly over the whole heal, so it always reaches zero.
@@ -1042,6 +1094,19 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
             healFx = null;
         }
 
+        if (healingBody != null)
+        {
+            healingBody.frozen = healingBodyWasFrozen;
+            if (healingBody.Body != null)
+            {
+                // Do not carry a stale fall/jump impulse out of the heal lock.
+                healingBody.Body.linearVelocity = Vector3.zero;
+                healingBody.Body.angularVelocity = Vector3.zero;
+            }
+            healingBody = null;
+        }
+
+        ReplayManager.RecordEvent("PlayerHealFinished");
         PlayerAnimator animator = LoveAnimator();
         if (animator != null && animator.IsHealing) animator.PlayHealEnd();
     }

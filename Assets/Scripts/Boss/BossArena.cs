@@ -9,9 +9,9 @@ using UnityEngine;
 ///  - shows the two-half boss HUD,
 ///  - keeps both fighters inside the arena until the boss is defeated.
 ///
-/// After the third successful player parry the boss flees; this component then
-/// releases its grip on him, follows him with the camera and finally hands the
-/// camera/input back to the player.
+/// When Rose reaches her final HP after a successful player parry, the boss
+/// flees; this component then releases its grip on him, follows him with the
+/// camera and finally hands the camera/input back to the player.
 /// </summary>
 [DisallowMultipleComponent]
 [RequireComponent(typeof(BoxCollider))]
@@ -665,7 +665,7 @@ public class BossArena : MonoBehaviour
 
     // ------------------------------------------------------------- escape ---
 
-    /// <summary>Called by BossHealth after the third successful player parry.</summary>
+    /// <summary>Called by BossHealth when Rose reaches her final HP.</summary>
     public void BeginBossEscape()
     {
         if (state == State.Escape || state == State.Done) return;

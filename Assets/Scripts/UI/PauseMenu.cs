@@ -186,6 +186,8 @@ public sealed class PauseMenu : MonoBehaviour
     private void Update()
     {
         GameAudio.Tick(Time.unscaledTime);
+        if (ReplayManager.IsPlaying) return;
+
         // Safety net for scenes without a running FollowCamera/BuildingArea: the
         // shared zoom must always be able to return to its authored baseline.
         BuildingCameraZoom.Step(Time.deltaTime);
@@ -448,11 +450,13 @@ public sealed class PauseMenu : MonoBehaviour
         BuildingCameraZoom.ResetForSceneLoad();
         FollowCamera.ResetSharedFocus();
 
+        bool replayPlayback = ReplayManager.IsPlaying && scene.name != "Menu";
         GameFlow.Paused = false;
-        GameFlow.PhotoMode = false;
-        // Interface-only scenes have no gameplay; keep their world input frozen.
-        GameFlow.InputBlocked = scene.name == "Menu" || scene.name == "AlphaIntro";
-        Time.timeScale = 1f;
+        GameFlow.PhotoMode = replayPlayback;
+        // Interface-only scenes and replay playback own the frame; neither may
+        // let scene-loaded defaults briefly hand control back to gameplay.
+        GameFlow.InputBlocked = replayPlayback || scene.name == "Menu" || scene.name == "AlphaIntro";
+        Time.timeScale = replayPlayback ? 0f : 1f;
         GameAudio.ResetForSceneLoad();
         GameAudio.SetMuffled(false);
         SceneTextLocalization.Apply();
@@ -758,6 +762,8 @@ public sealed class PauseMenu : MonoBehaviour
         RuntimeUI.Stretch(viewport);
         RuntimeUI.AddImage(viewport, new Color(0f, 0f, 0f, 0.10f), true);
         viewport.gameObject.AddComponent<RectMask2D>();
+        ScrollWheelRelay wheelRelay = viewport.gameObject.AddComponent<ScrollWheelRelay>();
+        wheelRelay.Configure(scroll);
 
         settingsContent = RuntimeUI.Rect(viewport, "Content");
         settingsContent.anchorMin = new Vector2(0f, 1f);
@@ -837,6 +843,14 @@ public sealed class PauseMenu : MonoBehaviour
             value => GameSettings.SetFpsLimit(FpsLimitValue(value)));
 
         RefreshGraphicsRows();
+
+        // Force the dynamic layout to settle before the first wheel event. The
+        // content is much taller than the viewport, so a stale zero-height
+        // bounds calculation would clamp scrolling before the final rows.
+        Canvas.ForceUpdateCanvases();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(settingsContent);
+        scroll.verticalNormalizedPosition = 1f;
+        scroll.StopMovement();
     }
 
     private void AddHeader(string source, float size)

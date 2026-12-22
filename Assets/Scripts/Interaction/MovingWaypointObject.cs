@@ -2,9 +2,9 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Движущийся объект: идёт по вейпоинтам 0 → 1 → ... → последний.
-/// Включение зависит от набора рычагов/кнопок. Если включён таймер, все они
-/// должны быть активированы за отведённое время, иначе сбрасываются обратно.
+/// Движущийся объект: проходит точки маршрута 0 → 1 → ... → последнюю.
+/// При включённом таймере все рычаги/кнопки должны активироваться за отведённое
+/// время. Если хотя бы один активатор выключается, объект возвращается к первой точке.
 /// </summary>
 public class MovingWaypointObject : MonoBehaviour
 {
@@ -20,6 +20,8 @@ public class MovingWaypointObject : MonoBehaviour
     [Tooltip("Требовать активировать ВСЕ рычаги/кнопки за время таймера.")]
     [SerializeField] private bool requireAllWithinTimer;
     [SerializeField] private float timerDuration = 5f;
+    [Tooltip("Объект движется вперёд, когда активны все назначенные рычаги/кнопки; " +
+             "выключение любого возвращает его к первой точке.")]
     [SerializeField] private MonoBehaviour[] activators;
 
     [Header("Звук движения")]
@@ -66,6 +68,8 @@ public class MovingWaypointObject : MonoBehaviour
     private IPuzzleActivator[] gates = System.Array.Empty<IPuzzleActivator>();
     private Rigidbody body;
     private int currentWaypoint;
+    private bool returningToStart;
+    private int returnWaypoint;
     private bool timerActive;
     private float timerRemaining;
     private bool suppressGateCallback;
@@ -140,34 +144,28 @@ public class MovingWaypointObject : MonoBehaviour
     {
         if (gates.Length == 0)
         {
+            StopTimer();
             SetMoving(startActiveWithoutActivators);
             return;
         }
 
-        bool all = AllActivated();
-        if (!requireAllWithinTimer)
+        if (AllActivated())
         {
             StopTimer();
-            SetMoving(all);
+            SetMovingForward();
             return;
         }
 
-        if (all)
-        {
-            StopTimer();
-            SetMoving(true);
-            return;
-        }
-
-        if (AnyActivated())
+        if (requireAllWithinTimer && AnyActivated())
         {
             if (!timerActive) StartTimer();
         }
         else
         {
             StopTimer();
-            SetMoving(false);
         }
+
+        ReturnToStart();
     }
 
     private bool AllActivated()
@@ -200,7 +198,7 @@ public class MovingWaypointObject : MonoBehaviour
     private void OnTimerExpired()
     {
         StopTimer();
-        SetMoving(false);
+        ReturnToStart();
 
         suppressGateCallback = true;
         for (int i = 0; i < gates.Length; i++)
@@ -209,6 +207,97 @@ public class MovingWaypointObject : MonoBehaviour
                 gates[i].SetActivated(false, true);
         }
         suppressGateCallback = false;
+    }
+
+    private void SetMovingForward()
+    {
+        if (returningToStart)
+        {
+            returningToStart = false;
+            if (waypoints != null && waypoints.Length > 0)
+                currentWaypoint = ClosestWaypoint(CurrentPosition());
+        }
+
+        SetMoving(true);
+    }
+
+    private void ReturnToStart()
+    {
+        if (waypoints == null || waypoints.Length == 0 || waypoints[0] == null)
+        {
+            returningToStart = false;
+            SetMoving(false);
+            return;
+        }
+
+        Vector3 start = waypoints[0].position;
+        Vector3 position = CurrentPosition();
+        float arriveSqr = arriveDistance * arriveDistance;
+        if ((position - start).sqrMagnitude <= arriveSqr)
+        {
+            SetPosition(start);
+            currentWaypoint = 0;
+            returnWaypoint = 0;
+            returningToStart = false;
+            SetMoving(false);
+            return;
+        }
+
+        if (!returningToStart)
+        {
+            if (IsMoving)
+            {
+                returnWaypoint = FindReturnWaypoint(position);
+            }
+            else
+            {
+                currentWaypoint = ClosestWaypoint(position);
+                returnWaypoint = currentWaypoint;
+            }
+
+            returningToStart = true;
+        }
+
+        if (!IsMoving) SetMoving(true);
+    }
+
+    private int FindReturnWaypoint(Vector3 position)
+    {
+        int target = Mathf.Clamp(currentWaypoint, 0, waypoints.Length - 1);
+        if (waypoints[target] == null)
+            target = ClosestWaypoint(position);
+
+        if (waypoints[target] != null &&
+            (position - waypoints[target].position).sqrMagnitude <= arriveDistance * arriveDistance)
+            return target;
+
+        for (int i = target - 1; i > 0; i--)
+        {
+            if (waypoints[i] != null) return i;
+        }
+
+        return 0;
+    }
+
+    private int PreviousWaypoint(int index)
+    {
+        for (int i = index - 1; i > 0; i--)
+        {
+            if (waypoints[i] != null) return i;
+        }
+
+        return 0;
+    }
+
+    private Vector3 CurrentPosition()
+    {
+        return body != null ? body.position : transform.position;
+    }
+
+    private void SetPosition(Vector3 position)
+    {
+        if (body != null) body.position = position;
+        else transform.position = position;
     }
 
     private void SetMoving(bool moving)
@@ -297,12 +386,64 @@ public class MovingWaypointObject : MonoBehaviour
         else transform.position = position;
 
         if (waypoints != null && waypoints.Length > 0)
+        {
             currentWaypoint = ClosestWaypoint(position);
+            if (returningToStart) returnWaypoint = currentWaypoint;
+        }
+    }
+
+    private void MoveBackToStart(float dt)
+    {
+        if (returnWaypoint < 0 || returnWaypoint >= waypoints.Length)
+        {
+            returningToStart = false;
+            SetMoving(false);
+            return;
+        }
+
+        Transform point = waypoints[returnWaypoint];
+        if (point == null)
+        {
+            if (returnWaypoint == 0)
+            {
+                returningToStart = false;
+                SetMoving(false);
+                return;
+            }
+            returnWaypoint = PreviousWaypoint(returnWaypoint);
+            return;
+        }
+
+        Vector3 target = point.position;
+        Vector3 current = CurrentPosition();
+        Vector3 next = Vector3.MoveTowards(current, target, speed * dt);
+
+        if (body != null && body.isKinematic) body.MovePosition(next);
+        else if (body != null) body.position = next;
+        else transform.position = next;
+
+        if ((next - target).sqrMagnitude > arriveDistance * arriveDistance) return;
+
+        if (returnWaypoint == 0)
+        {
+            SetPosition(target);
+            currentWaypoint = 0;
+            returningToStart = false;
+            SetMoving(false);
+            return;
+        }
+
+        returnWaypoint = PreviousWaypoint(returnWaypoint);
     }
 
     private void Move(float dt)
     {
         if (waypoints == null || waypoints.Length == 0) return;
+        if (returningToStart)
+        {
+            MoveBackToStart(dt);
+            return;
+        }
         if (currentWaypoint < 0 || currentWaypoint >= waypoints.Length) return;
 
         Transform point = waypoints[currentWaypoint];

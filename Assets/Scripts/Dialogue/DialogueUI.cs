@@ -355,13 +355,12 @@ public class DialogueUI : MonoBehaviour
                 }
                 else
                 {
-                    // Same assortment on every reopening of the shop too when
-                    // no explicit ShopStock component was passed to the dialogue.
-                    if (fallbackStockItems == null || fallbackStockDialogue != currentDialogue)
-                    {
-                        fallbackStockItems = PickStockFromRig();
-                        fallbackStockDialogue = currentDialogue;
-                    }
+                    // Keep the fallback shop stable across openings and across
+                    // reloads of this save, even when no ShopStock component is
+                    // wired to the dialogue trigger.
+                    fallbackStockItems = ShopStock.PickRandomPersistent(
+                        "dialogue:" + currentDialogue.name, PickStockFromRig(), 3);
+                    fallbackStockDialogue = currentDialogue;
                     shopStockItems = fallbackStockItems;
                 }
             }
@@ -982,12 +981,6 @@ public class DialogueUI : MonoBehaviour
         pendingContinue = null;
         SetSpeakerName(currentDialogue.npcName);
         if (sellerAnimator != null) sellerAnimator.Play(ShopSellerAnimation.Talk);
-        if (!useFixedItems)
-        {
-            shopStockItems = shopStock != null
-                ? shopStock.PickRandom(3)
-                : fallbackStockItems ?? Array.Empty<WeaponDefinition>();
-        }
         SpawnShopRows(list);
     }
 

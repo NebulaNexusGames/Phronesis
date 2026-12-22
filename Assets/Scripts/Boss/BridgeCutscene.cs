@@ -92,6 +92,9 @@ public class BridgeCutscene : MonoBehaviour
     private bool playerPinned;
     private bool playerWasFrozen;
     private bool playerWasKinematic;
+    private CharacterBody lastTrackedBody;
+    private float lastTrackedPlayerX;
+    private bool hasTrackedPlayerX;
     private Vector3 bossHome;
     private Vector3 intactHome;
     private float deckTop;
@@ -185,21 +188,41 @@ public class BridgeCutscene : MonoBehaviour
         if (body == null)
         {
             onBridgeSince = -1f;
+            lastTrackedBody = null;
+            hasTrackedPlayerX = false;
             return;
         }
 
+        if (lastTrackedBody != body)
+        {
+            lastTrackedBody = body;
+            hasTrackedPlayerX = false;
+        }
+
+        float playerX = body.Position.x;
         if (!IsStandingOnBridge(body))
         {
             onBridgeSince = -1f;
+            // Keep the last sample while approaching from either side. If one
+            // physics step lands beyond the trigger band, the following grounded
+            // sample can still recognize that the player crossed the marker.
+            lastTrackedPlayerX = playerX;
+            hasTrackedPlayerX = true;
             return;
         }
 
         if (onBridgeSince < 0f) onBridgeSince = Time.time;
 
-        bool atMark = standPoint != null &&
-                      Mathf.Abs(body.Position.x - standPoint.position.x) <= standPointRadius;
+        bool reachedStandPoint = standPoint == null || HasReachedStandPoint(playerX);
+        bool safetyTimeout = Time.time - onBridgeSince >= maxTimeOnBridge;
+        lastTrackedPlayerX = playerX;
+        hasTrackedPlayerX = true;
 
-        if (!atMark && Time.time - onBridgeSince < maxTimeOnBridge) return;
+        // The authored marker can be approached from either direction. Track
+        // the segment between fixed/update samples as well as proximity so a
+        // fast step cannot jump clean over the trigger band. The timeout remains
+        // a safety net and StartCutscene always snaps to the exact marker.
+        if (!reachedStandPoint && !safetyTimeout) return;
 
         StartCutscene(body);
     }
@@ -216,6 +239,20 @@ public class BridgeCutscene : MonoBehaviour
         return body.groundedNow &&
                p.x > b.min.x - 0.4f && p.x < b.max.x + 0.4f &&
                p.y > b.max.y - 0.8f && p.y < b.max.y + 7f;
+    }
+
+    private bool HasReachedStandPoint(float playerX)
+    {
+        if (standPoint == null) return false;
+
+        float markX = standPoint.position.x;
+        float radius = Mathf.Max(0.05f, standPointRadius);
+        if (Mathf.Abs(playerX - markX) <= radius) return true;
+        if (!hasTrackedPlayerX) return false;
+
+        float min = Mathf.Min(lastTrackedPlayerX, playerX);
+        float max = Mathf.Max(lastTrackedPlayerX, playerX);
+        return min <= markX + radius && max >= markX - radius;
     }
 
     private void StartCutscene(CharacterBody body)
@@ -322,7 +359,10 @@ public class BridgeCutscene : MonoBehaviour
     {
         if (player == null) return;
 
-        pinPosition = player.Position;
+        // Stop at the authored standing marker rather than wherever the player
+        // happened to cross its trigger radius. This is the same destination
+        // from either approach direction and makes the opening shot reproducible.
+        pinPosition = standPoint != null ? standPoint.position : player.Position;
         playerWasFrozen = player.frozen;
         player.frozen = true;
         player.groundedNow = true;

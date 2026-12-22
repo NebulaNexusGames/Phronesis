@@ -7,24 +7,11 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 {
     private static PhysicsMaterial noStickMaterial;
     public bool IsMother => isMother;
-    public bool IsSpawnedChild => isSpawnedChild;
-    public string SpawnedSaveId => spawnedSaveId;
-    private bool isSpawnedChild;
-    private string spawnedSaveId;
     // Tongue parry mode from prefab: ordinary frog uses Parry (blue star, normal
     // parry, no perfect window — also enforced by EffectiveTongueParryType), and
     // Mother uses PerfectParry (green window + perfect parry). Dash has its own
     // DashParryType: ordinary dash = Parry (parryable), Mother dash = NoParry.
     public ParryType tongueParryType = ParryType.Parry;
-
-    /// <summary>Returns a stable identity for a runtime-born frog in world saves.</summary>
-    public string EnsureSpawnedSaveId()
-    {
-        if (!isSpawnedChild) return string.Empty;
-        if (string.IsNullOrEmpty(spawnedSaveId))
-            spawnedSaveId = System.Guid.NewGuid().ToString("N");
-        return spawnedSaveId;
-    }
 
     [Header("Режим (true = Матерь кристаляшек)")]
     [SerializeField] private bool isMother;
@@ -3349,7 +3336,10 @@ public void OnMouthOpened()
         {
             float offset = (i - (spawnCount - 1) * 0.5f) * spawnRadius;
             Vector3 pos = (Vector3)transform.position + new Vector3(offset, -0.3f, 0f);
-            SpawnChild(prefab, pos, prefab.transform.rotation, childScale, null);
+            GameObject child = Instantiate(prefab, pos, prefab.transform.rotation);
+            CrystalFrog childFrog = child.GetComponent<CrystalFrog>();
+            if (childFrog != null) childFrog.MakeChild(childScale);
+            IgnoreChildCollisions(child);
         }
     }
 
@@ -3389,37 +3379,9 @@ public void OnMouthOpened()
         return childPrefab;
     }
 
-    /// <summary>Creates a saved child with the same prefab and collision setup as a natural birth.</summary>
-    public CrystalFrog CreateRestoredChild(Vector3 position, Quaternion rotation, float scale, string saveId)
-    {
-        GameObject prefab = ResolveChildPrefab();
-        return prefab != null ? SpawnChild(prefab, position, rotation, scale, saveId) : null;
-    }
-
-    private CrystalFrog SpawnChild(GameObject prefab, Vector3 position, Quaternion rotation,
-        float scale, string saveId)
-    {
-        if (prefab == null) return null;
-        GameObject child = Instantiate(prefab, position, rotation);
-        CrystalFrog childFrog = child.GetComponent<CrystalFrog>();
-        if (childFrog == null)
-        {
-            Destroy(child);
-            return null;
-        }
-
-        childFrog.MakeChild(scale, saveId);
-        IgnoreChildCollisions(child);
-        return childFrog;
-    }
-
-    private void MakeChild(float scale, string saveId)
+    private void MakeChild(float scale)
     {
         isMother = false;
-        isSpawnedChild = true;
-        spawnedSaveId = string.IsNullOrEmpty(saveId)
-            ? System.Guid.NewGuid().ToString("N")
-            : saveId;
         transform.localScale = Vector3.one * Mathf.Max(0.01f, scale);
         spawnInterval = 0f;
         openMouthState = "MouthOpen";

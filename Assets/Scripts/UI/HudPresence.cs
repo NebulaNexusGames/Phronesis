@@ -47,6 +47,7 @@ public sealed class HudPresence : MonoBehaviour
     private float lastActivity;
     private bool revealPending = true;
     private bool cutsceneHidden;
+    private bool replayHidden;
 
     /// <summary>
     /// Forces the gameplay HUD to fade out for a cutscene (boss intro, bridge
@@ -61,6 +62,21 @@ public sealed class HudPresence : MonoBehaviour
 
         instance.cutsceneHidden = hidden;
         if (hidden) instance.lastActivity = Time.unscaledTime;
+    }
+
+    /// <summary>Forces the gameplay HUD off while a replay is shown in photo mode.</summary>
+    public static void SetReplayHidden(bool hidden)
+    {
+        EnsureInstance();
+        if (instance == null || instance.replayHidden == hidden) return;
+
+        instance.replayHidden = hidden;
+        if (hidden)
+        {
+            instance.alpha = 0f;
+            instance.lastActivity = Time.unscaledTime;
+            instance.Apply();
+        }
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -155,6 +171,15 @@ public sealed class HudPresence : MonoBehaviour
         float dt = Time.unscaledDeltaTime;
         bool stasis = PlayerInput.StasisLocked;
         bool blocked = IsInterfaceBlocked();
+
+        if (replayHidden)
+        {
+            alpha = 0f;
+            revealPending = true;
+            lastActivity = Time.unscaledTime;
+            Apply();
+            return;
+        }
 
         if (stasis)
         {
