@@ -65,6 +65,10 @@ public static class PostFxBootstrap
         profile.name = "Phronesis PostFX";
         profile.hideFlags = HideFlags.DontSave;
 
+        // URP 17.6's build stripper scans serialized VolumeProfile assets under
+        // Assets, not this runtime-created profile. DefaultVolumeProfile carries
+        // the effect types and LQ Bloom used here; SampleSceneProfile also retains
+        // HQ Bloom. Keep those serialized declarations while stripping is enabled.
         Bloom bloom = profile.Add<Bloom>(true);
         bloom.intensity.Override(1.35f);
         bloom.threshold.Override(0.92f);
