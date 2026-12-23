@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -9,9 +10,9 @@ using UnityEngine.InputSystem;
 #endif
 
 /// <summary>
-/// Boots the vendored ACE Replay package in gameplay scenes, registers Phronesis
-/// actors for visual capture, and exposes a single F5 toggle for its viewer.
-/// ACE Replay replaces the former project-specific F5 save/browser system.
+/// Boots ACE Replay in gameplay scenes, registers visual actors and exposes the
+/// F5 start/stop recording toggle. The archive/browser and replay controls are
+/// Phronesis-owned; ACE remains responsible for capturing and applying frames.
 /// </summary>
 [DefaultExecutionOrder(-10001)]
 [DisallowMultipleComponent]
@@ -53,8 +54,10 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private ACEReplay.ReplayManager replayManager;
     private GameObject replayManagerRoot;
+    private ACEReplayPlaybackUI playbackUi;
     private ulong configuredSceneHandle = ulong.MaxValue;
     private float nextActorRescanAt;
+    private string configuredSceneName = string.Empty;
 
     private bool hasSavedGameFlowState;
     private float savedTimeScale;
@@ -62,22 +65,45 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private bool savedInputBlocked;
     private bool savedPhotoMode;
 
-    /// <summary>True while ACE's viewer is actively controlling the scene.</summary>
+    /// <summary>True while ACE's manager is applying replay frames.</summary>
     public static bool IsPlaying => instance != null &&
         instance.replayManager != null && instance.replayManager.ReplayMode();
 
-    /// <summary>True when the ACE manager has been created for the active game scene.</summary>
+    /// <summary>True while the user-requested ACE capture is active.</summary>
+    public static bool IsRecording => instance != null &&
+        instance.replayManager != null && instance.replayManager.IsCaptureEnabled;
+
     public static bool IsAvailable => instance != null && instance.replayManager != null;
 
-    /// <summary>True when there is enough buffered footage to open the viewer.</summary>
-    public static bool CanStartReplay => instance != null && instance.CanStartReplayInternal;
+    public static bool CanStartRecording => instance != null && instance.CanStartRecordingInternal;
 
-    public static bool TryStartReplay()
+    /// <summary>Compatibility alias for legacy callers that used the replay viewer.</summary>
+    public static bool CanStartReplay => CanStartRecording;
+
+    public static bool TryStartReplay() { return TryStartRecording(); }
+
+    public static bool TryStartRecording()
     {
-        return instance != null && instance.TryStartReplayInternal();
+        return instance != null && instance.StartRecordingInternal();
     }
 
-    /// <summary>Registers a spawned actor or effect with the active ACE buffer.</summary>
+    public static bool ToggleRecording()
+    {
+        if (instance == null || instance.replayManager == null) return false;
+        return instance.replayManager.IsCaptureEnabled
+            ? instance.StopRecordingAndSave()
+            : instance.StartRecordingInternal();
+    }
+
+    /// <summary>Finalizes the current clip immediately before a scene transition.</summary>
+    public static void BeforeSceneTransition()
+    {
+        if (instance != null && instance.replayManager != null &&
+            instance.replayManager.IsCaptureEnabled)
+            instance.StopRecordingAndSave();
+    }
+
+    /// <summary>Registers a spawned actor or effect with the active ACE recorder.</summary>
     public static void RegisterActor(Transform actor)
     {
         if (actor == null || instance == null || instance.replayManager == null ||
@@ -124,19 +150,32 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private void OnDestroy()
     {
         SceneManager.sceneLoaded -= OnSceneLoaded;
+        if (replayManager != null && replayManager.IsCaptureEnabled)
+            StopRecordingAndSave(false);
         if (replayManager != null)
             replayManager.ReplayFinished -= RestoreGameFlowState;
 
         RestoreGameFlowState();
         if (replayManagerRoot != null)
             Destroy(replayManagerRoot);
-        if (instance == this)
-            instance = null;
+        if (instance == this) instance = null;
+    }
+
+    private void OnApplicationQuit()
+    {
+        if (replayManager != null && replayManager.IsCaptureEnabled)
+            StopRecordingAndSave(false);
     }
 
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         if (mode == LoadSceneMode.Additive) return;
+
+        // Preserve a recording if a level ends or the player exits to the menu.
+        if (replayManager != null && replayManager.IsCaptureEnabled)
+            StopRecordingAndSave();
+        if (replayManager != null && replayManager.ReplayMode())
+            replayManager.QuitReplayMode();
 
         RestoreGameFlowState();
         ReleaseSceneManager();
@@ -151,12 +190,13 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         ulong sceneHandle = scene.handle.GetRawData();
         if (configuredSceneHandle == sceneHandle) return;
         configuredSceneHandle = sceneHandle;
+        configuredSceneName = scene.name;
         if (!IsGameplayScene(scene.name)) return;
 
         GameObject prefab = Resources.Load<GameObject>(ReplayPrefabResourcePath);
         if (prefab == null)
         {
-            Debug.LogError("ACE Replay UI prefab is missing at Resources/" + ReplayPrefabResourcePath + ".prefab");
+            Debug.LogError("ACE Replay manager prefab is missing at Resources/" + ReplayPrefabResourcePath + ".prefab");
             configuredSceneHandle = ulong.MaxValue;
             return;
         }
@@ -173,11 +213,18 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             return;
         }
 
+        replayManager.SetCaptureEnabled(false);
         replayManager.ReplayFinished += RestoreGameFlowState;
-        ConfigureReplayCanvas();
+        DisableDefaultReplayCanvas();
         EnsureEventSystem();
         RegisterSceneActors(scene);
         nextActorRescanAt = Time.unscaledTime + ActorRescanInterval;
+
+        if (ACEReplayArchive.HasPendingReplayFor(scene.name))
+        {
+            PauseGameplayForReplay();
+            StartCoroutine(LoadPendingReplay(scene));
+        }
     }
 
     private void ReleaseSceneManager()
@@ -185,30 +232,23 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (replayManager != null)
             replayManager.ReplayFinished -= RestoreGameFlowState;
         replayManager = null;
+        playbackUi = null;
 
         if (replayManagerRoot != null)
             Destroy(replayManagerRoot);
         replayManagerRoot = null;
     }
 
-    private void ConfigureReplayCanvas()
+    private void DisableDefaultReplayCanvas()
     {
-        Canvas canvas = replayManagerRoot.GetComponentInChildren<Canvas>(true);
-        if (canvas == null) return;
-
-        // The original prefab serializes this RectTransform at zero scale.
-        // Restore its intended screen-space UI size and place it above the HUD.
-        RectTransform canvasRect = canvas.transform as RectTransform;
-        if (canvasRect != null)
-            canvasRect.localScale = Vector3.one;
-        canvas.overrideSorting = true;
-        canvas.sortingOrder = 1400;
+        Canvas canvas = replayManagerRoot != null
+            ? replayManagerRoot.GetComponentInChildren<Canvas>(true) : null;
+        if (canvas != null) canvas.gameObject.SetActive(false);
     }
 
     private void EnsureEventSystem()
     {
         if (EventSystem.current != null) return;
-
         new GameObject("[ACE Replay EventSystem]",
             typeof(EventSystem), typeof(StandaloneInputModule));
     }
@@ -217,75 +257,149 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     {
         if (replayManager == null)
         {
-            if (hasSavedGameFlowState)
-                RestoreGameFlowState();
+            if (hasSavedGameFlowState) RestoreGameFlowState();
             return;
         }
 
         if (replayManager.ReplayMode())
         {
-            if (ReplayTogglePressed())
-                replayManager.QuitReplayMode();
+            if (ReplayTogglePressed() && playbackUi != null)
+                playbackUi.ToggleVisibility();
+            if (EscapePressed() && playbackUi != null)
+                playbackUi.RequestExit();
             return;
         }
 
-        if (hasSavedGameFlowState)
-            RestoreGameFlowState();
+        if (hasSavedGameFlowState) RestoreGameFlowState();
 
         if (ReplayTogglePressed())
-            TryStartReplayInternal();
+        {
+            if (replayManager.IsCaptureEnabled) StopRecordingAndSave();
+            else StartRecordingInternal();
+        }
 
-        if (Time.unscaledTime >= nextActorRescanAt)
+        if (replayManager.IsCaptureEnabled && Time.unscaledTime >= nextActorRescanAt)
         {
             RegisterSceneActors(SceneManager.GetActiveScene());
             nextActorRescanAt = Time.unscaledTime + ActorRescanInterval;
         }
     }
 
-    private bool CanStartReplayInternal
+    private bool CanStartRecordingInternal
     {
         get
         {
             return replayManager != null && !replayManager.ReplayMode() &&
-                   replayManager.GetReplayLength() >= 2 &&
-                   !PlayerShield.WorldFrozen;
+                   !replayManager.IsCaptureEnabled && !PlayerShield.WorldFrozen &&
+                   !GameFlow.Paused && !GameFlow.InputBlocked && !GameFlow.PhotoMode &&
+                   Time.timeScale > 0.0001f && !CheatMenu.IsOpen &&
+                   !DialogueUI.IsDialogueBlockingInput && IsGameplayScene(configuredSceneName);
         }
     }
 
-    private bool TryStartReplayInternal()
+    private bool StartRecordingInternal()
     {
-        if (replayManager == null || replayManager.ReplayMode()) return false;
-        if (GameFlow.Paused || GameFlow.InputBlocked || GameFlow.PhotoMode || Time.timeScale <= 0.0001f)
-            return false;
-        if (CheatMenu.IsOpen || DialogueUI.IsDialogueBlockingInput)
-            return false;
-        if (PlayerShield.WorldFrozen)
-            return false;
-
-        RegisterSceneActors(SceneManager.GetActiveScene());
-        if (replayManager.GetReplayLength() < 2)
+        if (!CanStartRecordingInternal)
         {
-            Debug.Log("ACE Replay is still filling its buffer; play for a moment and press F5 again.");
+            if (replayManager != null && !replayManager.IsCaptureEnabled)
+                SaveToast.Show(Localization.T("Сейчас нельзя начать запись реплея"));
             return false;
         }
 
+        RegisterSceneActors(SceneManager.GetActiveScene());
+        if (!replayManager.BeginCapture()) return false;
+        configuredSceneName = SceneManager.GetActiveScene().name;
+        nextActorRescanAt = Time.unscaledTime + ActorRescanInterval;
+        SaveToast.Show(Localization.T("Запись реплея началась — F5 для сохранения"), 3f);
+        return true;
+    }
+
+    private bool StopRecordingAndSave(bool showToast = true)
+    {
+        if (replayManager == null || !replayManager.IsCaptureEnabled) return false;
+        replayManager.EndCapture();
+
+        bool saved = ACEReplayArchive.Save(replayManager, configuredSceneName,
+            out ACEReplayClipSummary summary, out string error);
+        if (saved)
+        {
+            string message = "[ACE Replay] Saved " + summary.title;
+            if (showToast)
+                SaveToast.Show(Localization.T("Реплей ACE сохранён") + " · " + summary.title, 3.4f);
+            else
+                Debug.Log(message);
+            return true;
+        }
+
+        string failure = "[ACE Replay] Could not save clip: " + error;
+        if (showToast)
+            SaveToast.Show(Localization.T("Не удалось сохранить реплей") +
+                           (string.IsNullOrEmpty(error) ? "." : ": " + error), 3.4f);
+        else
+            Debug.LogWarning(failure);
+        return false;
+    }
+
+    private void PauseGameplayForReplay()
+    {
+        if (hasSavedGameFlowState) return;
         savedTimeScale = Time.timeScale;
         savedPaused = GameFlow.Paused;
         savedInputBlocked = GameFlow.InputBlocked;
         savedPhotoMode = GameFlow.PhotoMode;
         hasSavedGameFlowState = true;
-
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
         GameFlow.PhotoMode = false;
+        Time.timeScale = 0f;
+    }
 
-        replayManager.EnterReplayMode();
-        if (!replayManager.ReplayMode())
+    private IEnumerator LoadPendingReplay(Scene scene)
+    {
+        // Let scene Awake/Start and the dynamically-added ACE Record components
+        // resolve their manager and cache their visual components first.
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        if (replayManager == null || !scene.IsValid())
         {
             RestoreGameFlowState();
-            return false;
+            yield break;
         }
-        return true;
+
+        ACEReplayClipData clip = ACEReplayArchive.ConsumePendingReplay(scene.name);
+        if (clip == null)
+        {
+            RestoreGameFlowState();
+            yield break;
+        }
+
+        RegisterSceneActors(scene);
+        yield return null;
+        int importedTracks = ACEReplayArchive.ImportIntoScene(clip, replayManager, scene);
+        if (importedTracks == 0)
+        {
+            Debug.LogWarning("[ACE Replay] No saved ACE tracks matched actors in scene " + scene.name + ".");
+            RestoreGameFlowState();
+            SaveToast.Show(Localization.T("В этой сцене не удалось найти актёров реплея"), 3f);
+            SceneFade.LoadScene("Menu");
+            yield break;
+        }
+
+        playbackUi = ACEReplayPlaybackUI.Create(replayManager, clip, ExitSavedReplay);
+        if (playbackUi == null || !replayManager.ReplayMode())
+        {
+            RestoreGameFlowState();
+            SaveToast.Show(Localization.T("Не удалось запустить ACE реплей"), 3f);
+            SceneFade.LoadScene("Menu");
+        }
+    }
+
+    private void ExitSavedReplay()
+    {
+        if (replayManager != null && replayManager.ReplayMode())
+            replayManager.QuitReplayMode();
+        playbackUi = null;
+        SceneFade.LoadScene("Menu");
     }
 
     private void RestoreGameFlowState()
@@ -324,7 +438,6 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private void RegisterActorHierarchy(Transform actorRoot)
     {
         if (actorRoot == null) return;
-
         AddRecord(actorRoot.gameObject);
 
         Animator[] animators = actorRoot.GetComponentsInChildren<Animator>(true);
@@ -342,9 +455,17 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private void AddRecord(GameObject actor)
     {
-        if (actor == null || IsUnderCanvas(actor.transform)) return;
-        if (actor.GetComponent<ACEReplay.Record>() == null)
-            actor.AddComponent<ACEReplay.Record>();
+        if (actor == null || replayManager == null || IsUnderCanvas(actor.transform)) return;
+
+        ACEReplay.Record record = actor.GetComponent<ACEReplay.Record>();
+        if (record == null) record = actor.AddComponent<ACEReplay.Record>();
+
+        // Assign explicitly instead of relying on GameObject.Find by name; a
+        // scene transition can briefly leave the outgoing manager alive while
+        // the new scene's records are initialized.
+        record.replay = replayManager;
+        record.Initialize();
+        replayManager.AddRecord(record);
     }
 
     private static bool IsUnderCanvas(Transform target)
@@ -354,9 +475,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private static bool IsGameplayScene(string sceneName)
     {
-        return sceneName == "Prototype" ||
-               sceneName == "PrototypeTestLvl" ||
-               sceneName == "GameTestScene";
+        return ACEReplayArchive.IsSupportedScene(sceneName);
     }
 
     private static bool ReplayTogglePressed()
@@ -366,8 +485,21 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             return true;
 #endif
 #if ENABLE_LEGACY_INPUT_MANAGER
-        if (Input.GetKeyDown(KeyCode.F5))
+        try { return Input.GetKeyDown(KeyCode.F5); }
+        catch (InvalidOperationException) { return false; }
+#endif
+        return false;
+    }
+
+    private static bool EscapePressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
             return true;
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+        try { return Input.GetKeyDown(KeyCode.Escape); }
+        catch (InvalidOperationException) { return false; }
 #endif
         return false;
     }

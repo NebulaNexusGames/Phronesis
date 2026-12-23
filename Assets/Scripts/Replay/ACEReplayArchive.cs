@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+[Serializable]
+public sealed class ACEReplayClipData
+{
+    public int version = 1;
+    public string title = "";
+    public string createdUtc = "";
+    public string sceneName = "";
+    public float sampleInterval = 0.2f;
+    public float duration;
+    public ACEReplayActorTrack[] actors = Array.Empty<ACEReplayActorTrack>();
+}
+
+[Serializable]
+public sealed class ACEReplayActorTrack
+{
+    public string actorId = "";
+    public string actorName = "";
+    public int firstFrameIndex;
+    public bool instantiated;
+    public int deletedFrame = -1;
+    public ACEReplay.FrameData[] frames = Array.Empty<ACEReplay.FrameData>();
+}
+
+[Serializable]
+public sealed class ACEReplayClipSummary
+{
+    public string filePath = "";
+    public string title = "";
+    public string createdUtc = "";
+    public string sceneName = "";
+    public float duration;
+    public long fileSize;
+}
+
+/// <summary>
+/// Persistent archive for ACE's own sampled actor tracks. Playback is hydrated
+/// back into ACE Replay.Record components and advanced by ACE ReplayManager.
+/// </summary>
+public static class ACEReplayArchive
+{
+    private const int CurrentVersion = 1;
+    private const string ReplayDirectoryName = "ACEReplays";
+    private const string ReplayExtension = ".ace";
+
+    private static ACEReplayClipData pendingReplay;
+
+    public static string ReplayDirectory =>
+        Path.Combine(Application.persistentDataPath, ReplayDirectoryName);
+
+    public static bool HasPendingReplay => pendingReplay != null;
+
+    public static bool IsSupportedScene(string sceneName)
+    {
+        return sceneName == "Prototype" ||
+               sceneName == "PrototypeTestLvl" ||
+               sceneName == "GameTestScene";
+    }
+
+    public static bool Save(ACEReplay.ReplayManager manager, string sceneName,
+        out ACEReplayClipSummary summary, out string error)
+    {
+        summary = null;
+        error = null;
+        if (manager == null)
+        {
+            error = "ACE Replay is not available in this scene.";
+            return false;
+        }
+        if (!IsSupportedScene(sceneName))
+        {
+            error = "This scene is not supported by the ACE replay recorder.";
+            return false;
+        }
+
+        int frameCount = manager.GetReplayLength();
+        if (frameCount < 2)
+        {
+            error = "Play for a moment before saving a replay.";
+            return false;
+        }
+
+        List<ACEReplayActorTrack> tracks = new List<ACEReplayActorTrack>();
+        HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < manager.records.Count; i++)
+        {
+            ACEReplay.Record record = manager.records[i];
+            if (record == null || record.GetGameObject() == null || record.GetLength() < 2)
+                continue;
+
+            string actorId = StableActorId(record.transform);
+            if (string.IsNullOrEmpty(actorId) || !ids.Add(actorId)) continue;
+
+            ACEReplay.FrameData[] frames = record.ExportFrameData();
+            if (frames == null || frames.Length < 2) continue;
+
+            tracks.Add(new ACEReplayActorTrack
+            {
+                actorId = actorId,
+                actorName = record.gameObject.name,
+                firstFrameIndex = record.GetFirstFrameIndex(),
+                instantiated = record.IsInstantiated(),
+                deletedFrame = record.GetRecordDeletedFrame(),
+                frames = frames
+            });
+        }
+
+        if (tracks.Count == 0)
+        {
+            error = "No ACE actor tracks were captured.";
+            return false;
+        }
+
+        DateTime created = DateTime.UtcNow;
+        string title = "ACE Replay " + created.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        ACEReplayClipData clip = new ACEReplayClipData
+        {
+            version = CurrentVersion,
+            title = title,
+            createdUtc = created.ToString("o"),
+            sceneName = sceneName,
+            sampleInterval = Mathf.Max(0.01f, manager.RecordInterval),
+            duration = Mathf.Max(0, frameCount - 1) * Mathf.Max(0.01f, manager.RecordInterval),
+            actors = tracks.ToArray()
+        };
+
+        try
+        {
+            Directory.CreateDirectory(ReplayDirectory);
+            string fileName = "ace_" + created.ToString("yyyyMMdd_HHmmss_fff") + "_" +
+                              Guid.NewGuid().ToString("N") + ReplayExtension;
+            string path = Path.Combine(ReplayDirectory, fileName);
+            byte[] json = Encoding.UTF8.GetBytes(JsonUtility.ToJson(clip, false));
+            byte[] compressed = Compress(json);
+            File.WriteAllBytes(path, compressed);
+
+            ACEReplayClipSummary info = new ACEReplayClipSummary
+            {
+                filePath = path,
+                title = clip.title,
+                createdUtc = clip.createdUtc,
+                sceneName = clip.sceneName,
+                duration = clip.duration,
+                fileSize = compressed.Length
+            };
+            File.WriteAllText(path + ".meta", JsonUtility.ToJson(info, false), Encoding.UTF8);
+            summary = info;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            Debug.LogError("[ACE Replay] Failed to save replay: " + exception.Message);
+            return false;
+        }
+    }
+
+    public static List<ACEReplayClipSummary> ListClips()
+    {
+        List<ACEReplayClipSummary> result = new List<ACEReplayClipSummary>();
+        try
+        {
+            Directory.CreateDirectory(ReplayDirectory);
+            string[] paths = Directory.GetFiles(ReplayDirectory, "*" + ReplayExtension,
+                SearchOption.TopDirectoryOnly);
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string path = paths[i];
+                try
+                {
+                    FileInfo file = new FileInfo(path);
+                    ACEReplayClipSummary summary = null;
+                    string metaPath = path + ".meta";
+                    if (File.Exists(metaPath))
+                        summary = JsonUtility.FromJson<ACEReplayClipSummary>(File.ReadAllText(metaPath));
+
+                    if (summary == null || string.IsNullOrEmpty(summary.title))
+                    {
+                        if (TryLoad(path, out ACEReplayClipData clip, out _))
+                            summary = SummaryFromClip(path, file.Length, clip);
+                    }
+                    if (summary == null) continue;
+
+                    summary.filePath = path;
+                    summary.fileSize = file.Length;
+                    if (string.IsNullOrEmpty(summary.sceneName)) summary.sceneName = "Unknown";
+                    result.Add(summary);
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogWarning("[ACE Replay] Skipping unreadable archive entry: " + exception.Message);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning("[ACE Replay] Could not list saved clips: " + exception.Message);
+        }
+
+        result.Sort((a, b) => string.Compare(b.createdUtc, a.createdUtc,
+            StringComparison.Ordinal));
+        return result;
+    }
+
+    public static bool TryLoad(string path, out ACEReplayClipData clip, out string error)
+    {
+        clip = null;
+        error = null;
+        if (!IsArchivePath(path))
+        {
+            error = "Invalid replay path.";
+            return false;
+        }
+
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            string json = Encoding.UTF8.GetString(Decompress(bytes));
+            clip = JsonUtility.FromJson<ACEReplayClipData>(json);
+            if (!IsValidClip(clip, out error))
+            {
+                clip = null;
+                return false;
+            }
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            clip = null;
+            return false;
+        }
+    }
+
+    public static bool Delete(string path)
+    {
+        if (!IsArchivePath(path) || !File.Exists(path)) return false;
+        try
+        {
+            File.Delete(path);
+            string meta = path + ".meta";
+            if (File.Exists(meta)) File.Delete(meta);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning("[ACE Replay] Failed to delete replay: " + exception.Message);
+            return false;
+        }
+    }
+
+    public static void SetPendingReplay(ACEReplayClipData clip)
+    {
+        pendingReplay = clip;
+    }
+
+    public static bool HasPendingReplayFor(string sceneName)
+    {
+        return pendingReplay != null && pendingReplay.sceneName == sceneName;
+    }
+
+    public static ACEReplayClipData ConsumePendingReplay(string sceneName)
+    {
+        if (pendingReplay == null || pendingReplay.sceneName != sceneName) return null;
+        ACEReplayClipData result = pendingReplay;
+        pendingReplay = null;
+        return result;
+    }
+
+    public static void ClearPendingReplay()
+    {
+        pendingReplay = null;
+    }
+
+    /// <summary>
+    /// Rebinds archive tracks to ACE Record components in the loaded scene. The
+    /// ACE ReplayManager remains responsible for applying every frame.
+    /// </summary>
+    public static int ImportIntoScene(ACEReplayClipData clip, ACEReplay.ReplayManager manager,
+        Scene scene)
+    {
+        if (clip == null || manager == null || !scene.IsValid() ||
+            !IsSupportedScene(scene.name) || clip.sceneName != scene.name)
+            return 0;
+
+        Dictionary<string, ACEReplay.Record> recordsById =
+            new Dictionary<string, ACEReplay.Record>(StringComparer.Ordinal);
+        ACEReplay.Record[] sceneRecords = UnityEngine.Object.FindObjectsByType<ACEReplay.Record>(
+            FindObjectsInactive.Include, FindObjectsSortMode.None);
+        for (int i = 0; i < sceneRecords.Length; i++)
+        {
+            ACEReplay.Record record = sceneRecords[i];
+            if (record == null || record.gameObject.scene != scene) continue;
+            string actorId = StableActorId(record.transform);
+            if (!string.IsNullOrEmpty(actorId) && !recordsById.ContainsKey(actorId))
+                recordsById.Add(actorId, record);
+        }
+
+        manager.EndCapture();
+        manager.records.Clear();
+        int imported = 0;
+        for (int i = 0; i < clip.actors.Length; i++)
+        {
+            ACEReplayActorTrack track = clip.actors[i];
+            if (track == null || string.IsNullOrEmpty(track.actorId) ||
+                track.frames == null || track.frames.Length < 2)
+                continue;
+            if (!recordsById.TryGetValue(track.actorId, out ACEReplay.Record record) || record == null)
+                continue;
+
+            record.Initialize();
+            record.ImportFrameData(track.frames, track.firstFrameIndex,
+                track.instantiated, track.deletedFrame);
+            manager.AddRecord(record);
+            imported++;
+        }
+        return imported;
+    }
+
+    public static string StableActorId(Transform target)
+    {
+        if (target == null) return string.Empty;
+        Scene scene = target.gameObject.scene;
+        if (!scene.IsValid()) return string.Empty;
+
+        List<Transform> chain = new List<Transform>();
+        Transform cursor = target;
+        while (cursor != null)
+        {
+            chain.Add(cursor);
+            cursor = cursor.parent;
+        }
+
+        GameObject[] roots = scene.GetRootGameObjects();
+        Transform root = chain[chain.Count - 1];
+        int rootIndex = Array.IndexOf(roots, root.gameObject);
+        StringBuilder builder = new StringBuilder(128);
+        builder.Append(scene.name).Append("::").Append(rootIndex).Append(':')
+            .Append(Sanitize(root.name));
+        for (int i = chain.Count - 2; i >= 0; i--)
+        {
+            Transform part = chain[i];
+            builder.Append('/').Append(part.GetSiblingIndex()).Append(':')
+                .Append(Sanitize(part.name));
+        }
+        return builder.ToString();
+    }
+
+    private static bool IsValidClip(ACEReplayClipData clip, out string error)
+    {
+        error = null;
+        if (clip == null || clip.version != CurrentVersion)
+        {
+            error = "Unsupported or empty ACE replay file.";
+            return false;
+        }
+        if (!IsSupportedScene(clip.sceneName))
+        {
+            error = "The replay refers to an unsupported scene.";
+            return false;
+        }
+        if (clip.actors == null || clip.actors.Length == 0 || clip.sampleInterval <= 0f)
+        {
+            error = "The replay file contains no usable ACE tracks.";
+            return false;
+        }
+        return true;
+    }
+
+    private static bool IsArchivePath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        try
+        {
+            string fullPath = Path.GetFullPath(path);
+            string root = Path.GetFullPath(ReplayDirectory) + Path.DirectorySeparatorChar;
+            return fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(Path.GetExtension(fullPath), ReplayExtension,
+                       StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static byte[] Compress(byte[] input)
+    {
+        using (MemoryStream output = new MemoryStream())
+        {
+            using (GZipStream gzip = new GZipStream(output, CompressionMode.Compress, true))
+                gzip.Write(input, 0, input.Length);
+            return output.ToArray();
+        }
+    }
+
+    private static byte[] Decompress(byte[] input)
+    {
+        using (MemoryStream source = new MemoryStream(input))
+        using (GZipStream gzip = new GZipStream(source, CompressionMode.Decompress))
+        using (MemoryStream output = new MemoryStream())
+        {
+            gzip.CopyTo(output);
+            return output.ToArray();
+        }
+    }
+
+    private static ACEReplayClipSummary SummaryFromClip(string path, long size,
+        ACEReplayClipData clip)
+    {
+        return new ACEReplayClipSummary
+        {
+            filePath = path,
+            title = clip.title,
+            createdUtc = clip.createdUtc,
+            sceneName = clip.sceneName,
+            duration = clip.duration,
+            fileSize = size
+        };
+    }
+
+    private static string Sanitize(string value)
+    {
+        return string.IsNullOrEmpty(value)
+            ? "_"
+            : value.Replace("/", "_").Replace("\\", "_").Replace("|", "_");
+    }
+}

@@ -698,9 +698,10 @@ public sealed class PauseMenu : MonoBehaviour
         Bind(label, () => Localization.T("Фото режим"));
         photo.onClick.AddListener(EnterPhotoMode);
 
-        aceReplayButton = MakeMenuButton(buttons, "Повтор ACE (F5)", 42f,
+        aceReplayButton = MakeMenuButton(buttons, "Начать запись (F5)", 42f,
             ButtonColor, out label, 100f);
-        Bind(label, () => Localization.T("Повтор ACE (F5)"));
+        Bind(label, () => Localization.T(ACEReplayIntegration.IsRecording
+            ? "Остановить и сохранить (F5)" : "Начать запись (F5)"));
         aceReplayButton.onClick.AddListener(StartAceReplayFromPauseMenu);
         aceReplayButton.gameObject.SetActive(false);
 
@@ -741,14 +742,28 @@ public sealed class PauseMenu : MonoBehaviour
         if (aceReplayButton.gameObject.activeSelf != available)
             aceReplayButton.gameObject.SetActive(available);
         if (available)
-            aceReplayButton.interactable = ACEReplayIntegration.CanStartReplay;
+        {
+            bool recording = ACEReplayIntegration.IsRecording;
+            aceReplayButton.interactable = recording || ACEReplayIntegration.IsAvailable;
+            TMP_Text label = aceReplayButton.GetComponentInChildren<TMP_Text>(true);
+            if (label != null)
+                label.text = Localization.T(recording
+                    ? "Остановить и сохранить (F5)"
+                    : "Начать запись (F5)");
+        }
     }
 
     private void StartAceReplayFromPauseMenu()
     {
         if (state != MenuState.Main) return;
+        if (ACEReplayIntegration.IsRecording)
+        {
+            ACEReplayIntegration.ToggleRecording();
+            return;
+        }
+
         Resume();
-        ACEReplayIntegration.TryStartReplay();
+        ACEReplayIntegration.ToggleRecording();
     }
 
     private void BuildSettingsPanel(Transform parent)

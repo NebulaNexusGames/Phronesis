@@ -45,6 +45,11 @@ public class Record : MonoBehaviour
     //Particle system recording
     private ParticleSystem particle;
 
+    //Imported archive tracks use the serializable ACE samples instead of
+    //Unity's non-persistent Animator recorder buffer.
+    private bool importedReplayTrack;
+    private bool initialized;
+
     //Useful to know if it was instantiated during the recording
     private int numberFirstFrame;
     private bool instantiated = false;
@@ -57,7 +62,18 @@ public class Record : MonoBehaviour
     
     void Start()
     {
-        // Resolve the manager by name when no explicit reference was assigned.
+        Initialize();
+    }
+
+    /// <summary>
+    /// Resolves this ACE track before import as well as from Start, so disabled
+    /// scene actors have their components cached before replay begins.
+    /// </summary>
+    public void Initialize()
+    {
+        if (initialized) return;
+        initialized = true;
+
         if (replay == null)
         {
             GameObject managerObject = GameObject.Find(replayManagerName);
@@ -65,23 +81,21 @@ public class Record : MonoBehaviour
                 replay = managerObject.GetComponent<ReplayManager>();
         }
 
-        //Get components
         rigidBody = GetComponent<Rigidbody>();
         animator = GetComponent<Animator>();
         audioSource = GetComponent<AudioSource>();
-        particle = GetComponent<ParticleSystem>(); 
+        particle = GetComponent<ParticleSystem>();
 
         if (replay != null)
         {
             replay.AddRecord(this);
-
-            //first frame initialization, useful to know the frame where an instantiated go was spawned
             numberFirstFrame = replay.GetReplayLength();
-            //look if it is an instantiated go
-            if(numberFirstFrame != 0) instantiated = true;
+            instantiated = numberFirstFrame != 0;
         }
         else
+        {
             Debug.LogWarning("ReplayManager not found, make sure there is a replayManger in the scene. Make sure to assign it by drag and drop or by puting the correct replayManagerName");
+        }
     }
 
     public void RecordFrame()
@@ -90,8 +104,10 @@ public class Record : MonoBehaviour
         Frame frame = new Frame(transform.position, transform.rotation, transform.localScale,
             gameObject.activeSelf);
         
-        //record animations
+        //Record animations through ACE's native Animator recorder and also
+        //sample their state so the clip can be saved outside this scene session.
         RecordAnimation();
+        frame.CaptureAnimator(animator);
 
         //record rigidBody velocities
         RecordRigidBody(frame);
@@ -127,10 +143,19 @@ public class Record : MonoBehaviour
     //Record Animation
     void RecordAnimation()
     {
-        if (animator != null && startedRecording == false)
+        if (animator == null || startedRecording || !animator.isActiveAndEnabled ||
+            !animator.isInitialized || replay == null)
+            return;
+
+        try
         {
             animator.StartRecording(replay.GetAnimatorRecordLength());
             startedRecording = true;
+        }
+        catch (UnityException)
+        {
+            // Disabled or uninitialized animators still keep their transform
+            // track; Animator snapshots start once the controller is ready.
         }
     }
 
@@ -180,6 +205,89 @@ public class Record : MonoBehaviour
         recordDeletedFrame = -1;
         hasPreviousKinematicState = false;
         previousScriptStates.Clear();
+        audioPlay = false;
+        audioStarted = false;
+        importedReplayTrack = false;
+        startedRecording = false;
+    }
+
+    /// <summary>Stops any old Animator recorder and clears this actor for a new clip.</summary>
+    public void PrepareForCapture()
+    {
+        StopAnimatorRecorder();
+        ClearFrameList();
+        if (animator != null && animator.isActiveAndEnabled)
+        {
+            try
+            {
+                animator.StartRecording(replay != null ? replay.GetAnimatorRecordLength() : 1);
+                startedRecording = true;
+            }
+            catch (UnityException)
+            {
+                startedRecording = false;
+            }
+        }
+    }
+
+    public void StopAnimatorRecorder()
+    {
+        if (animator == null) return;
+        try
+        {
+            if (animator.isInitialized)
+            {
+                animator.StopPlayback();
+                animator.StopRecording();
+            }
+        }
+        catch (UnityException)
+        {
+            // The recorder may not have been started for an actor without an Animator.
+        }
+        startedRecording = false;
+    }
+
+    public FrameData[] ExportFrameData()
+    {
+        FrameData[] result = new FrameData[frames.Count];
+        for (int i = 0; i < frames.Count; i++)
+            result[i] = frames[i] != null ? frames[i].Export() : null;
+        return result;
+    }
+
+    /// <summary>Loads a saved ACE track into the scene actor matched by the archive.</summary>
+    public void ImportFrameData(FrameData[] data, int firstFrame, bool wasInstantiated,
+        int deletedFrame)
+    {
+        StopAnimatorRecorder();
+        frames.Clear();
+        if (data != null)
+        {
+            for (int i = 0; i < data.Length; i++)
+            {
+                Frame frame = Frame.Import(data[i]);
+                if (frame != null) frames.Add(frame);
+            }
+        }
+
+        animFramesRecorded = frames.Count;
+        numberFirstFrame = Mathf.Max(0, firstFrame);
+        instantiated = wasInstantiated;
+        recordDeletedFrame = deletedFrame;
+        deletedGO = gameObject;
+        importedReplayTrack = true;
+        hasPreviousKinematicState = false;
+        previousScriptStates.Clear();
+    }
+
+    public bool UsesImportedReplayTrack => importedReplayTrack;
+
+    public void ApplyImportedAnimatorFrame(int index, float alpha = 0f)
+    {
+        if (!importedReplayTrack || animator == null) return;
+        Frame frame = GetFrameAtIndex(index);
+        if (frame != null) frame.ApplyAnimator(animator, GetFrameAtIndex(index + 1), alpha);
     }
 
     //used for the animator recording
