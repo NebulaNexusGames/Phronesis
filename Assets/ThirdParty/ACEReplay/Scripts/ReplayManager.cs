@@ -682,13 +682,27 @@ public class ReplayManager : MonoBehaviour
         destinationData.antialiasingQuality = sourceData.antialiasingQuality;
         destinationData.stopNaN = sourceData.stopNaN;
         destinationData.dithering = sourceData.dithering;
-        destinationData.clearDepth = sourceData.clearDepth;
         destinationData.requiresDepthTexture = sourceData.requiresDepthTexture;
         destinationData.requiresColorTexture = sourceData.requiresColorTexture;
         destinationData.volumeLayerMask = sourceData.volumeLayerMask;
         destinationData.volumeTrigger = sourceData.volumeTrigger;
-        if (sourceData.rendererIndex >= 0)
-            destinationData.SetRenderer(sourceData.rendererIndex);
+
+        // URP 17.6 exposes rendererIndex only internally. Match the active
+        // renderer against the public renderer list, then assign its index.
+        UniversalRenderPipelineAsset pipelineAsset =
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+        if (pipelineAsset == null) return;
+
+        UnityEngine.Rendering.Universal.ScriptableRenderer sourceRenderer =
+            sourceData.scriptableRenderer;
+        if (sourceRenderer == null) return;
+
+        for (int i = 0; i < pipelineAsset.rendererDataList.Length; i++)
+        {
+            if (pipelineAsset.GetRenderer(i) != sourceRenderer) continue;
+            destinationData.SetRenderer(i);
+            break;
+        }
     }
 
     //Delete instantiated replay camera
