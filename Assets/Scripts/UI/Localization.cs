@@ -29,6 +29,7 @@ public static class Localization
         Pair("Настройки", "Settings");
         Pair("Загрузка", "Loading");
         Pair("Фото режим", "Photo Mode");
+        Pair("Повтор ACE (F5)", "ACE Replay (F5)");
         Pair("Выход в главное меню", "Exit to Main Menu");
         Pair("Назад", "Back");
         Pair("Управление", "Controls");
