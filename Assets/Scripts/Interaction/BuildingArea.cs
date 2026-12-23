@@ -73,6 +73,22 @@ public class BuildingArea : MonoBehaviour
         RestoreActivatedObjects();
     }
 
+    internal static void PrepareReplayScene()
+    {
+        BuildingArea[] areas = Object.FindObjectsByType<BuildingArea>(
+            FindObjectsInactive.Include, FindObjectsSortMode.None);
+        for (int i = 0; i < areas.Length; i++)
+        {
+            BuildingArea area = areas[i];
+            if (area == null) continue;
+            area.RestoreHiddenObjects();
+            area.restoreHidePending = false;
+            BuildingDarkness.Remove(area);
+            if (area.zoomCamera) BuildingCameraZoom.Remove(area);
+        }
+        BuildingDarkness.ForceRestore();
+    }
+
     private CharacterBody GetBody(Collider other)
     {
         if (other == null) return null;
@@ -93,6 +109,18 @@ public class BuildingArea : MonoBehaviour
     private void Update()
     {
         RefreshOccupants();
+
+        // Replay keeps interior activation (so the scene remains visually
+        // complete), but deliberately skips cutaway hiding, world darkening and
+        // camera zoom. SceneFade remains a separate transition overlay.
+        if (ReplayManager.IsPlaying)
+        {
+            if (hiddenObjects != null) RestoreHiddenObjects();
+            restoreHidePending = false;
+            BuildingDarkness.Remove(this);
+            if (zoomCamera) BuildingCameraZoom.Remove(this);
+            return;
+        }
 
         // Read the inspector values every frame while occupied, so changing the
         // zoom (or toggling it off) is reflected immediately instead of only on
@@ -147,7 +175,12 @@ public class BuildingArea : MonoBehaviour
     {
         areaEntered = true;
 
-        if (restoreHidePending)
+        if (ReplayManager.IsPlaying)
+        {
+            RestoreHiddenObjects();
+            restoreHidePending = false;
+        }
+        else if (restoreHidePending)
         {
             // Re-entered during the brighten fade: keep the same hidden snapshot.
             restoreHidePending = false;
@@ -158,6 +191,7 @@ public class BuildingArea : MonoBehaviour
         }
 
         ActivateObjects();
+        if (ReplayManager.IsPlaying) return;
 
         float speed = fadeDuration > 0f ? 1f / fadeDuration : 1000f;
         BuildingDarkness.Add(this, insideBrightness, speed, keepCharactersLit, GetComponent<Collider>());
@@ -187,6 +221,12 @@ public class BuildingArea : MonoBehaviour
 
     private void HideObjects()
     {
+        if (ReplayManager.IsPlaying)
+        {
+            RestoreHiddenObjects();
+            return;
+        }
+
         if (hideWhenInside == null || hideWhenInside.Length == 0)
         {
             hiddenObjects = null;
@@ -303,6 +343,8 @@ internal static class BuildingDarkness
     public static void Add(Component owner, float target, float speed, bool keepCharactersLit,
         Collider volume = null)
     {
+        if (ReplayManager.IsPlaying) return;
+
         for (int i = 0; i < Areas.Count; i++)
         {
             if (Areas[i].Owner == owner)
@@ -367,6 +409,7 @@ internal static class BuildingDarkness
 
     public static void Step(float dt)
     {
+        if (ReplayManager.IsPlaying) return;
         if (Time.frameCount == lastStepFrame) return;
         lastStepFrame = Time.frameCount;
 
@@ -592,6 +635,11 @@ internal static class BuildingCameraZoom
 
     public static void SetFocus(bool active, float zoom, float duration)
     {
+        if (ReplayManager.IsPlaying)
+        {
+            focusActive = false;
+            return;
+        }
         focusActive = active;
         focusZoom = Mathf.Clamp(zoom, 0.3f, 1f);
         focusDuration = duration;
@@ -599,6 +647,7 @@ internal static class BuildingCameraZoom
 
     public static void Add(Component owner, float zoom, float duration)
     {
+        if (ReplayManager.IsPlaying) return;
         bool newSession = Owners.Count == 0;
         EnsureCamera();
         if (camera == null) return;
@@ -657,6 +706,8 @@ internal static class BuildingCameraZoom
 
     public static void Step(float dt)
     {
+        if (ReplayManager.IsPlaying) return;
+
         // Pause and photo mode own the lens (photo mode moves it freely). Stepping
         // here would fight them and could leave a factor applied when they end.
         if (GameFlow.Paused || GameFlow.PhotoMode) return;
@@ -711,6 +762,7 @@ internal static class BuildingCameraZoom
 
     public static void StepRestore(float dt, float duration)
     {
+        if (ReplayManager.IsPlaying) return;
         if (Mathf.Approximately(currentFactor, 1f)) return;
         EnsureCamera();
         if (camera == null) return;
@@ -721,6 +773,7 @@ internal static class BuildingCameraZoom
 
     public static void RestoreImmediate()
     {
+        if (ReplayManager.IsPlaying) return;
         // Photo mode owns the camera and has its own saved state.
         if (GameFlow.PhotoMode) return;
 
@@ -737,7 +790,7 @@ internal static class BuildingCameraZoom
     /// </summary>
     public static void ReapplyCurrentFactor()
     {
-        if (camera == null || GameFlow.PhotoMode) return;
+        if (ReplayManager.IsPlaying || camera == null || GameFlow.PhotoMode) return;
         // During the encounter the arena re-asserts its own FOV; reapplying a
         // stale building baseline here is exactly what broke the battle camera.
         if (BossArena.BossFightActive) return;

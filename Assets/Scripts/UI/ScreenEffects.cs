@@ -10,10 +10,20 @@ using UnityEngine.UI;
 public static class ScreenEffects
 {
     private static ScreenEffectsOverlay overlay;
+    private static bool replaySuppressed;
+
+    public static bool ReplaySuppressed => replaySuppressed || ReplayManager.IsPlaying;
+
+    public static void SetReplaySuppressed(bool suppressed)
+    {
+        replaySuppressed = suppressed;
+        if (overlay != null) overlay.SetReplaySuppressed(suppressed);
+    }
 
     /// <summary>A short red pulse at the screen edges. Called for every hit.</summary>
     public static void DamagePulse()
     {
+        if (ReplaySuppressed) return;
         ScreenEffectsOverlay view = Ensure();
         if (view != null) view.PulseDamage();
     }
@@ -24,6 +34,7 @@ public static class ScreenEffects
     /// </summary>
     public static void SetLowHealth(bool low)
     {
+        if (ReplaySuppressed) return;
         ScreenEffectsOverlay view = Ensure();
         if (view != null) view.SetLowHealth(low);
     }
@@ -31,6 +42,7 @@ public static class ScreenEffects
     /// <summary>Soft white vignette shown while the tactility heal is used.</summary>
     public static void SetHealing(bool healing)
     {
+        if (ReplaySuppressed) return;
         ScreenEffectsOverlay view = Ensure();
         if (view != null) view.SetHealing(healing);
     }
@@ -38,12 +50,14 @@ public static class ScreenEffects
     /// <summary>Full-screen white flash used right before the death scene.</summary>
     public static void FlashWhite(float fadeIn = 0.12f, float hold = 0.28f, float fadeOut = 0.5f)
     {
+        if (ReplaySuppressed) return;
         ScreenEffectsOverlay view = Ensure();
         if (view != null) view.Flash(fadeIn, hold, fadeOut);
     }
 
     public static void SetDarkness(float amount)
     {
+        if (ReplaySuppressed) return;
         ScreenEffectsOverlay view = Ensure();
         if (view != null) view.SetDarkness(amount);
     }
@@ -115,6 +129,27 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
         if (healTexture != null) Destroy(healTexture);
     }
 
+    public void SetReplaySuppressed(bool suppressed)
+    {
+        if (suppressed) ClearVisuals();
+    }
+
+    private void ClearVisuals()
+    {
+        damagePulse = 0f;
+        lowHealth = 0f;
+        lowHealthTarget = 0f;
+        healAmount = 0f;
+        healTarget = 0f;
+        darknessAmount = 0f;
+        darknessTarget = 0f;
+        flashAge = -1f;
+        if (damageVignette != null) damageVignette.color = new Color(1f, 1f, 1f, 0f);
+        if (healVignette != null) healVignette.color = new Color(1f, 1f, 1f, 0f);
+        if (darkness != null) darkness.color = new Color(0f, 0f, 0f, 0f);
+        if (deathFlash != null) deathFlash.color = new Color(1f, 1f, 1f, 0f);
+    }
+
     public void PulseDamage()
     {
         damagePulse = 1f;
@@ -145,6 +180,12 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
 
     private void Update()
     {
+        if (ScreenEffects.ReplaySuppressed)
+        {
+            ClearVisuals();
+            return;
+        }
+
         float dt = Time.unscaledDeltaTime;
 
         // Damage pulse decays quickly; low health keeps a slower heartbeat.

@@ -483,6 +483,7 @@ public class BossArena : MonoBehaviour
 
     private void Update()
     {
+        if (ReplayManager.IsPlaying) return;
         if (state != State.Fighting) return;
 
         // A dead player should not leave the arena permanently input-locked.
@@ -500,6 +501,7 @@ public class BossArena : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (ReplayManager.IsPlaying) return;
         if (state == State.Fighting)
         {
             // Photo mode owns the camera: the arena must not snap it back to

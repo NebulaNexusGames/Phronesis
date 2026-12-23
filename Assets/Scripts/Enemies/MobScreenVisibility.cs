@@ -14,6 +14,9 @@ public static class MobScreenVisibility
 
     public static bool CanDamageMob(Component attacker, Component victim)
     {
+        // The replay camera is intentionally free to pan away from the fight;
+        // it must not change whether two simulated mobs can hurt one another.
+        if (ReplayManager.IsPlaying) return true;
         if (attacker == null || victim == null) return true;
         Camera camera = Camera.main;
         if (camera == null) return true;
