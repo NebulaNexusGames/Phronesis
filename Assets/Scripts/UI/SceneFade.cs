@@ -145,6 +145,11 @@ public static class SceneFade
         // Give the loader one frame to render before the actual scene work.
         yield return null;
 
+        // Let ACE finish its current actor tracks while the gameplay scene is
+        // still loaded; sceneLoaded is too late because Unity has already
+        // destroyed the previous scene's Record components by then.
+        ACEReplayIntegration.BeforeSceneTransition();
+
         AsyncOperation operation = null;
         try
         {

@@ -2,16 +2,17 @@
 
 Vendored from [JosepLleal/Replay-System-Tool](https://github.com/JosepLleal/Replay-System-Tool), upstream commit `ec17dcfc23efe68d9c939e06ad021bde11d7f64` (2022-06-29), under the included MIT license.
 
-The upstream code and UI prefab are kept here as a third-party dependency. The runtime integration for Phronesis lives in `Assets/Scripts/Replay/ACEReplayIntegration.cs`.
+The upstream capture/playback core and manager prefab are kept here as a third-party dependency. Phronesis owns the archive, browser, replay controls and camera input in `Assets/Scripts/Replay/`.
 
 ## In-game use
 
-- In `Prototype`, `PrototypeTestLvl`, and `GameTestScene`, ACE continuously keeps a rolling in-memory transform/animation/audio/particle buffer.
-- Press **F5** during gameplay to enter/exit ACE's replay viewer, or use **Pause → ACE Replay (F5)** once the buffer has at least two frames. The viewer provides pause/play, speed, frame stepping, timeline scrubbing and camera selection.
-- ACE replaces the former project-specific F5 recording/browser. Its replay is an in-memory visual buffer, not a saved replay file; the buffer is cleared when leaving a supported gameplay scene.
+- In `Prototype`, `PrototypeTestLvl`, and `GameTestScene`, press **F5** to start recording. Press **F5** again to stop and save the clip. Leaving a scene while recording also saves it; the pause menu has the same start/stop action.
+- On the main menu, press **F5** to open the Phronesis replay browser. Select a clip to load its scene and play it through ACE Replay; the browser also lets you delete clips.
+- The replay overlay has its own timeline, pause/step/speed controls, scene-camera selection, and free camera. **Esc** returns to the menu; **F5** hides or shows the controls. In free-camera mode use **WASD/arrows**, **Q/E** for height, **Shift** to move faster, **right mouse** to look, and the **scroll wheel** to zoom.
+- Clips are compressed and stored under `Application.persistentDataPath/ACEReplays`. Capture samples every 0.2 seconds and is capped at 600 samples (about two minutes).
 
 ## Scope and limitations
 
-ACE records selected persistent gameplay actors, their child animators and audio/particle objects. It does not capture game-specific values such as HP, inventory, switches, quest state or all projectile/pickup lifetimes, so it should be treated as a visual replay rather than a deterministic restoration of the full world. The upstream package was authored for Unity 2020.3; this integration targets the project's Unity 6 / URP setup but has not been validated in Unity Play Mode in this environment.
+ACE captures actor transforms, Animator state/parameters, Rigidbody velocities, audio and particle state; its manager applies the archived visual tracks during playback. This is not a deterministic restoration of HP, inventory, switches, quests or all other gameplay state. Saved tracks are rebound to actors by their scene-relative hierarchy path; actors that existed only as transient runtime spawns and are absent when the scene is loaded may not be available to an archived clip. The imported ACE package was authored for Unity 2020.3; this integration targets the project's Unity 6 / URP setup but has not been validated in Unity Play Mode in this environment.
 
-Local compatibility changes: the imported classes are namespaced as `ACEReplay` to avoid colliding with Phronesis's existing `ReplayManager`; buffer, UI, camera, and destroyed-object paths are null-safe; scene cameras, recorded GameObject activity, script enabled states, and Rigidbody kinematic states are restored on exit; the global FPS cap is not forced; and the free camera uses unscaled delta time.
+Local compatibility changes: imported classes use the `ACEReplay` namespace; record samples include portable Animator state/parameter snapshots because Unity's native Animator recorder buffer cannot be serialized; buffer, UI, camera and destroyed-object paths are null-safe; scene cameras and Rigidbody/script states are restored on exit; and the project-owned camera controller uses unscaled time.

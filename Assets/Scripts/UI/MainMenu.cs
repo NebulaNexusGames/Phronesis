@@ -406,8 +406,20 @@ public sealed class MainMenu : MonoBehaviour
         cameraBaseRotation = menuCamera.transform.rotation;
     }
 
+    private void Update()
+    {
+        if (F5Pressed() && (PauseMenu.Instance == null || !PauseMenu.Instance.IsOpen))
+            ACEReplayBrowser.Toggle();
+    }
+
     private void LateUpdate()
     {
+        if (ACEReplayBrowser.IsOpen)
+        {
+            if (EscapePressed()) ACEReplayBrowser.CloseIfOpen();
+            return;
+        }
+
         // Slow logo spin.
         if (logo != null)
             logo.Rotate(0f, 0f, -logoDegreesPerSecond * Time.unscaledDeltaTime, Space.Self);
@@ -452,6 +464,19 @@ public sealed class MainMenu : MonoBehaviour
         {
             return new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
         }
+    }
+
+    private static bool F5Pressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        UnityEngine.InputSystem.Keyboard keyboard = UnityEngine.InputSystem.Keyboard.current;
+        if (keyboard != null && keyboard.f5Key.wasPressedThisFrame) return true;
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+        try { return Input.GetKeyDown(KeyCode.F5); }
+        catch (System.InvalidOperationException) { return false; }
+#endif
+        return false;
     }
 
     private static bool EscapePressed()

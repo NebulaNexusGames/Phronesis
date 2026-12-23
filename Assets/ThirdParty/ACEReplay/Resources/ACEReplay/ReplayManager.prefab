@@ -1048,8 +1048,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   records: []
-  recordMaxLength: 3600
-  interpolation: 0
+  recordMaxLength: 600
+  interpolation: 1
   recordInterval: 0.2
   timeLine: {fileID: 2809413420343767692}
   replayBoxUI: {fileID: 2809413420308008561}

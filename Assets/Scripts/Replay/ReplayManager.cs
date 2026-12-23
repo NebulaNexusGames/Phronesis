@@ -3,16 +3,16 @@ using UnityEngine;
 
 /// <summary>
 /// Compatibility hooks for gameplay code that was instrumented for the former
-/// project-specific F5 replay. ACE Replay is now the only replay system: the
-/// old file recorder, browser and command playback have been removed.
+/// project-specific F5 replay. ACE Replay now captures and plays clips; the
+/// archive uses ACE tracks with a project-owned menu browser and camera controls.
 /// </summary>
 public static class ReplayManager
 {
     /// <summary>True while the ACE viewer is controlling the scene.</summary>
     public static bool IsPlaying => ACEReplayIntegration.IsPlaying;
 
-    /// <summary>ACE captures a visual rolling buffer, not command/input recordings.</summary>
-    public static bool IsRecording => false;
+    /// <summary>True while the user-requested ACE clip is being recorded.</summary>
+    public static bool IsRecording => ACEReplayIntegration.IsRecording;
 
     /// <summary>ACE does not simulate saved command-stream replays.</summary>
     public static bool IsCommandPlayback => false;
