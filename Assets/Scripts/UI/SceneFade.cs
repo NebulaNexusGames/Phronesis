@@ -74,7 +74,7 @@ public static class SceneFade
         BeginLoad(
             () => SceneManager.LoadSceneAsync(sceneName),
             () => SceneManager.LoadScene(sceneName),
-            fadeOutSeconds);
+            fadeOutSeconds, sceneName);
     }
 
     public static void LoadScene(int buildIndex)
@@ -116,24 +116,28 @@ public static class SceneFade
     /// <summary>Loads a build-indexed scene with a custom fade-out length.</summary>
     public static void LoadScene(int buildIndex, float fadeOutSeconds)
     {
+        string scenePath = SceneUtility.GetScenePathByBuildIndex(buildIndex);
+        string sceneName = string.IsNullOrEmpty(scenePath)
+            ? string.Empty : System.IO.Path.GetFileNameWithoutExtension(scenePath);
         BeginLoad(
             () => SceneManager.LoadSceneAsync(buildIndex),
             () => SceneManager.LoadScene(buildIndex),
-            fadeOutSeconds);
+            fadeOutSeconds, sceneName);
     }
 
     private static void BeginLoad(System.Func<AsyncOperation> asyncLoad, System.Action syncLoad,
-        float fadeOutSeconds)
+        float fadeOutSeconds, string nextSceneName)
     {
         EnsureOverlay();
         if (loading) return;
 
         loading = true;
-        runner.StartCoroutine(LoadRoutine(asyncLoad, syncLoad, Mathf.Max(0.01f, fadeOutSeconds)));
+        runner.StartCoroutine(LoadRoutine(asyncLoad, syncLoad,
+            Mathf.Max(0.01f, fadeOutSeconds), nextSceneName));
     }
 
     private static IEnumerator LoadRoutine(System.Func<AsyncOperation> asyncLoad,
-        System.Action syncLoad, float fadeOutSeconds)
+        System.Action syncLoad, float fadeOutSeconds, string nextSceneName)
     {
         // Darken the old scene first; the lava loader appears once the screen is
         // covered, so the previous scene is what fades out.
@@ -148,7 +152,7 @@ public static class SceneFade
         // Let ACE finish its current actor tracks while the gameplay scene is
         // still loaded; sceneLoaded is too late because Unity has already
         // destroyed the previous scene's Record components by then.
-        ACEReplayIntegration.BeforeSceneTransition();
+        ACEReplayIntegration.BeforeSceneTransition(nextSceneName);
 
         AsyncOperation operation = null;
         try

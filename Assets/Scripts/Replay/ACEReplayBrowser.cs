@@ -215,7 +215,8 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         RectTransform detailsRect = RuntimeUI.Rect(row, "Details");
         RuntimeUI.Place(detailsRect, new Vector2(0f, 0f), new Vector2(1f, 0f),
             new Vector2(0f, 0f), new Vector2(22f, 10f), new Vector2(-330f, 36f));
-        string details = FormatDate(clip.createdUtc) + "  ·  " + clip.sceneName + "  ·  " +
+        string route = string.IsNullOrEmpty(clip.route) ? clip.sceneName : clip.route;
+        string details = FormatDate(clip.createdUtc) + "  ·  " + route + "  ·  " +
                          FormatDuration(clip.duration) + "  ·  " + FormatSize(clip.fileSize);
         RuntimeUI.AddText(detailsRect, details, 19f, TextAlignmentOptions.MidlineLeft,
             new Color(0.77f, 0.82f, 0.94f, 1f));

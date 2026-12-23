@@ -86,6 +86,7 @@ public sealed class DeathSceneController : MonoBehaviour
     private bool introSkipped;
     private bool ready;
     private bool pulling;
+    private bool replayPlayback;
 
     private float darkTurnTimer;
 
@@ -118,11 +119,15 @@ public sealed class DeathSceneController : MonoBehaviour
             return;
         }
 
-        DeathFlow.Busy = false;
-        // Leaving the death screen through the menu must bring the player back
-        // to the beginning of the death walk, not to the gameplay scene.
-        DeathFlow.DeathScenePending = true;
-        SaveSystem.SetPendingDeathScene(true);
+        replayPlayback = ACEReplayArchive.HasPendingReplayFor(DeathFlow.DeathScene);
+        if (!replayPlayback)
+        {
+            DeathFlow.Busy = false;
+            // Leaving the death screen through the menu must bring the player
+            // back to the beginning of the death walk, not gameplay.
+            DeathFlow.DeathScenePending = true;
+            SaveSystem.SetPendingDeathScene(true);
+        }
         DeathRunMode.Active = true;
         DeathLog.EnsureLoaded();
 
@@ -151,9 +156,25 @@ public sealed class DeathSceneController : MonoBehaviour
         BuildUI();
 
         ready = true;
+        if (replayPlayback)
+        {
+            PrepareForReplay();
+            return;
+        }
+
         introRunning = true;
         introStarted = Time.unscaledTime;
         StartCoroutine(IntroRoutine());
+    }
+
+    /// <summary>Stops death-walk gameplay while a saved replay drives the actors.</summary>
+    public void PrepareForReplay()
+    {
+        replayPlayback = true;
+        introRunning = false;
+        pulling = false;
+        StopAllCoroutines();
+        if (follow != null) follow.enabled = false;
     }
 
     private void PrepareWorld()
@@ -787,7 +808,7 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private void Update()
     {
-        if (!ready) return;
+        if (!ready || replayPlayback) return;
 
         UpdateTimeScale();
         AnimatePlatforms();

@@ -12,6 +12,7 @@ public sealed class ACEReplayPlaybackUI : MonoBehaviour
 {
     private ACEReplay.ReplayManager replayManager;
     private ACEReplayClipData clip;
+    private int segmentIndex;
     private Action exitAction;
     private GameObject canvasRoot;
     private Slider timeline;
@@ -27,20 +28,27 @@ public sealed class ACEReplayPlaybackUI : MonoBehaviour
     public static ACEReplayPlaybackUI Create(ACEReplay.ReplayManager manager,
         ACEReplayClipData replayClip, Action onExit)
     {
+        return Create(manager, replayClip, 0, onExit);
+    }
+
+    public static ACEReplayPlaybackUI Create(ACEReplay.ReplayManager manager,
+        ACEReplayClipData replayClip, int replaySegmentIndex, Action onExit)
+    {
         if (manager == null || replayClip == null) return null;
         GameObject canvas = RuntimeUI.CreateCanvas("[Phronesis ACE Replay Controls]", 1400);
         ACEReplayPlaybackUI ui = canvas.AddComponent<ACEReplayPlaybackUI>();
-        ui.Initialize(manager, replayClip, onExit);
+        ui.Initialize(manager, replayClip, replaySegmentIndex, onExit);
         return ui;
     }
 
     private void Initialize(ACEReplay.ReplayManager manager,
-        ACEReplayClipData replayClip, Action onExit)
+        ACEReplayClipData replayClip, int replaySegmentIndex, Action onExit)
     {
         if (initialized) return;
         initialized = true;
         replayManager = manager;
         clip = replayClip;
+        segmentIndex = replaySegmentIndex;
         exitAction = onExit;
         canvasRoot = gameObject;
         BuildUi();
@@ -248,8 +256,11 @@ public sealed class ACEReplayPlaybackUI : MonoBehaviour
 
         if (timeText != null)
         {
-            float interval = clip != null ? clip.sampleInterval : 0.2f;
-            float current = replayManager.CurrentFrameIndex * interval;
+            ACEReplaySceneSegmentData segment = clip != null
+                ? clip.GetSegment(segmentIndex) : null;
+            float interval = segment != null ? segment.sampleInterval : 0.2f;
+            float offset = clip != null ? clip.GetSegmentStartTime(segmentIndex) : 0f;
+            float current = offset + replayManager.CurrentFrameIndex * interval;
             timeText.text = FormatTime(current) + " / " + FormatTime(clip != null ? clip.duration : 0f);
         }
     }
