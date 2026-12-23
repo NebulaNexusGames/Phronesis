@@ -119,6 +119,7 @@ public class BossController : MonoBehaviour
 
     private void OnEnable()
     {
+        ReplayManager.RegisterCommandReplayActor(transform);
         ParryableProjectile.Parried += OnAnyParried;
         PlayerShield.ShieldPressedWithoutAttack += OnShieldSpamPressed;
     }

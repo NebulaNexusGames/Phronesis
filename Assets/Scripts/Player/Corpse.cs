@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 /// <summary>
 /// Visual corpse drop. The authored corpse carries a dynamic Rigidbody with a
@@ -441,6 +441,7 @@ public class Corpse : MonoBehaviour
 
     private void OnEnable()
     {
+        ReplayManager.RegisterCommandReplayActor(transform);
         // A scene-authored corpse can be enabled directly; a runtime-added one
         // gets this after AddComponent. Never restart BeginFall mid-spit.
         if (!falling && spitTimer <= 0f) BeginFall();

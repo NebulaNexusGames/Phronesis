@@ -4,7 +4,7 @@ using UnityEngine;
 /// <summary>
 /// The first MechaLove appearance, authored on the test-map crystal bridge.
 /// The authored objects already exist on the bridge:
-///  - "StandPoint"       where the player is stopped,
+///  - "StartScene"       the trigger that starts the cutscene,
 ///  - "MechaLoveSpawn"   where the boss appears,
 ///  - "MechaLoveRunPoint" where he flees to,
 ///  - "Model1"/"Model2"/"Model3" intact, fallen and repaired bridge states,
@@ -12,8 +12,8 @@ using UnityEngine;
 ///  - "EndCrashTrigger"  the volume under the bridge where the player lands,
 ///  - "BridgeRepairTrigger" the volume that restores the crossing afterwards.
 ///
-/// When the player walks onto the bridge the camera takes over, the boss
-/// appears, turns to them, strikes the deck with his sword, and runs away while
+/// When the player touches StartScene the camera takes over, the player is held
+/// where they are, and the boss appears, turns to them, strikes the deck and runs while
 /// the bridge shakes and cracks. The deck then breaks away, the player falls,
 /// the camera stays put and the screen briefly goes black, revealing the player
 /// already on the floor below.
@@ -25,7 +25,7 @@ public class BridgeCutscene : MonoBehaviour
     [SerializeField] private Collider walkCollider;
     [SerializeField] private Collider crashTrigger;
     [SerializeField] private Collider repairTrigger;
-    [SerializeField] private Transform standPoint;
+    [SerializeField] private Collider startTrigger;
     [SerializeField] private Transform bossSpawn;
     [SerializeField] private Transform bossRunPoint;
     [SerializeField] private GameObject intactModel;
@@ -34,12 +34,6 @@ public class BridgeCutscene : MonoBehaviour
     [SerializeField] private BossController boss;
     [SerializeField] private CharacterBody bossBody;
     [SerializeField] private PlayerAnimator bossAnim;
-
-    [Header("Trigger")]
-    [Tooltip("How close to StandPoint the player must be for the cutscene to start.")]
-    [SerializeField] private float standPointRadius = 3.2f;
-    [Tooltip("Fallback: start anyway after the player has stood on the bridge this long.")]
-    [SerializeField] private float maxTimeOnBridge = 3f;
 
     [Header("Cutscene timing")]
     [SerializeField] private float cameraIntroDuration = 0.7f;
@@ -77,7 +71,6 @@ public class BridgeCutscene : MonoBehaviour
     private bool bridgeBroken;
     private bool bridgeRepaired;
     private bool weBlockedInput;
-    private float onBridgeSince = -1f;
 
     private Camera cam;
     private Vector3 savedCameraPosition;
@@ -92,9 +85,6 @@ public class BridgeCutscene : MonoBehaviour
     private bool playerPinned;
     private bool playerWasFrozen;
     private bool playerWasKinematic;
-    private CharacterBody lastTrackedBody;
-    private float lastTrackedPlayerX;
-    private bool hasTrackedPlayerX;
     private Vector3 bossHome;
     private Vector3 intactHome;
     private float deckTop;
@@ -138,7 +128,11 @@ public class BridgeCutscene : MonoBehaviour
             if (t != null) repairTrigger = t.GetComponent<Collider>();
         }
 
-        if (standPoint == null) standPoint = transform.Find("StandPoint");
+        if (startTrigger == null)
+        {
+            Transform t = transform.Find("StartScene");
+            if (t != null) startTrigger = t.GetComponent<Collider>();
+        }
         if (bossSpawn == null) bossSpawn = transform.Find("MechaLoveSpawn");
         if (bossRunPoint == null) bossRunPoint = transform.Find("MechaLoveRunPoint");
 
@@ -177,82 +171,22 @@ public class BridgeCutscene : MonoBehaviour
         if (bridgeBroken && !bridgeRepaired && !GameFlow.Paused && !GameFlow.PhotoMode)
             TryRepairBridge();
 
-        if (started || done) return;
-        if (GameFlow.Paused || GameFlow.PhotoMode) return;
-        if (walkCollider == null || !walkCollider.enabled) return;
+        if (started || done || GameFlow.Paused || GameFlow.PhotoMode) return;
+        if (startTrigger == null || !startTrigger.enabled) return;
+        if (walkCollider != null && !walkCollider.enabled) return;
 
         PlayerHealth health = PlayerHealth.Instance;
         if (health == null || health.BothDead) return;
 
         CharacterBody body = ActivePlayerBody();
-        if (body == null)
-        {
-            onBridgeSince = -1f;
-            lastTrackedBody = null;
-            hasTrackedPlayerX = false;
-            return;
-        }
+        if (body == null || !body.gameObject.activeInHierarchy) return;
+        Collider playerCollider = body.ActiveCollider;
+        if (playerCollider == null || !playerCollider.enabled ||
+            !startTrigger.bounds.Intersects(playerCollider.bounds)) return;
 
-        if (lastTrackedBody != body)
-        {
-            lastTrackedBody = body;
-            hasTrackedPlayerX = false;
-        }
-
-        float playerX = body.Position.x;
-        if (!IsStandingOnBridge(body))
-        {
-            onBridgeSince = -1f;
-            // Keep the last sample while approaching from either side. If one
-            // physics step lands beyond the trigger band, the following grounded
-            // sample can still recognize that the player crossed the marker.
-            lastTrackedPlayerX = playerX;
-            hasTrackedPlayerX = true;
-            return;
-        }
-
-        if (onBridgeSince < 0f) onBridgeSince = Time.time;
-
-        bool reachedStandPoint = standPoint == null || HasReachedStandPoint(playerX);
-        bool safetyTimeout = Time.time - onBridgeSince >= maxTimeOnBridge;
-        lastTrackedPlayerX = playerX;
-        hasTrackedPlayerX = true;
-
-        // The authored marker can be approached from either direction. Track
-        // the segment between fixed/update samples as well as proximity so a
-        // fast step cannot jump clean over the trigger band. The timeout remains
-        // a safety net and StartCutscene always snaps to the exact marker.
-        if (!reachedStandPoint && !safetyTimeout) return;
-
+        // The StartScene collider is the sole start condition. No stand marker or
+        // time-on-bridge fallback moves the player to a second location.
         StartCutscene(body);
-    }
-
-    private bool IsStandingOnBridge(CharacterBody body)
-    {
-        if (walkCollider == null) return false;
-
-        Vector3 p = body.Position;
-        Bounds b = walkCollider.bounds;
-
-        // The character root sits a few units above its feet, so allow a band
-        // above the deck instead of requiring the exact surface height.
-        return body.groundedNow &&
-               p.x > b.min.x - 0.4f && p.x < b.max.x + 0.4f &&
-               p.y > b.max.y - 0.8f && p.y < b.max.y + 7f;
-    }
-
-    private bool HasReachedStandPoint(float playerX)
-    {
-        if (standPoint == null) return false;
-
-        float markX = standPoint.position.x;
-        float radius = Mathf.Max(0.05f, standPointRadius);
-        if (Mathf.Abs(playerX - markX) <= radius) return true;
-        if (!hasTrackedPlayerX) return false;
-
-        float min = Mathf.Min(lastTrackedPlayerX, playerX);
-        float max = Mathf.Max(lastTrackedPlayerX, playerX);
-        return min <= markX + radius && max >= markX - radius;
     }
 
     private void StartCutscene(CharacterBody body)
@@ -359,10 +293,11 @@ public class BridgeCutscene : MonoBehaviour
     {
         if (player == null) return;
 
-        // Stop at the authored standing marker rather than wherever the player
-        // happened to cross its trigger radius. This is the same destination
-        // from either approach direction and makes the opening shot reproducible.
-        pinPosition = standPoint != null ? standPoint.position : player.Position;
+        // The trigger only stops the player in place; there is no separate
+        // StandPoint to snap or teleport them to.
+        if (player.IsCrouched && player.CanStandUp(~0))
+            player.SetCrouched(false, true);
+        pinPosition = player.Position;
         playerWasFrozen = player.frozen;
         player.frozen = true;
         player.groundedNow = true;
@@ -486,15 +421,14 @@ public class BridgeCutscene : MonoBehaviour
         yield return new WaitForSeconds(bossRunDelay);
 
         if (boss == null || !boss.gameObject.activeInHierarchy) yield break;
-        boss.StartCoroutine(boss.IntroChargeTo(destination, bossRunSpeed));
         Log("boss flees to " + destination + " from " + boss.transform.position);
-
-        // He is far enough off the framing by now; hiding him keeps the shot on
-        // the breaking bridge instead of a body running on air.
-        yield return new WaitForSeconds(bossHideDelay);
+        // Wait for the authored run route to finish; hiding after a fixed short
+        // interval made MechaLove disappear before reaching MechaLoveRunPoint.
+        yield return boss.StartCoroutine(boss.IntroChargeTo(destination, bossRunSpeed));
+        if (bossHideDelay > 0f) yield return new WaitForSeconds(bossHideDelay);
         if (boss != null)
         {
-            Log("boss hidden at " + boss.transform.position);
+            Log("boss reached run point at " + boss.transform.position);
             boss.gameObject.SetActive(false);
         }
     }

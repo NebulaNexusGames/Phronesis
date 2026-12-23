@@ -37,6 +37,7 @@ public class AcidCloud : MonoBehaviour
 
     private void Awake()
     {
+        ReplayManager.RegisterCommandReplayActor(transform);
         nextTick = tickInterval;
         planeZ = transform.position.z;
         initialScale = transform.localScale;

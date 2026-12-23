@@ -83,6 +83,7 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
 
     private void OnEnable()
     {
+        ReplayManager.RegisterCommandReplayActor(transform);
         InteractionPromptManager.Register(this);
     }
 

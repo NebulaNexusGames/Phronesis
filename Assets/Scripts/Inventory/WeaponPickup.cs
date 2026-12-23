@@ -36,6 +36,7 @@ public class WeaponPickup : MonoBehaviour, IInteractionPromptSource
 
     private void OnEnable()
     {
+        ReplayManager.RegisterCommandReplayActor(transform);
         InteractionPromptManager.Register(this);
     }
 

@@ -56,6 +56,7 @@ public class StasisSpawn : MonoBehaviour
     private float visual;
     private bool active;
     private bool breaking;
+    private bool crystalBroken;
     private bool replayManaged;
     private bool replaySuppressed;
     private Light crystalLight;
@@ -65,6 +66,9 @@ public class StasisSpawn : MonoBehaviour
     private TextMeshProUGUI hintText;
     private Vector3 crystalOffset;
     private bool crystalOffsetCaptured;
+
+    /// <summary>True once the authored stasis crystal has shattered.</summary>
+    public bool IsCrystalBroken => crystalBroken;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -156,6 +160,7 @@ public class StasisSpawn : MonoBehaviour
 
         active = true;
         breaking = false;
+        crystalBroken = false;
         charge = 0f;
         visual = 0f;
 
@@ -179,6 +184,7 @@ public class StasisSpawn : MonoBehaviour
 
         if (!keepStasisUntilRecordedBreak)
         {
+            crystalBroken = true;
             SuppressStasisForReplay();
             enabled = false;
             return;
@@ -296,6 +302,7 @@ public class StasisSpawn : MonoBehaviour
     {
         if (breaking || !active) return;
         breaking = true;
+        crystalBroken = true;
         ReplayManager.RecordEvent("StasisCrystalBroken");
 
         // The break is instant: no fade, exactly as requested.
