@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.UI;
 
 namespace ACEReplay
@@ -26,6 +27,8 @@ public class ReplayManager : MonoBehaviour
     private bool[] originalSceneCameraStates = System.Array.Empty<bool>();
     private Camera replayCameraComponent;
     private int selectedSceneCamera = -1;
+    private ACEReplayAudioEvent[] replayAudioEvents = System.Array.Empty<ACEReplayAudioEvent>();
+    private int nextReplayAudioEvent;
 
     public bool IsCaptureEnabled => captureEnabled;
     public bool IsPaused => state == ReplayState.PAUSE;
@@ -143,6 +146,26 @@ public class ReplayManager : MonoBehaviour
         replayBoxUI = panel;
     }
 
+    /// <summary>Loads portable one-shot SFX captured alongside the ACE frames.</summary>
+    public void SetReplayAudioEvents(ACEReplayAudioEvent[] audioEvents)
+    {
+        if (audioEvents == null || audioEvents.Length == 0)
+        {
+            replayAudioEvents = System.Array.Empty<ACEReplayAudioEvent>();
+            nextReplayAudioEvent = 0;
+            return;
+        }
+
+        System.Collections.Generic.List<ACEReplayAudioEvent> valid =
+            new System.Collections.Generic.List<ACEReplayAudioEvent>(audioEvents.Length);
+        for (int i = 0; i < audioEvents.Length; i++)
+            if (audioEvents[i] != null && !string.IsNullOrEmpty(audioEvents[i].clipName))
+                valid.Add(audioEvents[i]);
+        valid.Sort((a, b) => a.frameIndex.CompareTo(b.frameIndex));
+        replayAudioEvents = valid.ToArray();
+        nextReplayAudioEvent = 0;
+    }
+
     // Update is called once per frame.
     void Update()
     {
@@ -154,6 +177,7 @@ public class ReplayManager : MonoBehaviour
             {
                 //update slider value
                 timeLine.SetValueWithoutNotify(frameIndex);
+                PlayReplayAudioEvents(frameIndex);
 
                 if (frameIndex < timeLine.maxValue)
                 {
@@ -576,6 +600,36 @@ public class ReplayManager : MonoBehaviour
         rec.ApplyImportedAnimatorFrame(index, value);
     }
 
+    private void PlayReplayAudioEvents(int currentFrame)
+    {
+        while (nextReplayAudioEvent < replayAudioEvents.Length)
+        {
+            ACEReplayAudioEvent audioEvent = replayAudioEvents[nextReplayAudioEvent];
+            if (audioEvent == null)
+            {
+                nextReplayAudioEvent++;
+                continue;
+            }
+            if (audioEvent.frameIndex > currentFrame) break;
+
+            GameSfx.PlayReplayEvent(audioEvent.clipName, audioEvent.position,
+                audioEvent.volume, audioEvent.pitch, audioEvent.spatialBlend,
+                audioEvent.maxDistance);
+            nextReplayAudioEvent++;
+        }
+    }
+
+    private void ResetReplayAudioCursor(int frame)
+    {
+        nextReplayAudioEvent = 0;
+        if (frame <= 0) return;
+
+        while (nextReplayAudioEvent < replayAudioEvents.Length &&
+               replayAudioEvents[nextReplayAudioEvent] != null &&
+               replayAudioEvents[nextReplayAudioEvent].frameIndex <= frame)
+            nextReplayAudioEvent++;
+    }
+
     //set audio source parameters from audio data
     void SetAudioProperties(AudioSource source, AudioData data)
     {
@@ -601,12 +655,40 @@ public class ReplayManager : MonoBehaviour
         if (current != null)
         {
             replayCameraComponent.CopyFrom(current);
+            CopyUniversalCameraData(current, replayCameraComponent);
             replayCam.transform.SetPositionAndRotation(current.transform.position,
                 current.transform.rotation);
             replayCam.tag = "Untagged";
             replayCameraComponent.enabled = true;
         }
         selectedSceneCamera = -1;
+    }
+
+    private static void CopyUniversalCameraData(Camera source, Camera destination)
+    {
+        if (source == null || destination == null) return;
+
+        UniversalAdditionalCameraData sourceData =
+            source.GetComponent<UniversalAdditionalCameraData>();
+        UniversalAdditionalCameraData destinationData =
+            destination.GetComponent<UniversalAdditionalCameraData>();
+        if (destinationData == null)
+            destinationData = destination.gameObject.AddComponent<UniversalAdditionalCameraData>();
+        if (sourceData == null) return;
+
+        destinationData.renderShadows = sourceData.renderShadows;
+        destinationData.renderPostProcessing = sourceData.renderPostProcessing;
+        destinationData.antialiasing = sourceData.antialiasing;
+        destinationData.antialiasingQuality = sourceData.antialiasingQuality;
+        destinationData.stopNaN = sourceData.stopNaN;
+        destinationData.dithering = sourceData.dithering;
+        destinationData.clearDepth = sourceData.clearDepth;
+        destinationData.requiresDepthTexture = sourceData.requiresDepthTexture;
+        destinationData.requiresColorTexture = sourceData.requiresColorTexture;
+        destinationData.volumeLayerMask = sourceData.volumeLayerMask;
+        destinationData.volumeTrigger = sourceData.volumeTrigger;
+        if (sourceData.rendererIndex >= 0)
+            destinationData.SetRenderer(sourceData.rendererIndex);
     }
 
     //Delete instantiated replay camera
@@ -675,9 +757,13 @@ public class ReplayManager : MonoBehaviour
     //Slider event: has been released
     public void SliderRelease()
     {
+        // Discard one-shots from the previous position before applying a seek.
+        GameSfx.StopTransientAudioForReplay();
+
         //set frame to slider value
         frameIndex = (int)timeLine.value;
         replayTimer = 0;
+        ResetReplayAudioCursor(frameIndex);
 
         for (int i = 0; i < records.Count; i++)
         {
@@ -779,6 +865,7 @@ public class ReplayManager : MonoBehaviour
         frameIndex = 0;
         replayTimer = 0f;
         slowMotionTimer = 0f;
+        ResetReplayAudioCursor(0);
         timeLine.maxValue = Mathf.Max(0, GetReplayLength() - 1);
         timeLine.SetValueWithoutNotify(frameIndex);
         UIvisibility(true);
@@ -794,6 +881,8 @@ public class ReplayManager : MonoBehaviour
 
             record.SetKinematic(true);
             record.ManageScripts(false);
+            AudioSource recordedAudio = record.GetAudioSource();
+            if (recordedAudio != null) recordedAudio.Stop();
             int auxIndex = frameIndex - record.GetFirstFrameIndex();
 
             if (IsRecordActiveInReplay(record, frameIndex))
@@ -912,7 +1001,9 @@ public class ReplayManager : MonoBehaviour
     //Start replay from begining
     public void RestartReplay()
     {
+        GameSfx.StopTransientAudioForReplay();
         frameIndex = 0;
+        ResetReplayAudioCursor(0);
         timeLine.SetValueWithoutNotify(frameIndex);
 
         for (int i = 0; i < records.Count; i++)

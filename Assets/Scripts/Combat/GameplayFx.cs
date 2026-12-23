@@ -49,43 +49,35 @@ public static class GameplayFx
 
     public static void Play(string clipName, float volume = 0.7f)
     {
-        if (string.IsNullOrEmpty(clipName)) return;
+        if (ReplayManager.IsPlaying || string.IsNullOrEmpty(clipName)) return;
 
         AudioClip clip = Clip(clipName);
         if (clip == null) return;
 
-        Source.PlayOneShot(clip, Mathf.Clamp01(volume));
+        AudioSource source = Source;
+        float actualVolume = Mathf.Clamp01(volume);
+        source.PlayOneShot(clip, actualVolume);
+        ReplayManager.RecordAudioEvent(clipName, Vector3.zero,
+            source.volume * actualVolume, source.pitch, 0f, 0f);
     }
 
-    /// <summary>One-shot positional effect anchored to a world object.</summary>
+    /// <summary>One-shot effect heard clearly at any distance from its source.</summary>
     public static void PlayAt(Vector3 position, string clipName, float volume = 0.7f)
     {
+        if (ReplayManager.IsPlaying || string.IsNullOrEmpty(clipName)) return;
+
         AudioClip clip = Clip(clipName);
         if (clip == null) return;
 
-        GameObject host = new GameObject("GameplayFxOneShot");
-        host.transform.position = position;
-
-        AudioSource source = host.AddComponent<AudioSource>();
-        source.playOnAwake = false;
-        source.loop = false;
-        // Parry impact must be heard clearly anywhere on the map, regardless of
-        // how far the reflected shot is from the camera listener.
-        source.spatialBlend = 0f;
-        source.rolloffMode = AudioRolloffMode.Linear;
-        source.minDistance = 1f;
-        source.maxDistance = 60f;
-        source.dopplerLevel = 0f;
-        source.volume = Mathf.Clamp01(volume);
-        source.PlayOneShot(clip);
-
-        Object.Destroy(host, clip.length + 0.1f);
+        // Keep combat impacts non-positional, but send them through GameSfx so
+        // the SFX channel, replay capture, and replay cleanup stay consistent.
+        GameSfx.PlayAt(position, clip, volume, 0f, 60f, 0f, 1f);
     }
 
     /// <summary>Looping flight sound owned by the projectile, stopped when it is destroyed.</summary>
     public static AudioSource AttachLoop(GameObject host, string clipName, float volume = 0.2f)
     {
-        if (host == null) return null;
+        if (ReplayManager.IsPlaying || host == null) return null;
 
         AudioClip clip = Clip(clipName);
         if (clip == null) return null;
@@ -123,6 +115,24 @@ public static class GameplayFx
 
         if (clip == null) WarnOnce(AudioRoot + clipName);
         return clip;
+    }
+
+    /// <summary>Stops pooled combat one-shots before replay starts.</summary>
+    internal static void StopTransientAudioForReplay()
+    {
+        for (int i = 0; i < Sources.Length; i++)
+            if (Sources[i] != null) Sources[i].Stop();
+    }
+
+    /// <summary>Rebuilds short combat voices that are generated at runtime.</summary>
+    internal static AudioClip ResolveReplayClip(string clipName)
+    {
+        if (clipName == "PlayerHurtBlu") return ShortBluHurt();
+        if (clipName == "PlayerHurtRose") return ShortRoseHurt();
+        if (clipName == "PlayerHurtDuo") return ShortDuoHurt();
+        if (clipName == "PlayerDeathBlu") return ShortBluDeath();
+        if (clipName == "PlayerDeathRose") return ShortRoseDeath();
+        return null;
     }
 
     public static void SpawnImpact(Vector3 position, Color color, float size = 1f)
@@ -289,6 +299,8 @@ public static class GameplayFx
 
     public static void SpawnPlayerHurt(Vector3 position, PlayerHurtVoice voice = PlayerHurtVoice.Love)
     {
+        if (ReplayManager.IsPlaying) return;
+
         SpawnSpark(position, new Color(1f, 0.28f, 0.3f, 1f), 1f);
         SpawnSpark(position + Vector3.up * 0.15f, new Color(1f, 0.55f, 0.35f, 1f), 0.7f);
 
@@ -300,7 +312,11 @@ public static class GameplayFx
             : ShortDuoHurt();
         if (clip != null)
         {
-            Source.PlayOneShot(clip, 0.85f);
+            AudioSource source = Source;
+            const float volume = 0.85f;
+            source.PlayOneShot(clip, volume);
+            ReplayManager.RecordAudioEvent(clip.name, Vector3.zero,
+                source.volume * volume, source.pitch, 0f, 0f);
             return;
         }
 
@@ -677,6 +693,8 @@ public static class GameplayFx
     /// </summary>
     public static void PlayPlayerDeath(Vector3 position, PlayerHurtVoice voice)
     {
+        if (ReplayManager.IsPlaying) return;
+
         // A merged body can kill both halves in the same frame (crush). That is
         // one event, so only the first cry of the frame is allowed through.
         float now = Time.unscaledTime;

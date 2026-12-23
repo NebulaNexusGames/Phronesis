@@ -16,6 +16,31 @@ public sealed class ACEReplayClipData
     public float sampleInterval = 0.2f;
     public float duration;
     public ACEReplayActorTrack[] actors = Array.Empty<ACEReplayActorTrack>();
+    public ACEReplayAudioEvent[] audioEvents = Array.Empty<ACEReplayAudioEvent>();
+}
+
+[Serializable]
+public sealed class ACEReplayAudioEvent
+{
+    public int frameIndex;
+    public string clipName = "";
+    public Vector3 position;
+    public float volume = 1f;
+    public float pitch = 1f;
+    public float spatialBlend;
+    public float maxDistance = 32f;
+}
+
+/// <summary>Transient sound event collected during the current capture.</summary>
+public sealed class ACEReplayAudioCapture
+{
+    public float elapsedTime;
+    public string clipName = "";
+    public Vector3 position;
+    public float volume = 1f;
+    public float pitch = 1f;
+    public float spatialBlend;
+    public float maxDistance = 32f;
 }
 
 [Serializable]
@@ -65,6 +90,13 @@ public static class ACEReplayArchive
     }
 
     public static bool Save(ACEReplay.ReplayManager manager, string sceneName,
+        out ACEReplayClipSummary summary, out string error)
+    {
+        return Save(manager, sceneName, null, 0f, out summary, out error);
+    }
+
+    public static bool Save(ACEReplay.ReplayManager manager, string sceneName,
+        IList<ACEReplayAudioCapture> audioCaptures, float captureElapsedTime,
         out ACEReplayClipSummary summary, out string error)
     {
         summary = null;
@@ -120,15 +152,19 @@ public static class ACEReplayArchive
 
         DateTime created = DateTime.UtcNow;
         string title = "ACE Replay " + created.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        float sampleInterval = Mathf.Max(0.01f, manager.RecordInterval);
+        float duration = Mathf.Max(0, frameCount - 1) * sampleInterval;
         ACEReplayClipData clip = new ACEReplayClipData
         {
             version = CurrentVersion,
             title = title,
             createdUtc = created.ToString("o"),
             sceneName = sceneName,
-            sampleInterval = Mathf.Max(0.01f, manager.RecordInterval),
-            duration = Mathf.Max(0, frameCount - 1) * Mathf.Max(0.01f, manager.RecordInterval),
-            actors = tracks.ToArray()
+            sampleInterval = sampleInterval,
+            duration = duration,
+            actors = tracks.ToArray(),
+            audioEvents = BuildAudioEvents(audioCaptures, captureElapsedTime,
+                duration, sampleInterval, frameCount)
         };
 
         try
@@ -160,6 +196,40 @@ public static class ACEReplayArchive
             Debug.LogError("[ACE Replay] Failed to save replay: " + exception.Message);
             return false;
         }
+    }
+
+    private static ACEReplayAudioEvent[] BuildAudioEvents(
+        IList<ACEReplayAudioCapture> captures, float captureElapsedTime,
+        float duration, float sampleInterval, int frameCount)
+    {
+        if (captures == null || captures.Count == 0 || frameCount < 1)
+            return Array.Empty<ACEReplayAudioEvent>();
+
+        float clipStart = Mathf.Max(0f, captureElapsedTime - duration);
+        List<ACEReplayAudioEvent> events = new List<ACEReplayAudioEvent>(captures.Count);
+        for (int i = 0; i < captures.Count; i++)
+        {
+            ACEReplayAudioCapture capture = captures[i];
+            if (capture == null || string.IsNullOrEmpty(capture.clipName) ||
+                capture.elapsedTime < clipStart || capture.elapsedTime > captureElapsedTime + sampleInterval)
+                continue;
+
+            events.Add(new ACEReplayAudioEvent
+            {
+                frameIndex = Mathf.Clamp(
+                    Mathf.RoundToInt((capture.elapsedTime - clipStart) / sampleInterval),
+                    0, frameCount - 1),
+                clipName = capture.clipName,
+                position = capture.position,
+                volume = capture.volume,
+                pitch = capture.pitch,
+                spatialBlend = capture.spatialBlend,
+                maxDistance = capture.maxDistance
+            });
+        }
+
+        events.Sort((a, b) => a.frameIndex.CompareTo(b.frameIndex));
+        return events.ToArray();
     }
 
     public static List<ACEReplayClipSummary> ListClips()
@@ -301,6 +371,12 @@ public static class ACEReplayArchive
             string actorId = StableActorId(record.transform);
             if (!string.IsNullOrEmpty(actorId) && !recordsById.ContainsKey(actorId))
                 recordsById.Add(actorId, record);
+
+            // Older archives included the root's runtime hierarchy index. Keep
+            // that identity as an import alias so existing .ace files still load.
+            string legacyActorId = LegacyStableActorId(record.transform);
+            if (!string.IsNullOrEmpty(legacyActorId) && !recordsById.ContainsKey(legacyActorId))
+                recordsById.Add(legacyActorId, record);
         }
 
         manager.EndCapture();
@@ -313,7 +389,11 @@ public static class ACEReplayArchive
                 track.frames == null || track.frames.Length < 2)
                 continue;
             if (!recordsById.TryGetValue(track.actorId, out ACEReplay.Record record) || record == null)
-                continue;
+            {
+                string stableLegacyId = RemoveLegacyRootIndex(track.actorId);
+                if (!recordsById.TryGetValue(stableLegacyId, out record) || record == null)
+                    continue;
+            }
 
             record.Initialize();
             record.ImportFrameData(track.frames, track.firstFrameIndex,
@@ -325,6 +405,32 @@ public static class ACEReplayArchive
     }
 
     public static string StableActorId(Transform target)
+    {
+        if (target == null) return string.Empty;
+        Scene scene = target.gameObject.scene;
+        if (!scene.IsValid()) return string.Empty;
+
+        List<Transform> chain = new List<Transform>();
+        Transform cursor = target;
+        while (cursor != null)
+        {
+            chain.Add(cursor);
+            cursor = cursor.parent;
+        }
+
+        Transform root = chain[chain.Count - 1];
+        StringBuilder builder = new StringBuilder(128);
+        builder.Append(scene.name).Append("::").Append(Sanitize(root.name));
+        for (int i = chain.Count - 2; i >= 0; i--)
+        {
+            Transform part = chain[i];
+            builder.Append('/').Append(part.GetSiblingIndex()).Append(':')
+                .Append(Sanitize(part.name));
+        }
+        return builder.ToString();
+    }
+
+    private static string LegacyStableActorId(Transform target)
     {
         if (target == null) return string.Empty;
         Scene scene = target.gameObject.scene;
@@ -351,6 +457,21 @@ public static class ACEReplayArchive
                 .Append(Sanitize(part.name));
         }
         return builder.ToString();
+    }
+
+    private static string RemoveLegacyRootIndex(string actorId)
+    {
+        if (string.IsNullOrEmpty(actorId)) return string.Empty;
+        int sceneSeparator = actorId.IndexOf("::", StringComparison.Ordinal);
+        if (sceneSeparator < 0) return actorId;
+
+        int rootIndexStart = sceneSeparator + 2;
+        int rootNameSeparator = actorId.IndexOf(':', rootIndexStart);
+        if (rootNameSeparator < 0 || rootNameSeparator == rootIndexStart) return actorId;
+        for (int i = rootIndexStart; i < rootNameSeparator; i++)
+            if (!char.IsDigit(actorId[i])) return actorId;
+
+        return actorId.Substring(0, rootIndexStart) + actorId.Substring(rootNameSeparator + 1);
     }
 
     private static bool IsValidClip(ACEReplayClipData clip, out string error)

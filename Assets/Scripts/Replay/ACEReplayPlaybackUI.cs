@@ -150,6 +150,8 @@ public sealed class ACEReplayPlaybackUI : MonoBehaviour
         cameraLabel = camera.GetComponentInChildren<TMP_Text>(true);
         MakeButton(row, "NextCamera", Localization.T("След. камера"), 168f,
             SelectNextSceneCamera);
+        MakeButton(row, "HideUI", Localization.T("Скрыть (Tab)"), 142f,
+            ToggleVisibility);
         MakeButton(row, "Exit", Localization.T("В меню"), 150f, ExitToMenu);
     }
 

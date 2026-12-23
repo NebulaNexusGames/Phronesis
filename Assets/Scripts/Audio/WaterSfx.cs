@@ -61,6 +61,17 @@ public static class WaterSfx
         GameSfx.PlayAt(position, clip, volume, 0.9f, 20f, 0.09f, 1f);
     }
 
+    internal static AudioClip ResolveReplayClip(string clipName)
+    {
+        if (clipName == SourceClip) return Splash();
+        const string stepPrefix = "WaterStep";
+        if (string.IsNullOrEmpty(clipName) || !clipName.StartsWith(stepPrefix)) return null;
+        if (!int.TryParse(clipName.Substring(stepPrefix.Length), out int index)) return null;
+
+        AudioClip[] clips = Steps();
+        return clips != null && index >= 0 && index < clips.Length ? clips[index] : null;
+    }
+
     private static AudioClip Splash()
     {
         if (splash != null || failed) return splash;
