@@ -55,8 +55,8 @@ public class Frame
     private AudioData audio;
     private float particleTime;
 
-    // Portable Animator snapshot. Native Animator recording is still used for
-    // immediate ACE playback; this snapshot makes saved clips reopenable.
+    // Portable Animator snapshot used by both live capture playback and saved
+    // archives; Unity's non-persistent native recorder is not required.
     private int[] animatorStateHashes = Array.Empty<int>();
     private float[] animatorNormalizedTimes = Array.Empty<float>();
     private AnimatorParameterData[] animatorParameters = Array.Empty<AnimatorParameterData>();

@@ -39,8 +39,6 @@ public class Record : MonoBehaviour
 
     //AudioSource recording
     private AudioSource audioSource;
-    private bool audioPlay = false;
-    private bool audioStarted = false;
 
     //Particle system recording
     private ParticleSystem particle;
@@ -104,9 +102,9 @@ public class Record : MonoBehaviour
         Frame frame = new Frame(transform.position, transform.rotation, transform.localScale,
             gameObject.activeSelf);
         
-        //Record animations through ACE's native Animator recorder and also
-        //sample their state so the clip can be saved outside this scene session.
-        RecordAnimation();
+        // Store portable Animator state alongside the transform sample. Unlike
+        // Unity's native recorder this survives scene changes and can be played
+        // at a different frame rate without drifting.
         frame.CaptureAnimator(animator);
 
         //record rigidBody velocities
@@ -162,24 +160,13 @@ public class Record : MonoBehaviour
     //Record Audio
     void RecordAudio(Frame frame)
     {
-        if (audioSource != null)
-        {
-            if (audioSource.isPlaying && audioStarted == false)
-            {
-                audioStarted = true;
-                audioPlay = true;
-            }
-            else if (audioStarted && audioPlay)
-            {
-                audioPlay = false;
-            }
-            else if (audioSource.isPlaying == false && audioStarted)
-            {
-                audioStarted = false;
-            }
+        if (audioSource == null) return;
 
-            frame.SetAudioData(new AudioData(audioPlay, audioSource.pitch, audioSource.volume, audioSource.panStereo, audioSource.spatialBlend, audioSource.reverbZoneMix));
-        }
+        // This is state, not a one-frame "start" event. Playback needs the
+        // false transition too so looping sources can stop at the right sample.
+        frame.SetAudioData(new AudioData(audioSource.isPlaying, audioSource.pitch,
+            audioSource.volume, audioSource.panStereo, audioSource.spatialBlend,
+            audioSource.reverbZoneMix));
     }
 
     //Record Particle
@@ -205,8 +192,6 @@ public class Record : MonoBehaviour
         recordDeletedFrame = -1;
         hasPreviousKinematicState = false;
         previousScriptStates.Clear();
-        audioPlay = false;
-        audioStarted = false;
         importedReplayTrack = false;
         startedRecording = false;
     }
@@ -216,23 +201,11 @@ public class Record : MonoBehaviour
     {
         StopAnimatorRecorder();
         ClearFrameList();
-        if (animator != null && animator.isActiveAndEnabled)
-        {
-            try
-            {
-                animator.StartRecording(replay != null ? replay.GetAnimatorRecordLength() : 1);
-                startedRecording = true;
-            }
-            catch (UnityException)
-            {
-                startedRecording = false;
-            }
-        }
     }
 
     public void StopAnimatorRecorder()
     {
-        if (animator == null) return;
+        if (animator == null || !startedRecording) return;
         try
         {
             if (animator.isInitialized)
@@ -243,7 +216,7 @@ public class Record : MonoBehaviour
         }
         catch (UnityException)
         {
-            // The recorder may not have been started for an actor without an Animator.
+            // The recorder may have stopped when its scene actor was disabled.
         }
         startedRecording = false;
     }
@@ -283,11 +256,17 @@ public class Record : MonoBehaviour
 
     public bool UsesImportedReplayTrack => importedReplayTrack;
 
-    public void ApplyImportedAnimatorFrame(int index, float alpha = 0f)
+    public void ApplyAnimatorFrame(int index, float alpha = 0f)
     {
-        if (!importedReplayTrack || animator == null) return;
+        if (animator == null) return;
         Frame frame = GetFrameAtIndex(index);
         if (frame != null) frame.ApplyAnimator(animator, GetFrameAtIndex(index + 1), alpha);
+    }
+
+    // Kept for compatibility with callers from earlier ACE Replay revisions.
+    public void ApplyImportedAnimatorFrame(int index, float alpha = 0f)
+    {
+        ApplyAnimatorFrame(index, alpha);
     }
 
     //used for the animator recording

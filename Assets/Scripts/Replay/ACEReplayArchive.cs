@@ -9,9 +9,65 @@ using UnityEngine.SceneManagement;
 [Serializable]
 public sealed class ACEReplayClipData
 {
-    public int version = 1;
+    public int version = 2;
     public string title = "";
     public string createdUtc = "";
+    public string sceneName = "";
+    public float sampleInterval = 0.2f;
+    public float duration;
+    // Version 1 stored a single scene directly on this object. Keep these
+    // fields so existing .ace archives remain readable.
+    public ACEReplayActorTrack[] actors = Array.Empty<ACEReplayActorTrack>();
+    public ACEReplayAudioEvent[] audioEvents = Array.Empty<ACEReplayAudioEvent>();
+    public ACEReplaySceneSegmentData[] segments = Array.Empty<ACEReplaySceneSegmentData>();
+
+    public int SegmentCount => segments != null && segments.Length > 0 ? segments.Length : 1;
+
+    public ACEReplaySceneSegmentData GetSegment(int index)
+    {
+        if (segments != null && segments.Length > 0)
+            return index >= 0 && index < segments.Length ? segments[index] : null;
+        if (version == 1 && index == 0)
+        {
+            return new ACEReplaySceneSegmentData
+            {
+                sceneName = sceneName,
+                sampleInterval = sampleInterval,
+                duration = duration,
+                actors = actors ?? Array.Empty<ACEReplayActorTrack>(),
+                audioEvents = audioEvents ?? Array.Empty<ACEReplayAudioEvent>()
+            };
+        }
+        return null;
+    }
+
+    public float GetSegmentStartTime(int index)
+    {
+        float start = 0f;
+        for (int i = 0; i < index; i++)
+        {
+            ACEReplaySceneSegmentData segment = GetSegment(i);
+            if (segment != null) start += Mathf.Max(0f, segment.duration);
+        }
+        return start;
+    }
+
+    public string GetRouteLabel()
+    {
+        List<string> route = new List<string>();
+        for (int i = 0; i < SegmentCount; i++)
+        {
+            ACEReplaySceneSegmentData segment = GetSegment(i);
+            if (segment != null && (route.Count == 0 || route[route.Count - 1] != segment.sceneName))
+                route.Add(segment.sceneName);
+        }
+        return string.Join(" → ", route);
+    }
+}
+
+[Serializable]
+public sealed class ACEReplaySceneSegmentData
+{
     public string sceneName = "";
     public float sampleInterval = 0.2f;
     public float duration;
@@ -61,6 +117,7 @@ public sealed class ACEReplayClipSummary
     public string title = "";
     public string createdUtc = "";
     public string sceneName = "";
+    public string route = "";
     public float duration;
     public long fileSize;
 }
@@ -71,11 +128,12 @@ public sealed class ACEReplayClipSummary
 /// </summary>
 public static class ACEReplayArchive
 {
-    private const int CurrentVersion = 1;
+    private const int CurrentVersion = 2;
     private const string ReplayDirectoryName = "ACEReplays";
     private const string ReplayExtension = ".ace";
 
     private static ACEReplayClipData pendingReplay;
+    private static int pendingReplaySegmentIndex;
 
     public static string ReplayDirectory =>
         Path.Combine(Application.persistentDataPath, ReplayDirectoryName);
@@ -85,6 +143,7 @@ public static class ACEReplayArchive
     public static bool IsSupportedScene(string sceneName)
     {
         return sceneName == "Prototype" ||
+               sceneName == "Death" ||
                sceneName == "PrototypeTestLvl" ||
                sceneName == "GameTestScene";
     }
@@ -100,6 +159,18 @@ public static class ACEReplayArchive
         out ACEReplayClipSummary summary, out string error)
     {
         summary = null;
+        if (!TryCreateSegment(manager, sceneName, audioCaptures, captureElapsedTime,
+                out ACEReplaySceneSegmentData segment, out error))
+            return false;
+        return SaveSegments(new[] { segment }, out summary, out error);
+    }
+
+    /// <summary>Builds one immutable scene segment without writing it to disk.</summary>
+    public static bool TryCreateSegment(ACEReplay.ReplayManager manager, string sceneName,
+        IList<ACEReplayAudioCapture> audioCaptures, float captureElapsedTime,
+        out ACEReplaySceneSegmentData segment, out string error)
+    {
+        segment = null;
         error = null;
         if (manager == null)
         {
@@ -150,21 +221,62 @@ public static class ACEReplayArchive
             return false;
         }
 
-        DateTime created = DateTime.UtcNow;
-        string title = "ACE Replay " + created.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
         float sampleInterval = Mathf.Max(0.01f, manager.RecordInterval);
         float duration = Mathf.Max(0, frameCount - 1) * sampleInterval;
-        ACEReplayClipData clip = new ACEReplayClipData
+        segment = new ACEReplaySceneSegmentData
         {
-            version = CurrentVersion,
-            title = title,
-            createdUtc = created.ToString("o"),
             sceneName = sceneName,
             sampleInterval = sampleInterval,
             duration = duration,
             actors = tracks.ToArray(),
             audioEvents = BuildAudioEvents(audioCaptures, captureElapsedTime,
                 duration, sampleInterval, frameCount)
+        };
+        return true;
+    }
+
+    /// <summary>Saves a complete replay session made of one or more scene segments.</summary>
+    public static bool SaveSegments(IList<ACEReplaySceneSegmentData> segments,
+        out ACEReplayClipSummary summary, out string error)
+    {
+        summary = null;
+        error = null;
+        if (segments == null || segments.Count == 0)
+        {
+            error = "No replay scene segments were captured.";
+            return false;
+        }
+
+        List<ACEReplaySceneSegmentData> validSegments =
+            new List<ACEReplaySceneSegmentData>(segments.Count);
+        float totalDuration = 0f;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            ACEReplaySceneSegmentData segment = segments[i];
+            if (segment == null || !IsSupportedScene(segment.sceneName) ||
+                segment.sampleInterval <= 0f || segment.actors == null || segment.actors.Length == 0)
+                continue;
+            validSegments.Add(segment);
+            totalDuration += Mathf.Max(0f, segment.duration);
+        }
+
+        if (validSegments.Count == 0)
+        {
+            error = "No usable ACE actor tracks were captured.";
+            return false;
+        }
+
+        DateTime created = DateTime.UtcNow;
+        ACEReplaySceneSegmentData firstSegment = validSegments[0];
+        ACEReplayClipData clip = new ACEReplayClipData
+        {
+            version = CurrentVersion,
+            title = "ACE Replay " + created.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+            createdUtc = created.ToString("o"),
+            sceneName = firstSegment.sceneName,
+            sampleInterval = firstSegment.sampleInterval,
+            duration = totalDuration,
+            segments = validSegments.ToArray()
         };
 
         try
@@ -183,6 +295,7 @@ public static class ACEReplayArchive
                 title = clip.title,
                 createdUtc = clip.createdUtc,
                 sceneName = clip.sceneName,
+                route = clip.GetRouteLabel(),
                 duration = clip.duration,
                 fileSize = compressed.Length
             };
@@ -205,7 +318,10 @@ public static class ACEReplayArchive
         if (captures == null || captures.Count == 0 || frameCount < 1)
             return Array.Empty<ACEReplayAudioEvent>();
 
-        float clipStart = Mathf.Max(0f, captureElapsedTime - duration);
+        // Before the ring buffer fills, frame zero is the user's start press.
+        // Once full, the saved window instead begins at captureElapsed-duration.
+        float clipStart = captureElapsedTime > duration + sampleInterval
+            ? captureElapsedTime - duration : 0f;
         List<ACEReplayAudioEvent> events = new List<ACEReplayAudioEvent>(captures.Count);
         for (int i = 0; i < captures.Count; i++)
         {
@@ -328,25 +444,46 @@ public static class ACEReplayArchive
 
     public static void SetPendingReplay(ACEReplayClipData clip)
     {
+        SetPendingReplay(clip, 0);
+    }
+
+    public static void SetPendingReplay(ACEReplayClipData clip, int segmentIndex)
+    {
         pendingReplay = clip;
+        pendingReplaySegmentIndex = clip != null
+            ? Mathf.Clamp(segmentIndex, 0, Mathf.Max(0, clip.SegmentCount - 1)) : 0;
     }
 
     public static bool HasPendingReplayFor(string sceneName)
     {
-        return pendingReplay != null && pendingReplay.sceneName == sceneName;
+        ACEReplaySceneSegmentData segment = pendingReplay != null
+            ? pendingReplay.GetSegment(pendingReplaySegmentIndex) : null;
+        return segment != null && segment.sceneName == sceneName;
     }
 
     public static ACEReplayClipData ConsumePendingReplay(string sceneName)
     {
-        if (pendingReplay == null || pendingReplay.sceneName != sceneName) return null;
+        return ConsumePendingReplay(sceneName, out _);
+    }
+
+    public static ACEReplayClipData ConsumePendingReplay(string sceneName, out int segmentIndex)
+    {
+        segmentIndex = 0;
+        ACEReplaySceneSegmentData segment = pendingReplay != null
+            ? pendingReplay.GetSegment(pendingReplaySegmentIndex) : null;
+        if (segment == null || segment.sceneName != sceneName) return null;
+
         ACEReplayClipData result = pendingReplay;
+        segmentIndex = pendingReplaySegmentIndex;
         pendingReplay = null;
+        pendingReplaySegmentIndex = 0;
         return result;
     }
 
     public static void ClearPendingReplay()
     {
         pendingReplay = null;
+        pendingReplaySegmentIndex = 0;
     }
 
     /// <summary>
@@ -356,8 +493,15 @@ public static class ACEReplayArchive
     public static int ImportIntoScene(ACEReplayClipData clip, ACEReplay.ReplayManager manager,
         Scene scene)
     {
-        if (clip == null || manager == null || !scene.IsValid() ||
-            !IsSupportedScene(scene.name) || clip.sceneName != scene.name)
+        return ImportIntoScene(clip, manager, scene, 0);
+    }
+
+    public static int ImportIntoScene(ACEReplayClipData clip, ACEReplay.ReplayManager manager,
+        Scene scene, int segmentIndex)
+    {
+        ACEReplaySceneSegmentData segment = clip != null ? clip.GetSegment(segmentIndex) : null;
+        if (segment == null || manager == null || !scene.IsValid() ||
+            !IsSupportedScene(scene.name) || segment.sceneName != scene.name)
             return 0;
 
         Dictionary<string, ACEReplay.Record> recordsById =
@@ -382,9 +526,10 @@ public static class ACEReplayArchive
         manager.EndCapture();
         manager.records.Clear();
         int imported = 0;
-        for (int i = 0; i < clip.actors.Length; i++)
+        ACEReplayActorTrack[] tracks = segment.actors ?? Array.Empty<ACEReplayActorTrack>();
+        for (int i = 0; i < tracks.Length; i++)
         {
-            ACEReplayActorTrack track = clip.actors[i];
+            ACEReplayActorTrack track = tracks[i];
             if (track == null || string.IsNullOrEmpty(track.actorId) ||
                 track.frames == null || track.frames.Length < 2)
                 continue;
@@ -477,19 +622,45 @@ public static class ACEReplayArchive
     private static bool IsValidClip(ACEReplayClipData clip, out string error)
     {
         error = null;
-        if (clip == null || clip.version != CurrentVersion)
+        if (clip == null || (clip.version != 1 && clip.version != CurrentVersion))
         {
             error = "Unsupported or empty ACE replay file.";
             return false;
         }
-        if (!IsSupportedScene(clip.sceneName))
+
+        if (clip.version == 1)
         {
-            error = "The replay refers to an unsupported scene.";
+            if (!IsSupportedScene(clip.sceneName))
+            {
+                error = "The replay refers to an unsupported scene.";
+                return false;
+            }
+            if (clip.actors == null || clip.actors.Length == 0 || clip.sampleInterval <= 0f)
+            {
+                error = "The replay file contains no usable ACE tracks.";
+                return false;
+            }
+            return true;
+        }
+
+        if (clip.segments == null || clip.segments.Length == 0)
+        {
+            error = "The replay file contains no scene segments.";
             return false;
         }
-        if (clip.actors == null || clip.actors.Length == 0 || clip.sampleInterval <= 0f)
+        for (int i = 0; i < clip.segments.Length; i++)
         {
-            error = "The replay file contains no usable ACE tracks.";
+            ACEReplaySceneSegmentData segment = clip.segments[i];
+            if (segment == null || !IsSupportedScene(segment.sceneName) ||
+                segment.sampleInterval <= 0f || segment.actors == null || segment.actors.Length == 0)
+            {
+                error = "The replay file contains an invalid scene segment.";
+                return false;
+            }
+        }
+        if (clip.sceneName != clip.segments[0].sceneName)
+        {
+            error = "The replay's starting scene does not match its first segment.";
             return false;
         }
         return true;
@@ -542,6 +713,7 @@ public static class ACEReplayArchive
             title = clip.title,
             createdUtc = clip.createdUtc,
             sceneName = clip.sceneName,
+            route = clip.GetRouteLabel(),
             duration = clip.duration,
             fileSize = size
         };

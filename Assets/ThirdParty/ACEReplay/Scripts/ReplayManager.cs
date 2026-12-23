@@ -17,7 +17,11 @@ public class ReplayManager : MonoBehaviour
     [HideInInspector]
     public List<Record> records = new List<Record>();
     private bool isReplayMode = false;
-    private float recordingFrameRate = 60f;
+    private float replaySampleInterval = 0.2f;
+    private float previousTimeScale = 1f;
+    private bool replayOwnsTimeScale;
+    private bool previousAudioListenerPause;
+    private bool replayOwnsAudioPause;
 
     /// <summary>Raised after the replay viewer is closed, including via its Exit button.</summary>
     public event System.Action ReplayFinished;
@@ -35,6 +39,8 @@ public class ReplayManager : MonoBehaviour
     public int CurrentFrameIndex => frameIndex;
     public float CurrentSpeed => speeds[Mathf.Clamp(speedIndex, 0, speeds.Length - 1)];
     public float RecordInterval => recordInterval;
+    public bool IsAtEnd => isReplayMode && state == ReplayState.PAUSE &&
+        GetReplayLength() > 0 && frameIndex >= GetReplayLength() - 1;
     public int RecordCapacity => recordMaxLength;
     public Camera ReplayCamera => replayCameraComponent;
     public int SceneCameraCount => sceneCameras != null ? sceneCameras.Length : 0;
@@ -77,28 +83,11 @@ public class ReplayManager : MonoBehaviour
 
     private void Awake()
     {
-        // Keep the replay buffer aligned with the configured game/display rate,
-        // without overwriting the player's FPS or VSync settings.
-        float displayRate = (float)Screen.currentResolution.refreshRateRatio.value;
-        float configuredRate = Application.targetFrameRate > 0
-            ? Application.targetFrameRate
-            : displayRate;
-        recordingFrameRate = configuredRate > 1f ? configuredRate : 60f;
-
-        if (interpolation)
-        {
-            float animatorFrameLimit = 10000f / Mathf.Max(1f, recordingFrameRate * recordInterval);
-            recordMaxLength = Mathf.Min(recordMaxLength, Mathf.Max(1, Mathf.FloorToInt(animatorFrameLimit)));
-        }
-        else
-        {
-            // The serialized default is 3600 frames (one minute at 60 FPS).
-            // Scale the capacity for other configured rates, respecting Unity's
-            // 10,000-frame Animator recorder limit.
-            float secondsAtSixtyFps = Mathf.Max(1, recordMaxLength) / 60f;
-            recordMaxLength = Mathf.Clamp(
-                Mathf.RoundToInt(secondsAtSixtyFps * recordingFrameRate), 1, 10000);
-        }
+        // Frame samples are timed in seconds, not display frames. Keep the
+        // serialized capacity stable across monitors and editor frame rates.
+        recordMaxLength = Mathf.Clamp(recordMaxLength, 2, 10000);
+        recordInterval = Mathf.Max(0.01f, recordInterval);
+        replaySampleInterval = recordInterval;
     }
 
     private void Start()
@@ -118,8 +107,17 @@ public class ReplayManager : MonoBehaviour
         }
 
         replayTimer = 0f;
-        recordTimer = recordingFrameRate * recordInterval;
+        recordTimer = 0f;
         captureEnabled = true;
+
+        // A clip starts at the user's F5 press, not one sample interval later.
+        // This also gives newly-started sessions an exact, shared frame zero.
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            if (record != null && record.GetGameObject() != null)
+                record.RecordFrame();
+        }
         return true;
     }
 
@@ -137,6 +135,53 @@ public class ReplayManager : MonoBehaviour
     public void SetCaptureEnabled(bool enabled)
     {
         captureEnabled = enabled && !isReplayMode;
+    }
+
+    private void FreezeWorldForReplay()
+    {
+        if (!replayOwnsTimeScale)
+        {
+            previousTimeScale = Time.timeScale;
+            replayOwnsTimeScale = true;
+            Time.timeScale = 0f;
+        }
+
+        if (!replayOwnsAudioPause)
+        {
+            previousAudioListenerPause = AudioListener.pause;
+            replayOwnsAudioPause = true;
+        }
+        AudioListener.pause = true;
+    }
+
+    private void SetReplayAudioPaused(bool paused)
+    {
+        if (replayOwnsAudioPause)
+            AudioListener.pause = paused || previousAudioListenerPause;
+    }
+
+    private void RestoreWorldTimeScale()
+    {
+        if (replayOwnsTimeScale)
+        {
+            Time.timeScale = previousTimeScale;
+            replayOwnsTimeScale = false;
+        }
+        if (replayOwnsAudioPause)
+        {
+            AudioListener.pause = previousAudioListenerPause;
+            replayOwnsAudioPause = false;
+        }
+    }
+
+    private void OnDestroy()
+    {
+        // A scene can unload the manager before the integration's sceneLoaded
+        // callback. Never let an interrupted replay leave the entire game frozen.
+        if (!isReplayMode) return;
+        isReplayMode = false;
+        RestoreWorldTimeScale();
+        ReplayFinished?.Invoke();
     }
 
     /// <summary>Connects a project-owned timeline and panel to ACE playback.</summary>
@@ -166,175 +211,159 @@ public class ReplayManager : MonoBehaviour
         nextReplayAudioEvent = 0;
     }
 
+    /// <summary>Sets the sample duration for an imported clip segment.</summary>
+    public void SetReplaySampleInterval(float interval)
+    {
+        replaySampleInterval = Mathf.Max(0.01f, interval);
+    }
+
     // Update is called once per frame.
-    void Update()
+    private void Update()
     {
         RemoveDestroyedRecords();
         if (isReplayMode)
         {
-            // Replay playing 
-            if (state == ReplayState.PLAYING && usingSlider == false)
-            {
-                //update slider value
-                timeLine.SetValueWithoutNotify(frameIndex);
-                PlayReplayAudioEvents(frameIndex);
-
-                if (frameIndex < timeLine.maxValue)
-                {
-                    for (int i = 0; i < records.Count; i++)
-                    {
-                        //Check for instantiated and deleted GOs
-                        int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-                        HandleDeletedObjects(records[i], frameIndex);
-                        HandleInstantiatedObjects(records[i], auxIndex);                        
-
-                        //if record exists at frameIndex moment
-                        if (IsRecordActiveInReplay(records[i], frameIndex))
-                        {
-                            //transforms
-                            if(interpolation)
-                            {
-                                float max = recordingFrameRate * recordInterval;
-                                float value = replayTimer / max;
-                                InterpolateTransforms(records[i], auxIndex, value);
-                            }
-                            else
-                            {
-                                //not slowmotion
-                                if(speeds[speedIndex] >= 1)
-                                    SetTransforms(records[i], auxIndex);
-                                else
-                                {
-                                    if(slowMotionTimer == 0)
-                                        SetTransforms(records[i], auxIndex);
-                                    else //interpolate slow motion frames
-                                        InterpolateTransforms(records[i], auxIndex, slowMotionTimer);
-                                }
-                            }
-                                
-
-                            //animations 
-                            Animator animator = records[i].GetAnimator();
-                            if (animator != null && !records[i].UsesImportedReplayTrack)
-                            {
-                                float time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetLength();
-
-                                if (interpolation)
-                                    time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetAnimFramesRecorded();
-
-                                //Speed of replay
-                                time *= speeds[speedIndex];
-
-                                if (animator.playbackTime + time <= animator.recorderStopTime)
-                                    animator.playbackTime += time;
-                            }
-
-                            //audios
-                            AudioSource source = records[i].GetAudioSource();
-                            if (source != null)
-                            {
-                                if(records[i].GetFrameAtIndex(auxIndex) != null)
-                                {
-                                    if (records[i].GetFrameAtIndex(auxIndex).GetAudioData().Playing() && source.isPlaying == false)
-                                        source.Play();
-
-                                    if (source.isPlaying)
-                                        SetAudioProperties(source, records[i].GetFrameAtIndex(auxIndex).GetAudioData());
-                                }
-                            }
-
-                            //particles
-                            ParticleSystem particle = records[i].GetParticle();
-                            if (particle != null)
-                            {
-                                if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() != 0f && particle.isPlaying == false)
-                                    particle.Play();
-
-                                if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() == 0 && particle.isPlaying)
-                                    particle.Stop();
-                            }
-                        }
-                    }
-
-                    if (interpolation)
-                    {
-                        // Advance by real elapsed time so clip timing does not
-                        // change with the monitor refresh rate or a frame-rate dip.
-                        float framesPerSample = Mathf.Max(1f, recordingFrameRate * recordInterval);
-                        replayTimer += Time.unscaledDeltaTime * recordingFrameRate * CurrentSpeed;
-                        while (replayTimer >= framesPerSample && frameIndex < timeLine.maxValue)
-                        {
-                            replayTimer -= framesPerSample;
-                            frameIndex++;
-                        }
-                    }
-                    else
-                    {
-                        if(speeds[speedIndex] >= 1)
-                            frameIndex+= (int)speeds[speedIndex];
-                        else
-                        {
-                            slowMotionTimer += speeds[speedIndex];
-
-                            if (slowMotionTimer >= 1f)
-                            {
-                                frameIndex++;
-                                slowMotionTimer = 0;
-                            }
-                        }
-                    }    
-                }
-                else
-                    SeekToFrame(frameIndex);
-
-                //Reposition ReplayCamera if the gameplay camera 
-                if(Camera.main == current)
-                {
-                    replayCam.transform.position = current.transform.position;
-                    replayCam.transform.rotation = current.transform.rotation;
-                }
-            }
-            //TRAVEL BACK IN TIME FUNCTIONALITY
-            else if(state == ReplayState.TRAVEL_BACK)
-            {
+            if (state == ReplayState.PLAYING && !usingSlider)
+                TickReplay();
+            else if (state == ReplayState.TRAVEL_BACK)
                 TravelBack();
+        }
+        else if (captureEnabled)
+        {
+            TickCapture();
+        }
+    }
+
+    private void TickCapture()
+    {
+        // Keep capture time in real seconds so Death-scene fast-forward and
+        // monitor refresh rate cannot change the clip's sampling cadence.
+        // A paused game should not accumulate duplicate stationary samples.
+        if (Time.timeScale > 0.0001f)
+            recordTimer += Time.unscaledDeltaTime;
+
+        float interval = Mathf.Max(0.01f, recordInterval);
+        if (recordTimer < interval) return;
+
+        int due = Mathf.Max(1, Mathf.FloorToInt(recordTimer / interval));
+        int samples = Mathf.Min(due, 4);
+        recordTimer -= due * interval;
+
+        for (int sample = 0; sample < samples; sample++)
+        {
+            for (int i = records.Count - 1; i >= 0; i--)
+            {
+                Record record = records[i];
+                if (record == null) continue;
+                CheckDeletedObjects(record);
+                if (record == null || !records.Contains(record)) continue;
+
+                record.UpdateFramesNum();
+                record.RecordFrame();
             }
         }
-        else if (captureEnabled) // the user has explicitly started recording
+    }
+
+    private void TickReplay()
+    {
+        int lastFrame = Mathf.Max(0, GetReplayLength() - 1);
+        float interval = Mathf.Max(0.01f, replaySampleInterval);
+        if (frameIndex < lastFrame)
         {
-            if (interpolation)
+            replayTimer += Time.unscaledDeltaTime * CurrentSpeed;
+            while (replayTimer >= interval && frameIndex < lastFrame)
             {
-                // Use scaled time so pausing gameplay does not create repeated
-                // identical samples in the saved ACE clip.
-                recordTimer += Time.deltaTime * recordingFrameRate;
-                bool sampleDue = recordTimer >= recordingFrameRate * recordInterval;
-
-                for (int i = records.Count - 1; i >= 0; i--)
-                {
-                    Record record = records[i];
-                    if (record == null) continue;
-                    CheckDeletedObjects(record);
-                    if (record == null || !records.Contains(record)) continue;
-
-                    if (sampleDue) record.UpdateFramesNum();
-                    record.IncreaseRecordedAnimatorFrames();
-                    if (sampleDue) record.RecordFrame();
-                }
-
-                if (sampleDue) recordTimer = 0f;
+                replayTimer -= interval;
+                frameIndex++;
             }
-            else
-            {
-                for (int i = records.Count - 1; i >= 0; i--)
-                {
-                    Record record = records[i];
-                    if (record == null) continue;
-                    CheckDeletedObjects(record);
-                    if (record == null || !records.Contains(record)) continue;
 
-                    record.RecordFrame();
-                    record.UpdateFramesNum();
-                    record.IncreaseRecordedAnimatorFrames();
+            if (frameIndex >= lastFrame)
+            {
+                frameIndex = lastFrame;
+                replayTimer = 0f;
+                state = ReplayState.PAUSE;
+            }
+        }
+        else
+        {
+            replayTimer = 0f;
+            state = ReplayState.PAUSE;
+        }
+
+        if (timeLine != null)
+            timeLine.SetValueWithoutNotify(frameIndex);
+        PlayReplayAudioEvents(frameIndex);
+        ApplyReplayFrame();
+        if (state == ReplayState.PAUSE)
+            SetReplayAudioPaused(true);
+
+        // Keep the detached replay camera aligned with the gameplay camera
+        // until the user starts moving it freely.
+        if (current != null && replayCam != null && Camera.main == current)
+            replayCam.transform.SetPositionAndRotation(current.transform.position,
+                current.transform.rotation);
+    }
+
+    private void ApplyReplayFrame(bool reverse = false)
+    {
+        float interval = Mathf.Max(0.01f, replaySampleInterval);
+        float normalizedTime = replayTimer / interval;
+        float alpha = interpolation
+            ? Mathf.Clamp01(reverse ? 1f - normalizedTime : normalizedTime)
+            : 0f;
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            if (record == null || record.GetGameObject() == null) continue;
+
+            int localIndex = frameIndex - record.GetFirstFrameIndex();
+            HandleDeletedObjects(record, frameIndex);
+            HandleInstantiatedObjects(record, localIndex);
+            if (!IsRecordActiveInReplay(record, frameIndex)) continue;
+
+            Frame frame = record.GetFrameAtIndex(localIndex);
+            if (frame == null) continue;
+
+            if (interpolation)
+                InterpolateTransforms(record, localIndex, alpha);
+            else
+                SetTransforms(record, localIndex);
+
+            AudioSource source = record.GetAudioSource();
+            AudioData audio = frame.GetAudioData();
+            if (source != null && audio != null)
+            {
+                if (audio.Playing())
+                {
+                    if (!source.isPlaying) source.Play();
+                    SetAudioProperties(source, audio);
+                }
+                else if (source.isPlaying)
+                {
+                    source.Stop();
+                }
+            }
+
+            ParticleSystem particle = record.GetParticle();
+            if (particle != null)
+            {
+                float particleTime = frame.ParticleTime();
+                Frame nextFrame = record.GetFrameAtIndex(localIndex + 1);
+                if (interpolation && nextFrame != null)
+                    particleTime = Mathf.Lerp(particleTime, nextFrame.ParticleTime(), alpha);
+
+                if (particleTime > 0f)
+                {
+                    // Replay runs with the world clock frozen. Reconstruct the
+                    // recorded particle age explicitly instead of letting the
+                    // live simulation drift between frames.
+                    particle.Simulate(particleTime, true, true, false);
+                    particle.Play(true);
+                }
+                else if (particle.isPlaying)
+                {
+                    particle.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
                 }
             }
         }
@@ -357,49 +386,16 @@ public class ReplayManager : MonoBehaviour
         if (rec == null || rec.GetGameObject() == null) return;
         GameObject go = rec.GetGameObject().transform.root.gameObject;
 
-        //it has not been instantiated yet
         if (index < 0)
         {
-            if (go.activeInHierarchy == true)
-                go.SetActive(false);
+            if (go.activeInHierarchy) go.SetActive(false);
+            return;
         }
-        else
-        {
-            //instantiate 
-            if (go.activeInHierarchy == false)
-            {
-                //if it hasn't been deleted during recording
-                if(rec.GetRecordDeletedFrame() == -1)
-                {
-                    go.SetActive(true);
 
-                    Animator animator = rec.GetAnimator();
-                    if (animator != null && !rec.UsesImportedReplayTrack)
-                    {
-                        //start animator replayMode
-                        animator.StartPlayback();
-                        animator.playbackTime = animator.recorderStartTime;
-                    }
-                }
-                else
-                {
-                    //if it hasn't already been deleted, but it will
-                    if(frameIndex < rec.GetRecordDeletedFrame())
-                    {
-                        go.SetActive(true);
-
-                        Animator animator = rec.GetAnimator();
-                        if (animator != null && !rec.UsesImportedReplayTrack)
-                        {
-                            //start animator replayMode
-                            animator.StartPlayback();
-                            animator.playbackTime = animator.recorderStartTime;
-                        }
-                    }
-                }
-                
-            }
-        }
+        bool shouldExist = rec.GetRecordDeletedFrame() == -1 ||
+                           frameIndex < rec.GetRecordDeletedFrame();
+        if (shouldExist && !go.activeInHierarchy)
+            go.SetActive(true);
     }
 
     //Function to activate and deactivate GameObjects that were deleted during the recording phase to simulate the deletion of them
@@ -541,10 +537,9 @@ public class ReplayManager : MonoBehaviour
 
     public int GetAnimatorRecordLength()
     {
-        int length = recordMaxLength;
-        if (interpolation)
-            length = Mathf.RoundToInt(recordMaxLength * recordingFrameRate * recordInterval);
-        return Mathf.Clamp(length, 1, 10000);
+        // Kept as an ACE compatibility method; portable Animator snapshots do
+        // not consume Unity's capped native recorder buffer.
+        return Mathf.Clamp(recordMaxLength, 1, 10000);
     }
 
     //Actual replay length.
@@ -580,7 +575,7 @@ public class ReplayManager : MonoBehaviour
         go.transform.localScale = frame.GetScale();
         if (go.activeSelf != frame.IsActive())
             go.SetActive(frame.IsActive());
-        rec.ApplyImportedAnimatorFrame(index);
+        rec.ApplyAnimatorFrame(index);
     }
 
     void InterpolateTransforms(Record rec, int index, float value)
@@ -589,15 +584,26 @@ public class ReplayManager : MonoBehaviour
         GameObject go = rec.GetGameObject();
         Frame actual = rec.GetFrameAtIndex(index);
         Frame next = rec.GetFrameAtIndex(index + 1);
-        if (go == null || actual == null || next == null) return;
+        if (go == null || actual == null) return;
 
+        if (next == null)
+        {
+            go.transform.position = actual.GetPosition();
+            go.transform.rotation = actual.GetRotation();
+            go.transform.localScale = actual.GetScale();
+            if (go.activeSelf != actual.IsActive()) go.SetActive(actual.IsActive());
+            rec.ApplyAnimatorFrame(index);
+            return;
+        }
+
+        value = Mathf.Clamp01(value);
         go.transform.position = Vector3.Lerp(actual.GetPosition(), next.GetPosition(), value);
         go.transform.rotation = Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), value);
         go.transform.localScale = Vector3.Lerp(actual.GetScale(), next.GetScale(), value);
         bool active = value < 0.5f ? actual.IsActive() : next.IsActive();
         if (go.activeSelf != active)
             go.SetActive(active);
-        rec.ApplyImportedAnimatorFrame(index, value);
+        rec.ApplyAnimatorFrame(index, value);
     }
 
     private void PlayReplayAudioEvents(int currentFrame)
@@ -773,71 +779,12 @@ public class ReplayManager : MonoBehaviour
     {
         // Discard one-shots from the previous position before applying a seek.
         GameSfx.StopTransientAudioForReplay();
-
-        //set frame to slider value
-        frameIndex = (int)timeLine.value;
-        replayTimer = 0;
+        if (timeLine != null)
+            frameIndex = Mathf.Clamp(Mathf.RoundToInt(timeLine.value), 0,
+                Mathf.Max(0, GetReplayLength() - 1));
+        replayTimer = 0f;
         ResetReplayAudioCursor(frameIndex);
-
-        for (int i = 0; i < records.Count; i++)
-        {
-            //Check for instantiated and deleted GO
-            int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-            HandleDeletedObjects(records[i], frameIndex);
-            HandleInstantiatedObjects(records[i], auxIndex);
-            
-            if (IsRecordActiveInReplay(records[i], frameIndex))
-            {
-                SetTransforms(records[i], auxIndex);
-
-                Animator animator = records[i].GetAnimator();
-                if (animator != null && !records[i].UsesImportedReplayTrack)
-                {
-                    float time = animator.recorderStartTime + (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetLength() * auxIndex;
-
-                    if (time > animator.recorderStopTime)
-                        time = animator.recorderStopTime;
-
-                    animator.playbackTime = time;
-                }
-                    
-                //Audios
-                AudioSource source = records[i].GetAudioSource();
-                if (source != null)
-                {
-                    Frame audioFrame = records[i].GetFrameAtIndex(auxIndex);
-                    AudioData audioData = audioFrame != null ? audioFrame.GetAudioData() : null;
-                    if (audioData != null)
-                    {
-                        if (audioData.Playing() && !source.isPlaying) source.Play();
-                        else if (!audioData.Playing() && source.isPlaying) source.Stop();
-                        if (source.isPlaying) SetAudioProperties(source, audioData);
-                    }
-                }
-
-                //Particles
-                ParticleSystem part = records[i].GetParticle();
-                if (part != null)
-                {
-                    if (part.isPlaying)
-                    {
-                        part.Stop();
-                        part.Clear();
-                    }
-
-                    if (records[i].GetFrameAtIndex(auxIndex) != null)
-                    {
-                        if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() != 0f)
-                        {
-                            part.Simulate(records[i].GetFrameAtIndex(auxIndex).ParticleTime());
-                            part.Play();
-                        }
-                    }
-                    
-                }
-            }
-        }
-
+        ApplyReplayFrame();
         usingSlider = false;
     }
 
@@ -847,7 +794,7 @@ public class ReplayManager : MonoBehaviour
         if (!isReplayMode || timeLine == null || GetReplayLength() < 1) return;
 
         state = ReplayState.PAUSE;
-        Time.timeScale = 0f;
+        SetReplayAudioPaused(true);
         frameIndex = Mathf.Clamp(targetFrame, 0, GetReplayLength() - 1);
         replayTimer = 0f;
         timeLine.SetValueWithoutNotify(frameIndex);
@@ -878,15 +825,13 @@ public class ReplayManager : MonoBehaviour
         isReplayMode = true;
         frameIndex = 0;
         replayTimer = 0f;
-        slowMotionTimer = 0f;
         ResetReplayAudioCursor(0);
         timeLine.maxValue = Mathf.Max(0, GetReplayLength() - 1);
         timeLine.SetValueWithoutNotify(frameIndex);
         UIvisibility(true);
-
         state = ReplayState.PAUSE;
-        Time.timeScale = 0f;
         speedIndex = 2;
+        FreezeWorldForReplay();
 
         for (int i = 0; i < records.Count; i++)
         {
@@ -897,40 +842,12 @@ public class ReplayManager : MonoBehaviour
             record.ManageScripts(false);
             AudioSource recordedAudio = record.GetAudioSource();
             if (recordedAudio != null) recordedAudio.Stop();
-            int auxIndex = frameIndex - record.GetFirstFrameIndex();
-
-            if (IsRecordActiveInReplay(record, frameIndex))
-            {
-                SetTransforms(record, auxIndex);
-
-                Animator animator = record.GetAnimator();
-                if (animator != null && !record.UsesImportedReplayTrack)
-                {
-                    animator.StopRecording();
-                    animator.StartPlayback();
-                    animator.playbackTime = animator.recorderStartTime;
-                }
-
-                ParticleSystem part = record.GetParticle();
-                Frame frame = record.GetFrameAtIndex(auxIndex);
-                if (part != null && frame != null)
-                {
-                    if (part.isPlaying)
-                    {
-                        part.Stop();
-                        part.Clear();
-                    }
-                    if (frame.ParticleTime() != 0f)
-                    {
-                        part.Simulate(frame.ParticleTime());
-                        part.Play();
-                    }
-                }
-            }
-
-            HandleInstantiatedObjects(record, auxIndex);
-            HandleDeletedObjects(record, frameIndex);
+            ParticleSystem particle = record.GetParticle();
+            if (particle != null)
+                particle.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
         }
+
+        ApplyReplayFrame();
     }
 
     // Exit replay mode.
@@ -956,12 +873,11 @@ public class ReplayManager : MonoBehaviour
             int lastIndex = record.GetLength() - 1;
             record.SetKinematic(false);
             record.ManageScripts(true);
-
+            AudioSource replayAudio = record.GetAudioSource();
+            if (replayAudio != null) replayAudio.Stop();
             if (lastIndex >= 0)
             {
-                HandleInstantiatedObjects(record, lastIndex);
                 SetTransforms(record, lastIndex);
-
                 Frame lastFrame = record.GetFrameAtIndex(lastIndex);
                 Rigidbody rb = record.GetRigidbody();
                 if (rb != null && lastFrame != null)
@@ -970,26 +886,14 @@ public class ReplayManager : MonoBehaviour
                     rb.angularVelocity = lastFrame.GetRBAngularVelocity();
                 }
 
-                Animator animator = record.GetAnimator();
-                if (animator != null && !record.UsesImportedReplayTrack)
+                ParticleSystem particle = record.GetParticle();
+                if (particle != null)
                 {
-                    animator.playbackTime = animator.recorderStopTime;
-                    animator.StopPlayback();
-                    record.SetStartRecording(false);
-                }
-
-                ParticleSystem part = record.GetParticle();
-                if (part != null)
-                {
-                    if (part.isPlaying)
+                    particle.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                    if (lastFrame != null && lastFrame.ParticleTime() > 0f)
                     {
-                        part.Stop();
-                        part.Clear();
-                    }
-                    if (lastFrame != null && lastFrame.ParticleTime() != 0f)
-                    {
-                        part.Simulate(lastFrame.ParticleTime());
-                        part.Play();
+                        particle.Simulate(lastFrame.ParticleTime(), true, true, false);
+                        particle.Play(true);
                     }
                 }
             }
@@ -1006,234 +910,54 @@ public class ReplayManager : MonoBehaviour
         originalSceneCameraStates = System.Array.Empty<bool>();
         current = null;
         selectedSceneCamera = -1;
-
         isReplayMode = false;
-        Time.timeScale = 1f;
+        RestoreWorldTimeScale();
         ReplayFinished?.Invoke();
     }
 
-    //Start replay from begining
+    //Start replay from beginning.
     public void RestartReplay()
     {
         GameSfx.StopTransientAudioForReplay();
-        frameIndex = 0;
-        ResetReplayAudioCursor(0);
-        timeLine.SetValueWithoutNotify(frameIndex);
-
-        for (int i = 0; i < records.Count; i++)
-        {
-            int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-
-            //Check for instantiated and deleted GO
-            HandleDeletedObjects(records[i], frameIndex);
-            HandleInstantiatedObjects(records[i], auxIndex);
-
-            if(IsRecordActiveInReplay(records[i], frameIndex))
-            {
-                SetTransforms(records[i], auxIndex);
-
-                //animations
-                Animator animator = records[i].GetAnimator();
-                if (animator != null && !records[i].UsesImportedReplayTrack)
-                {
-                    animator.playbackTime = animator.recorderStartTime;
-                }
-
-                //particles
-                ParticleSystem part = records[i].GetParticle();
-                if (part != null)
-                {
-                    if (part.isPlaying)
-                    {
-                        part.Stop();
-                        part.Clear();
-                    }
-
-                    if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() != 0f)
-                    {
-                        part.Simulate(records[i].GetFrameAtIndex(auxIndex).ParticleTime());
-                        part.Play();
-                    }
-                }
-            }            
-        }
+        SeekToFrame(0);
     }
 
-    //Pause / Resume function
+    //Pause and resume the replay clock. Gameplay time remains frozen either way.
     public void PauseResume()
     {
+        if (!isReplayMode) return;
         if (state == ReplayState.PAUSE)
         {
             state = ReplayState.PLAYING;
-            Time.timeScale = CurrentSpeed;
+            SetReplayAudioPaused(false);
         }
-        else
+        else if (state == ReplayState.PLAYING)
         {
             state = ReplayState.PAUSE;
-            Time.timeScale = 0f;
+            SetReplayAudioPaused(true);
         }
     }
 
-    //Advances one frame 
+    //Advances or reverses by one recorded sample.
     public void GoForward()
     {
-        state = ReplayState.PAUSE;
-        Time.timeScale = 0;
-        
-        if (frameIndex < GetReplayLength() - 1)
-        {
-            if (interpolation)
-            {
-                replayTimer++;
-
-                if (replayTimer >= recordingFrameRate * recordInterval)
-                {
-                    replayTimer = 0;
-                    frameIndex++;
-                }
-            }
-            else
-            {
-                frameIndex++;
-            }
-
-            timeLine.SetValueWithoutNotify(frameIndex);
-
-            for (int i = 0; i < records.Count; i++)
-            {
-                //Check for instantiated and deleted GO
-                HandleDeletedObjects(records[i], frameIndex);
-                HandleInstantiatedObjects(records[i], frameIndex - records[i].GetFirstFrameIndex());
-                int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-
-                if(IsRecordActiveInReplay(records[i], frameIndex))
-                {
-                    if(interpolation)
-                    {
-                        float max = recordingFrameRate * recordInterval;
-                        float value = replayTimer / max;
-                        InterpolateTransforms(records[i], auxIndex, value);
-                    }
-                    else
-                        SetTransforms(records[i], auxIndex);
-
-                    //animations
-                    Animator animator = records[i].GetAnimator();
-                    if (animator != null && !records[i].UsesImportedReplayTrack)
-                    {
-                        float time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetLength();
-
-                        if (interpolation)
-                            time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetAnimFramesRecorded();
-
-                        animator.playbackTime += time;
-                    }
-
-                    //particles
-                    ParticleSystem part = records[i].GetParticle();
-                    if (part != null)
-                    {
-                        if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() != 0f)
-                        {
-                            part.Simulate(records[i].GetFrameAtIndex(auxIndex).ParticleTime());
-                            part.Play();
-                        }
-
-                    }
-                }
-            }
-        }
+        if (isReplayMode) SeekToFrame(frameIndex + 1);
     }
 
-    //Back one frame
     public void GoBack()
     {
-        state = ReplayState.PAUSE;
-        Time.timeScale = 0;
-
-        if (frameIndex > 0)
-        {
-
-            if (interpolation)
-            {
-                replayTimer--;
-
-                if (replayTimer <= 0)
-                {
-                    replayTimer = recordingFrameRate * recordInterval;
-                    frameIndex--;
-                }
-            }
-            else
-            {
-                frameIndex--;
-            }
-
-            timeLine.SetValueWithoutNotify(frameIndex);
-
-            for (int i = 0; i < records.Count; i++)
-            {
-                //Check for instantiated and deleted GO
-                HandleDeletedObjects(records[i], frameIndex);
-                HandleInstantiatedObjects(records[i], frameIndex - records[i].GetFirstFrameIndex());
-                int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-
-                if(IsRecordActiveInReplay(records[i], frameIndex))
-                {
-                    if (interpolation)
-                    {
-                        float max = recordingFrameRate * recordInterval;
-                        float value = replayTimer / max;
-                        InterpolateTransforms(records[i], auxIndex, value);
-                    }
-                    else
-                        SetTransforms(records[i], auxIndex);
-
-                    //animations
-                    Animator animator = records[i].GetAnimator();
-                    if (animator != null && !records[i].UsesImportedReplayTrack)
-                    {
-                        float time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetLength();
-
-                        if (interpolation)
-                            time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetAnimFramesRecorded();
-
-                        animator.playbackTime -= time;
-                    }
-                       
-
-                    //particles
-                    ParticleSystem part = records[i].GetParticle();
-                    if (part != null)
-                    {
-
-                        if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() != 0f)
-                        {
-                            part.Simulate(records[i].GetFrameAtIndex(auxIndex).ParticleTime());
-                            part.Play();
-                        }
-                    }
-                }
-            }
-        }
+        if (isReplayMode) SeekToFrame(frameIndex - 1);
     }
 
-    //Increase replay speed
+    //Speed controls affect only the deterministic replay clock.
     public void SpeedUp()
     {
-        if (speedIndex < speeds.Length - 1)
-            speedIndex++;
-        if (state == ReplayState.PLAYING)
-            Time.timeScale = CurrentSpeed;
+        if (speedIndex < speeds.Length - 1) speedIndex++;
     }
 
-    //Decrease replay speed
     public void SpeedDown()
     {
-        if (speedIndex > 0)
-            speedIndex--;
-        if (state == ReplayState.PLAYING)
-            Time.timeScale = CurrentSpeed;
+        if (speedIndex > 0) speedIndex--;
     }
 
     // Compatibility entry points for the upstream prefab buttons.
@@ -1267,191 +991,111 @@ public class ReplayManager : MonoBehaviour
     //------------------- TRAVEL BACK IN TIME FUNCTIONS ----------------------
     //------------------------------------------------------------------------
 
-    float timerTravelBack = 0;
-    bool travelBackTime = false;
+    private float timerTravelBack;
+    private bool travelBackTime;
 
     public void StartTravelBack(float time)
     {
-        isReplayMode = true;
-        timerTravelBack = time;
-        travelBackTime = true;
-        state = ReplayState.TRAVEL_BACK;
-        speedIndex = 2;
-
-        frameIndex = GetReplayLength();
-        replayTimer = recordTimer;
-
-        for (int i = 0; i < records.Count; i++)
-        {
-            //start playback animations
-            Animator animator = records[i].GetAnimator();
-            if (animator != null && !records[i].UsesImportedReplayTrack)
-            {
-                //stop recording animator
-                animator.StopRecording();
-
-                //start animator replayMode
-                animator.StartPlayback();
-                animator.playbackTime = animator.recorderStopTime;
-            }
-
-            records[i].SetKinematic(true);
-            records[i].ManageScripts(false);
-        }
+        StartTravelBackInternal(Mathf.Max(0f, time), true);
     }
 
     public void StartTravelBack()
     {
+        StartTravelBackInternal(0f, false);
+    }
+
+    private void StartTravelBackInternal(float duration, bool useDuration)
+    {
+        if (isReplayMode || GetReplayLength() < 1) return;
+        if (captureEnabled) EndCapture();
+
         isReplayMode = true;
-        timerTravelBack = 1f;
+        FreezeWorldForReplay();
+        timerTravelBack = duration;
+        travelBackTime = useDuration;
         state = ReplayState.TRAVEL_BACK;
         speedIndex = 2;
-
-        frameIndex = GetReplayLength();
-        replayTimer = recordTimer;
+        frameIndex = GetReplayLength() - 1;
+        replayTimer = 0f;
 
         for (int i = 0; i < records.Count; i++)
         {
-            //start playback animations
-            Animator animator = records[i].GetAnimator();
-            if (animator != null && !records[i].UsesImportedReplayTrack)
-            {
-                //stop recording animator
-                animator.StopRecording();
-
-                //start animator replayMode
-                animator.StartPlayback();
-                animator.playbackTime = animator.recorderStopTime;
-            }
-
-            records[i].SetKinematic(true);
-            records[i].ManageScripts(false);
+            Record record = records[i];
+            if (record == null) continue;
+            record.SetKinematic(true);
+            record.ManageScripts(false);
+            AudioSource source = record.GetAudioSource();
+            if (source != null) source.Stop();
         }
+        ApplyReplayFrame();
     }
 
-    void TravelBack()
+    private void TravelBack()
     {
-        if (frameIndex > 0 && timerTravelBack > 0)
+        float interval = Mathf.Max(0.01f, replaySampleInterval);
+        if (travelBackTime)
         {
-            if (interpolation)
+            timerTravelBack -= Time.unscaledDeltaTime;
+            if (timerTravelBack <= 0f)
             {
-                replayTimer--;
-
-                if (replayTimer <= 0)
-                {
-                    replayTimer = recordingFrameRate * recordInterval;
-                    frameIndex--;
-                }
+                ExitTravelBack();
+                return;
             }
-            else
-            {
-                frameIndex--;
-            }
-
-            for (int i = 0; i < records.Count; i++)
-            {
-                //Check for instantiated and deleted GO
-                HandleDeletedObjects(records[i], frameIndex);
-                HandleInstantiatedObjects(records[i], frameIndex - records[i].GetFirstFrameIndex());
-                int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-
-                if (IsRecordActiveInReplay(records[i], frameIndex))
-                {
-                    if (interpolation)
-                    {
-                        float max = recordingFrameRate * recordInterval;
-                        float value = replayTimer / max;
-                        InterpolateTransforms(records[i], auxIndex, value);
-                    }
-                    else
-                        SetTransforms(records[i], auxIndex);
-
-                    //animations
-                    Animator animator = records[i].GetAnimator();
-                    if (animator != null && !records[i].UsesImportedReplayTrack)
-                    {
-                        float time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetLength();
-
-                        if (interpolation)
-                            time = (animator.recorderStopTime - animator.recorderStartTime) / records[i].GetAnimFramesRecorded();
-
-                        time *= speeds[speedIndex];
-
-                        animator.playbackTime -= time;
-                    }
-
-
-                    //particles
-                    ParticleSystem part = records[i].GetParticle();
-                    if (part != null)
-                    {
-                        if (records[i].GetFrameAtIndex(auxIndex) != null)
-                        {
-                            if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() != 0f && part.isPlaying == false)
-                                part.Play();
-
-                            if (records[i].GetFrameAtIndex(auxIndex).ParticleTime() == 0 && part.isPlaying)
-                                part.Stop();
-                        }
-                    }
-                }
-            }
-
-            if(travelBackTime)
-                timerTravelBack -= Time.deltaTime;
         }
-        else
+
+        replayTimer += Time.unscaledDeltaTime * CurrentSpeed;
+        while (replayTimer >= interval && frameIndex > 0)
         {
+            replayTimer -= interval;
+            frameIndex--;
+        }
+
+        if (frameIndex == 0 && (!interpolation || replayTimer >= interval))
+        {
+            replayTimer = interval;
+            ApplyReplayFrame(true);
             ExitTravelBack();
+            return;
         }
+
+        ApplyReplayFrame(true);
     }
 
     public void ExitTravelBack()
     {
         for (int i = 0; i < records.Count; i++)
         {
-           //reset animations
-            Animator animator = records[i].GetAnimator();
-            if (animator != null && !records[i].UsesImportedReplayTrack)
-            {
-                animator.StopPlayback();
-                records[i].SetStartRecording(false);
-            }
-            
-            int auxIndex = frameIndex - records[i].GetFirstFrameIndex();
-            
-            records[i].SetKinematic(false);
-            records[i].ManageScripts(true);
+            Record record = records[i];
+            if (record == null) continue;
 
-            //reset rigidBody velocities
-            Rigidbody rb = records[i].GetRigidbody();
-            if (rb != null && IsRecordActiveInReplay(records[i], frameIndex))
+            int localIndex = Mathf.Clamp(frameIndex - record.GetFirstFrameIndex(),
+                0, Mathf.Max(0, record.GetLength() - 1));
+            record.SetKinematic(false);
+            record.ManageScripts(true);
+
+            Rigidbody body = record.GetRigidbody();
+            Frame frame = record.GetFrameAtIndex(localIndex);
+            if (body != null && frame != null && IsRecordActiveInReplay(record, frameIndex))
             {
-                rb.velocity = records[i].GetFrameAtIndex(auxIndex).GetRBVelocity();
-                rb.angularVelocity = records[i].GetFrameAtIndex(auxIndex).GetRBAngularVelocity();
+                body.velocity = frame.GetRBVelocity();
+                body.angularVelocity = frame.GetRBAngularVelocity();
             }
 
-            //handle deleted records 
-            if (records[i].GetRecordDeletedFrame() != -1 && frameIndex < records[i].GetRecordDeletedFrame())
-            {
-                DeletedPool.Remove(records[i].GetDeletedGO());
-            }
+            if (record.GetRecordDeletedFrame() != -1 &&
+                frameIndex < record.GetRecordDeletedFrame())
+                DeletedPool.Remove(record.GetDeletedGO());
 
-            //handle instantiated records
-            if (records[i].IsInstantiated() && frameIndex < records[i].GetFirstFrameIndex())
-            {
-                DestroyRecordedGO(records[i].GetGameObject());
-            }
+            if (record.IsInstantiated() && frameIndex < record.GetFirstFrameIndex())
+                DestroyRecordedGO(record.GetGameObject());
 
-            records[i].ClearFrameList();
+            record.ClearFrameList();
         }
 
         foreach (GameObject go in DeletedPool)
         {
-            Record r = go.GetComponent<Record>();
-            if (r != null)
-                records.Remove(r);
-
+            if (go == null) continue;
+            Record record = go.GetComponent<Record>();
+            if (record != null) records.Remove(record);
             RemoveRecordsFromList(go);
             Destroy(go);
         }
@@ -1460,6 +1104,7 @@ public class ReplayManager : MonoBehaviour
         state = ReplayState.PAUSE;
         travelBackTime = false;
         isReplayMode = false;
+        RestoreWorldTimeScale();
     }
 
 }
