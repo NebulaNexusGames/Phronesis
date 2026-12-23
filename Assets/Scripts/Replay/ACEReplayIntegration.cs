@@ -53,7 +53,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private ACEReplay.ReplayManager replayManager;
     private GameObject replayManagerRoot;
-    private int configuredSceneHandle = -1;
+    private ulong configuredSceneHandle = ulong.MaxValue;
     private float nextActorRescanAt;
 
     private bool hasSavedGameFlowState;
@@ -140,21 +140,24 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
         RestoreGameFlowState();
         ReleaseSceneManager();
-        configuredSceneHandle = -1;
+        configuredSceneHandle = ulong.MaxValue;
         ConfigureScene(scene);
     }
 
     private void ConfigureScene(Scene scene)
     {
-        if (!scene.IsValid() || configuredSceneHandle == scene.handle) return;
-        configuredSceneHandle = scene.handle;
+        if (!scene.IsValid()) return;
+
+        ulong sceneHandle = scene.handle.GetRawData();
+        if (configuredSceneHandle == sceneHandle) return;
+        configuredSceneHandle = sceneHandle;
         if (!IsGameplayScene(scene.name)) return;
 
         GameObject prefab = Resources.Load<GameObject>(ReplayPrefabResourcePath);
         if (prefab == null)
         {
             Debug.LogError("ACE Replay UI prefab is missing at Resources/" + ReplayPrefabResourcePath + ".prefab");
-            configuredSceneHandle = -1;
+            configuredSceneHandle = ulong.MaxValue;
             return;
         }
 
@@ -166,7 +169,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             Debug.LogError("The ACE Replay prefab does not contain ACEReplay.ReplayManager.", replayManagerRoot);
             Destroy(replayManagerRoot);
             replayManagerRoot = null;
-            configuredSceneHandle = -1;
+            configuredSceneHandle = ulong.MaxValue;
             return;
         }
 
