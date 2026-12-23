@@ -276,6 +276,13 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
 
     protected abstract void OnParry(bool perfect);
 
+    protected virtual void OnEnable()
+    {
+        // Projectiles are short-lived runtime actors. Register them as soon as
+        // they appear instead of relying on a later scene-wide replay scan.
+        ReplayManager.RegisterCommandReplayActor(transform);
+    }
+
     protected virtual void OnDisable()
     {
         if (registered)

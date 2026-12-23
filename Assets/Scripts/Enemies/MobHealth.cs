@@ -16,6 +16,11 @@ public class MobHealth : MonoBehaviour
     /// <summary>Raised once, before the dead mob is deactivated.</summary>
     public static event System.Action<MobHealth> Died;
 
+    private void OnEnable()
+    {
+        ReplayManager.RegisterCommandReplayActor(transform);
+    }
+
     /// <summary>Raised on the damaged mob itself for per-instance hurt reactions.</summary>
     public event System.Action<MobHealth> Damaged;
 

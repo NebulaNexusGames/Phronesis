@@ -211,13 +211,10 @@ public class MovingWaypointObject : MonoBehaviour
 
     private void SetMovingForward()
     {
-        if (returningToStart)
-        {
-            returningToStart = false;
-            if (waypoints != null && waypoints.Length > 0)
-                currentWaypoint = ClosestWaypoint(CurrentPosition());
-        }
-
+        // Keep the forward destination that was active when the reversal began.
+        // Choosing the nearest waypoint here can send the platform back toward
+        // the start once more before it resumes its normal route.
+        returningToStart = false;
         SetMoving(true);
     }
 
@@ -251,8 +248,14 @@ public class MovingWaypointObject : MonoBehaviour
             }
             else
             {
+                // An idle platform can be between waypoints after loading a
+                // save or being retargeted. Do not travel forward to the nearest
+                // (often final) point before reversing: head for the start now.
                 currentWaypoint = ClosestWaypoint(position);
-                returnWaypoint = currentWaypoint;
+                bool alreadyAtWaypoint = currentWaypoint >= 0 &&
+                    currentWaypoint < waypoints.Length && waypoints[currentWaypoint] != null &&
+                    (position - waypoints[currentWaypoint].position).sqrMagnitude <= arriveSqr;
+                returnWaypoint = alreadyAtWaypoint ? currentWaypoint : 0;
             }
 
             returningToStart = true;
@@ -271,16 +274,22 @@ public class MovingWaypointObject : MonoBehaviour
             (position - waypoints[target].position).sqrMagnitude <= arriveDistance * arriveDistance)
             return target;
 
-        for (int i = target - 1; i > 0; i--)
-        {
-            if (waypoints[i] != null) return i;
-        }
-
-        return 0;
+        // currentWaypoint is the forward destination, so a reversal while
+        // between points must target the last waypoint behind the platform.
+        return PreviousWaypoint(target);
     }
 
     private int PreviousWaypoint(int index)
     {
+        // On a looping route, waypoint zero is the forward destination while
+        // travelling from the last point back to the beginning. Reversing there
+        // means heading back to the last valid point, not carrying on to zero.
+        if (index == 0 && loopMovement)
+        {
+            for (int i = waypoints.Length - 1; i > 0; i--)
+                if (waypoints[i] != null) return i;
+        }
+
         for (int i = index - 1; i > 0; i--)
         {
             if (waypoints[i] != null) return i;
@@ -330,7 +339,7 @@ public class MovingWaypointObject : MonoBehaviour
 
         currentWaypoint = 0;
         if (waypoints == null || waypoints.Length == 0) return;
-        currentWaypoint = ClosestWaypoint(transform.position);
+        currentWaypoint = ClosestWaypoint(CurrentPosition());
     }
 
     private void StartMoveLoop()

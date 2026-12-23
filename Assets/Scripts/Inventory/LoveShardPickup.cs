@@ -38,6 +38,7 @@ public class LoveShardPickup : MonoBehaviour
 
     private void Awake()
     {
+        ReplayManager.RegisterCommandReplayActor(transform);
         if (template == null) template = this;
 
         body = GetComponent<Rigidbody>();

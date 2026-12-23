@@ -50,9 +50,9 @@ public static class MobActivity
         for (int i = 0; i < Entries.Count; i++)
             if (Entries[i].Behaviour == behaviour) return;
 
-        Animator[] animators = behaviour.GetComponentsInChildren<Animator>(true);
-        for (int i = 0; i < animators.Length; i++)
-            ReplayManager.EnsureReplayAnimatorAlwaysAnimate(animators[i]);
+        // Runtime-spawned mobs join the replay correction map immediately, so
+        // playback does not need recurring full-scene searches to find them.
+        ReplayManager.RegisterCommandReplayActor(behaviour.transform);
 
         Entries.Add(new Entry
         {
