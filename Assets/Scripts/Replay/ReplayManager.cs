@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -176,6 +178,47 @@ public sealed class ReplayManager : MonoBehaviour
     private const string ReplayFolderName = "Replays";
     private const int BrowserCanvasOrder = 1200;
     private const int PlaybackCanvasOrder = 1300;
+    private const int ReplayBrowserPageSize = 50;
+    private const int ReplayBrowserRowsPerFrame = 8;
+    private const int ReplayBrowserScanBatchSize = 128;
+
+    private sealed class ReplayFileInfo
+    {
+        public readonly string Path;
+        public readonly DateTime LastWriteTimeUtc;
+        public readonly long Length;
+
+        public ReplayFileInfo(string path, DateTime lastWriteTimeUtc, long length)
+        {
+            Path = path;
+            LastWriteTimeUtc = lastWriteTimeUtc;
+            Length = length;
+        }
+    }
+
+    private sealed class ReplayFileIndexResult
+    {
+        public readonly List<ReplayFileInfo> Files;
+        public readonly string Error;
+
+        public ReplayFileIndexResult(List<ReplayFileInfo> files, string error = null)
+        {
+            Files = files;
+            Error = error;
+        }
+    }
+
+    private sealed class ReplayLoadResult
+    {
+        public readonly ReplayData Data;
+        public readonly string Error;
+
+        public ReplayLoadResult(ReplayData data, string error = null)
+        {
+            Data = data;
+            Error = error;
+        }
+    }
 
     private static ReplayManager instance;
     public static bool IsPlaying => instance != null &&
@@ -254,7 +297,20 @@ public sealed class ReplayManager : MonoBehaviour
     private GameObject browserCanvasRoot;
     private GameObject browserPanel;
     private RectTransform browserContent;
+    private ScrollRect browserScrollRect;
     private TMP_Text browserStatus;
+    private Button browserPreviousButton;
+    private Button browserNextButton;
+    private List<ReplayFileInfo> browserFiles = new List<ReplayFileInfo>();
+    private Coroutine browserRefreshRoutine;
+    private Coroutine browserPageRoutine;
+    private Coroutine replayLoadRoutine;
+    private CancellationTokenSource browserIndexCancellation;
+    private CancellationTokenSource replayLoadCancellation;
+    private Task<ReplayLoadResult> replayLoadTask;
+    private int browserGeneration;
+    private int browserPageGeneration;
+    private int browserPageIndex;
 
     private GameObject playbackCanvasRoot;
     private GameObject playbackOverlay;
@@ -519,6 +575,9 @@ public sealed class ReplayManager : MonoBehaviour
 
     private void OnDestroy()
     {
+        CancelBrowserIndex();
+        CancelBrowserPage();
+        CancelReplayLoad();
         SceneManager.sceneLoaded -= OnSceneLoaded;
         RestoreFollowCameras();
         RestoreReplayAnimatorCulling();
@@ -527,6 +586,13 @@ public sealed class ReplayManager : MonoBehaviour
 
     private void Update()
     {
+        if (replayLoadRoutine == null && replayLoadTask != null && replayLoadTask.IsCompleted)
+        {
+            // Observe an abandoned worker if it faulted; normal parse errors are returned as data.
+            if (replayLoadTask.IsFaulted) Debug.LogException(replayLoadTask.Exception);
+            replayLoadTask = null;
+        }
+
         if (playback != null)
         {
             UpdatePlayback();
@@ -1226,6 +1292,15 @@ public sealed class ReplayManager : MonoBehaviour
 
     private void CloseBrowser()
     {
+        browserGeneration++;
+        browserPageGeneration++;
+        CancelBrowserIndex();
+        CancelBrowserPage();
+        CancelReplayLoad();
+        browserFiles = new List<ReplayFileInfo>();
+        browserPageIndex = 0;
+        ClearBrowserRows();
+        SetBrowserPagerButtons(false);
         if (browserPanel != null) browserPanel.SetActive(false);
         if (browserCanvasRoot != null) browserCanvasRoot.SetActive(false);
     }
@@ -1262,11 +1337,11 @@ public sealed class ReplayManager : MonoBehaviour
         RectTransform scrollArea = RuntimeUI.Rect(panel, "ScrollArea");
         RuntimeUI.Place(scrollArea, new Vector2(0f, 0f), new Vector2(1f, 1f),
             new Vector2(0.5f, 0.5f), new Vector2(0f, 16f), new Vector2(-64f, -150f));
-        ScrollRect scroll = scrollArea.gameObject.AddComponent<ScrollRect>();
-        scroll.horizontal = false;
-        scroll.vertical = true;
-        scroll.movementType = ScrollRect.MovementType.Clamped;
-        scroll.scrollSensitivity = 60f;
+        browserScrollRect = scrollArea.gameObject.AddComponent<ScrollRect>();
+        browserScrollRect.horizontal = false;
+        browserScrollRect.vertical = true;
+        browserScrollRect.movementType = ScrollRect.MovementType.Clamped;
+        browserScrollRect.scrollSensitivity = 60f;
 
         RectTransform viewport = RuntimeUI.Rect(scrollArea, "Viewport");
         RuntimeUI.Stretch(viewport);
@@ -1289,14 +1364,30 @@ public sealed class ReplayManager : MonoBehaviour
         ContentSizeFitter fitter = browserContent.gameObject.AddComponent<ContentSizeFitter>();
         fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
         fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        scroll.viewport = viewport;
-        scroll.content = browserContent;
+        browserScrollRect.viewport = viewport;
+        browserScrollRect.content = browserContent;
 
         RectTransform statusRect = RuntimeUI.Rect(panel, "Status");
         RuntimeUI.Place(statusRect, new Vector2(0f, 0f), new Vector2(1f, 0f),
             new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(-64f, 52f));
-        browserStatus = RuntimeUI.AddText(statusRect, "F5 — открыть/закрыть список", 26f,
-            TextAlignmentOptions.Center, new Color(0.82f, 0.86f, 0.96f, 1f));
+        browserStatus = RuntimeUI.AddText(statusRect, "F5 — открыть/закрыть список", 20f,
+            TextAlignmentOptions.MidlineLeft, new Color(0.82f, 0.86f, 0.96f, 1f));
+        browserStatus.margin = new Vector4(18f, 0f, 310f, 0f);
+
+        RectTransform previousRect = RuntimeUI.Rect(statusRect, "PreviousPage");
+        RuntimeUI.Place(previousRect, new Vector2(1f, 0f), new Vector2(1f, 0f),
+            new Vector2(1f, 0f), new Vector2(-154f, 4f), new Vector2(140f, 44f));
+        browserPreviousButton = RuntimeUI.AddButton(previousRect, "‹ Назад", 20f,
+            new Color(0.32f, 0.30f, 0.49f, 1f), out closeLabel);
+        browserPreviousButton.onClick.AddListener(() => ShowBrowserPage(browserPageIndex - 1));
+
+        RectTransform nextRect = RuntimeUI.Rect(statusRect, "NextPage");
+        RuntimeUI.Place(nextRect, new Vector2(1f, 0f), new Vector2(1f, 0f),
+            new Vector2(1f, 0f), new Vector2(-8f, 4f), new Vector2(140f, 44f));
+        browserNextButton = RuntimeUI.AddButton(nextRect, "Далее ›", 20f,
+            new Color(0.32f, 0.30f, 0.49f, 1f), out closeLabel);
+        browserNextButton.onClick.AddListener(() => ShowBrowserPage(browserPageIndex + 1));
+        SetBrowserPagerButtons(false);
 
         browserCanvasRoot.SetActive(false);
     }
@@ -1304,57 +1395,281 @@ public sealed class ReplayManager : MonoBehaviour
     private void RefreshBrowser()
     {
         if (browserContent == null) return;
-        for (int i = browserContent.childCount - 1; i >= 0; i--)
-            Destroy(browserContent.GetChild(i).gameObject);
+
+        browserGeneration++;
+        browserPageGeneration++;
+        CancelBrowserIndex();
+        CancelBrowserPage();
+        CancelReplayLoad();
+        browserFiles = new List<ReplayFileInfo>();
+        browserPageIndex = 0;
+        ClearBrowserRows();
+        SetBrowserPagerButtons(false);
+        browserStatus.text = "Сканирование списка реплеев...";
 
         string directory = ReplayDirectory;
-        if (!Directory.Exists(directory))
-        {
-            if (browserStatus != null) browserStatus.text = "Записей пока нет. Нажмите F5 в игре, чтобы начать запись.";
-            return;
-        }
-
-        string[] files = Directory.GetFiles(directory, "*.json");
-        Array.Sort(files, (a, b) => File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
-        int added = 0;
-        for (int i = 0; i < files.Length; i++)
-        {
-            ReplayData data = ReadReplay(files[i]);
-            if (!IsValidReplay(data)) continue;
-            AddReplayButton(data, files[i]);
-            added++;
-        }
-
-        if (browserStatus != null)
-            browserStatus.text = added == 0
-                ? "Записей пока нет. Нажмите F5 в игре, чтобы начать запись."
-                : "ЛКМ — воспроизвести   •   удерживайте ПКМ 1,2 с — удалить   •   Esc — закрыть";
-
-        Canvas.ForceUpdateCanvases();
-        LayoutRebuilder.ForceRebuildLayoutImmediate(browserContent);
+        CancellationTokenSource cancellation = new CancellationTokenSource();
+        CancellationToken token = cancellation.Token;
+        Task<ReplayFileIndexResult> task = Task.Run(
+            () => BuildReplayFileIndex(directory, token), token);
+        browserIndexCancellation = cancellation;
+        browserRefreshRoutine = StartCoroutine(
+            WaitForBrowserIndex(browserGeneration, task, cancellation));
     }
 
-    private void AddReplayButton(ReplayData data, string filePath)
+    private IEnumerator WaitForBrowserIndex(int generation,
+        Task<ReplayFileIndexResult> task, CancellationTokenSource cancellation)
+    {
+        // Yield once so StartCoroutine's handle is stored before this can finish.
+        yield return null;
+        while (generation == browserGeneration && !task.IsCompleted) yield return null;
+        if (generation != browserGeneration) yield break;
+
+        browserRefreshRoutine = null;
+        if (browserIndexCancellation == cancellation) browserIndexCancellation = null;
+        cancellation.Dispose();
+
+        if (task.IsCanceled)
+        {
+            browserStatus.text = "Сканирование списка отменено.";
+            SetBrowserPagerButtons(false);
+            yield break;
+        }
+        if (task.IsFaulted)
+        {
+            Exception exception = task.Exception != null
+                ? task.Exception.GetBaseException() : null;
+            browserStatus.text = "Не удалось прочитать список реплеев.";
+            Debug.LogWarning("[Replay] Не удалось просканировать каталог реплеев: " +
+                (exception != null ? exception.Message : "неизвестная ошибка"));
+            SetBrowserPagerButtons(false);
+            yield break;
+        }
+
+        ReplayFileIndexResult result = task.Result;
+        if (result == null || result.Error != null)
+        {
+            browserStatus.text = "Не удалось прочитать список реплеев.";
+            if (result != null)
+                Debug.LogWarning("[Replay] Не удалось просканировать каталог реплеев: " + result.Error);
+            SetBrowserPagerButtons(false);
+            yield break;
+        }
+
+        browserFiles = result.Files;
+        if (browserFiles.Count == 0)
+        {
+            browserStatus.text = "Записей пока нет. Нажмите F5 в игре, чтобы начать запись.";
+            SetBrowserPagerButtons(false);
+            yield break;
+        }
+
+        ShowBrowserPage(0);
+    }
+
+    private void ShowBrowserPage(int requestedPage)
+    {
+        if (browserFiles.Count == 0) return;
+
+        int pageCount = (browserFiles.Count + ReplayBrowserPageSize - 1) /
+            ReplayBrowserPageSize;
+        browserPageIndex = Mathf.Clamp(requestedPage, 0, pageCount - 1);
+        CancelBrowserPage();
+        int generation = ++browserPageGeneration;
+        SetBrowserPagerButtons(false);
+        browserStatus.text = "Загрузка страницы списка...";
+        browserPageRoutine = StartCoroutine(BuildBrowserPage(generation, browserPageIndex));
+    }
+
+    private IEnumerator BuildBrowserPage(int generation, int pageIndex)
+    {
+        yield return null;
+        if (generation != browserPageGeneration) yield break;
+
+        ClearBrowserRows();
+        if (browserScrollRect != null)
+        {
+            browserScrollRect.StopMovement();
+            browserScrollRect.verticalNormalizedPosition = 1f;
+        }
+
+        int start = pageIndex * ReplayBrowserPageSize;
+        int end = Mathf.Min(start + ReplayBrowserPageSize, browserFiles.Count);
+        int added = 0;
+        for (int i = start; i < end; i++)
+        {
+            if (generation != browserPageGeneration) yield break;
+            AddReplayButton(browserFiles[i]);
+            added++;
+            if (added % ReplayBrowserRowsPerFrame == 0 && i + 1 < end)
+                yield return null;
+        }
+
+        if (generation != browserPageGeneration) yield break;
+        browserPageRoutine = null;
+        SetBrowserPagerButtons(true);
+        int pageCount = (browserFiles.Count + ReplayBrowserPageSize - 1) /
+            ReplayBrowserPageSize;
+        browserStatus.text = "Стр. " + (pageIndex + 1) + "/" + pageCount +
+            " • " + browserFiles.Count + " файлов • ЛКМ — играть • удерж. ПКМ 1,2 с — удалить";
+    }
+
+    private void ClearBrowserRows()
+    {
+        if (browserContent == null) return;
+        for (int i = browserContent.childCount - 1; i >= 0; i--)
+            Destroy(browserContent.GetChild(i).gameObject);
+    }
+
+    private void CancelBrowserIndex()
+    {
+        if (browserRefreshRoutine != null)
+        {
+            StopCoroutine(browserRefreshRoutine);
+            browserRefreshRoutine = null;
+        }
+        if (browserIndexCancellation != null)
+        {
+            browserIndexCancellation.Cancel();
+            browserIndexCancellation.Dispose();
+            browserIndexCancellation = null;
+        }
+    }
+
+    private void CancelBrowserPage()
+    {
+        if (browserPageRoutine != null)
+        {
+            StopCoroutine(browserPageRoutine);
+            browserPageRoutine = null;
+        }
+    }
+
+    private void CancelReplayLoad()
+    {
+        if (replayLoadRoutine != null)
+        {
+            StopCoroutine(replayLoadRoutine);
+            replayLoadRoutine = null;
+        }
+        if (replayLoadCancellation != null)
+        {
+            replayLoadCancellation.Cancel();
+            replayLoadCancellation.Dispose();
+            replayLoadCancellation = null;
+        }
+    }
+
+    private void SetBrowserPagerButtons(bool enabled)
+    {
+        int pageCount = browserFiles.Count == 0 ? 0 :
+            (browserFiles.Count + ReplayBrowserPageSize - 1) / ReplayBrowserPageSize;
+        bool canNavigate = enabled && browserRefreshRoutine == null &&
+            browserPageRoutine == null && replayLoadRoutine == null;
+        if (browserPreviousButton != null)
+            browserPreviousButton.interactable = canNavigate && browserPageIndex > 0;
+        if (browserNextButton != null)
+            browserNextButton.interactable = canNavigate && browserPageIndex + 1 < pageCount;
+    }
+
+    private void AddReplayButton(ReplayFileInfo file)
     {
         RectTransform row = RuntimeUI.Rect(browserContent, "ReplayRow");
         LayoutElement size = row.gameObject.AddComponent<LayoutElement>();
         size.preferredHeight = 90f;
         size.minHeight = 90f;
         TextMeshProUGUI label;
-        string display = data.title + "  ·  " + data.startScene + "  ·  " + FormatTime(data.duration);
+        string title = Path.GetFileNameWithoutExtension(file.Path);
+        if (title.StartsWith("replay_", StringComparison.OrdinalIgnoreCase))
+            title = "Replay " + file.LastWriteTimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        string display = title + "  ·  " + FormatReplayFileSize(file.Length);
         Button button = RuntimeUI.AddButton(row, display, 26f,
             new Color(0.22f, 0.25f, 0.40f, 1f), out label);
         label.alignment = TextAlignmentOptions.MidlineLeft;
         label.margin = new Vector4(28f, 4f, 24f, 4f);
-        button.onClick.AddListener(() => StartPlayback(data));
+        button.onClick.AddListener(() => LoadReplayForPlayback(file.Path));
 
         ReplaySlotView slot = row.gameObject.AddComponent<ReplaySlotView>();
-        slot.Configure(filePath, RefreshBrowser);
+        slot.Configure(file.Path, RefreshBrowser);
+    }
+
+    private void LoadReplayForPlayback(string filePath)
+    {
+        if (replayLoadRoutine != null || string.IsNullOrEmpty(filePath)) return;
+        if (replayLoadTask != null && !replayLoadTask.IsCompleted)
+        {
+            browserStatus.text = "Завершается отменённая загрузка; повторите выбор после её окончания.";
+            return;
+        }
+        replayLoadTask = null;
+
+        browserStatus.text = "Загрузка и проверка реплея в фоне...";
+        SetBrowserPagerButtons(false);
+        CancellationTokenSource cancellation = new CancellationTokenSource();
+        CancellationToken token = cancellation.Token;
+        Task<ReplayLoadResult> task = Task.Run(
+            () => ReadReplayForPlayback(filePath, token), token);
+        replayLoadCancellation = cancellation;
+        replayLoadTask = task;
+        replayLoadRoutine = StartCoroutine(WaitForReplayLoad(filePath, task, cancellation));
+    }
+
+    private IEnumerator WaitForReplayLoad(string filePath,
+        Task<ReplayLoadResult> task, CancellationTokenSource cancellation)
+    {
+        yield return null;
+        while (replayLoadCancellation == cancellation && !task.IsCompleted)
+            yield return null;
+        if (replayLoadCancellation != cancellation) yield break;
+
+        replayLoadRoutine = null;
+        replayLoadCancellation = null;
+        if (replayLoadTask == task) replayLoadTask = null;
+        cancellation.Dispose();
+
+        if (task.IsCanceled)
+        {
+            browserStatus.text = "Загрузка реплея отменена.";
+            SetBrowserPagerButtons(true);
+            yield break;
+        }
+        if (task.IsFaulted)
+        {
+            Exception exception = task.Exception != null
+                ? task.Exception.GetBaseException() : null;
+            browserStatus.text = "Не удалось открыть реплей.";
+            Debug.LogWarning("[Replay] Не удалось загрузить " + filePath + ": " +
+                (exception != null ? exception.Message : "неизвестная ошибка"));
+            SetBrowserPagerButtons(true);
+            yield break;
+        }
+
+        ReplayLoadResult result = task.Result;
+        if (result == null || result.Data == null)
+        {
+            browserStatus.text = "Файл не является корректным реплеем или не читается.";
+            if (result != null && !string.IsNullOrEmpty(result.Error))
+                Debug.LogWarning("[Replay] Не удалось загрузить " + filePath + ": " + result.Error);
+            SetBrowserPagerButtons(true);
+            yield break;
+        }
+
+        StartPlayback(result.Data);
+    }
+
+    private static string FormatReplayFileSize(long bytes)
+    {
+        if (bytes < 1024L * 1024L)
+            return Math.Max(1L, (bytes + 512L) / 1024L).ToString() + " KB";
+        double megabytes = bytes / (1024d * 1024d);
+        return megabytes < 1024d
+            ? megabytes.ToString("0.#") + " MB"
+            : (megabytes / 1024d).ToString("0.##") + " GB";
     }
 
     private void StartPlayback(ReplayData data)
     {
-        if (!IsValidReplay(data)) return;
+        // The browser reads and validates this data on a worker before playback starts.
         CloseBrowser();
 
         recording = null;
@@ -2630,21 +2945,84 @@ public sealed class ReplayManager : MonoBehaviour
         if (recording != null) StopRecording();
     }
 
-    private static ReplayData ReadReplay(string path)
+    // The index only gathers file metadata; JSON is read and validated only when
+    // a replay is selected, so opening the browser never loads every large replay.
+    private static ReplayFileIndexResult BuildReplayFileIndex(string directory,
+        CancellationToken cancellationToken)
     {
+        List<ReplayFileInfo> files = new List<ReplayFileInfo>();
         try
         {
-            return JsonUtility.FromJson<ReplayData>(File.ReadAllText(path));
+            if (!Directory.Exists(directory)) return new ReplayFileIndexResult(files);
+
+            int scanned = 0;
+            foreach (string path in Directory.EnumerateFiles(directory, "*.json",
+                SearchOption.TopDirectoryOnly))
+            {
+                if (scanned++ % ReplayBrowserScanBatchSize == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                try
+                {
+                    FileInfo file = new FileInfo(path);
+                    if (file.Exists)
+                        files.Add(new ReplayFileInfo(path, file.LastWriteTimeUtc, file.Length));
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            int comparisons = 0;
+            files.Sort((left, right) =>
+            {
+                if (comparisons++ % ReplayBrowserScanBatchSize == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+                int byDate = right.LastWriteTimeUtc.CompareTo(left.LastWriteTimeUtc);
+                return byDate != 0 ? byDate :
+                    string.Compare(left.Path, right.Path, StringComparison.OrdinalIgnoreCase);
+            });
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ReplayFileIndexResult(files);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception exception)
         {
-            Debug.LogWarning("[Replay] Skipping unreadable file " + path + ": " + exception.Message);
-            return null;
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
+            return new ReplayFileIndexResult(null, exception.Message);
         }
     }
 
-    private static bool IsValidReplay(ReplayData data)
+    private static ReplayLoadResult ReadReplayForPlayback(string path,
+        CancellationToken cancellationToken)
     {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string json = File.ReadAllText(path);
+            cancellationToken.ThrowIfCancellationRequested();
+            ReplayData data = JsonUtility.FromJson<ReplayData>(json);
+            if (!IsValidReplay(data, cancellationToken))
+                return new ReplayLoadResult(null, "Replay data failed validation.");
+            return new ReplayLoadResult(data);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return new ReplayLoadResult(null, exception.Message);
+        }
+    }
+
+    private static bool IsValidReplay(ReplayData data, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (data == null || (data.version != 1 && data.version != 2) ||
             string.IsNullOrEmpty(data.startScene) || data.duration < 0f ||
             float.IsNaN(data.duration) || float.IsInfinity(data.duration)) return false;
@@ -2655,6 +3033,8 @@ public sealed class ReplayManager : MonoBehaviour
             float previousFrameTime = -1f;
             for (int i = 0; i < data.frames.Length; i++)
             {
+                if (i % ReplayBrowserScanBatchSize == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
                 ReplayFrame frame = data.frames[i];
                 if (frame == null || string.IsNullOrEmpty(frame.scene) || frame.time < 0f ||
                     float.IsNaN(frame.time) || float.IsInfinity(frame.time) ||
@@ -2670,6 +3050,8 @@ public sealed class ReplayManager : MonoBehaviour
         {
             for (int i = 0; i < data.inputs.Length; i++)
             {
+                if (i % ReplayBrowserScanBatchSize == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
                 ReplayInputCommand command = data.inputs[i];
                 if (command == null || command.time < 0f || float.IsNaN(command.time) ||
                     float.IsInfinity(command.time) || command.time < previousCommandTime ||
@@ -2684,6 +3066,8 @@ public sealed class ReplayManager : MonoBehaviour
         {
             for (int i = 0; i < data.events.Length; i++)
             {
+                if (i % ReplayBrowserScanBatchSize == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
                 ReplayEvent replayEvent = data.events[i];
                 if (replayEvent == null || replayEvent.time < 0f ||
                     float.IsNaN(replayEvent.time) || float.IsInfinity(replayEvent.time) ||
@@ -2697,6 +3081,8 @@ public sealed class ReplayManager : MonoBehaviour
         {
             for (int i = 0; i < data.frames.Length; i++)
             {
+                if (i % ReplayBrowserScanBatchSize == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
                 ReplayFrame frame = data.frames[i];
                 if (frame == null || string.IsNullOrEmpty(frame.scene) || frame.time < 0f ||
                     float.IsNaN(frame.time) || float.IsInfinity(frame.time) ||
