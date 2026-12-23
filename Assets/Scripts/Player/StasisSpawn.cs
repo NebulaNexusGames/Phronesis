@@ -56,6 +56,8 @@ public class StasisSpawn : MonoBehaviour
     private float visual;
     private bool active;
     private bool breaking;
+    private bool replayManaged;
+    private bool replaySuppressed;
     private Light crystalLight;
     private AudioSource audioSource;
     private AudioClip crackClip;
@@ -105,6 +107,10 @@ public class StasisSpawn : MonoBehaviour
         if (merge == null) merge = GetComponent<MergeController>();
         if (crystal == null) crystal = transform.Find("StasisCrystal");
         EnsureAudio();
+        // Replay playback owns stasis timing. Mark the component before Start
+        // so physical key presses during scene setup cannot break the crystal.
+        replayManaged = ReplayManager.IsPlaying;
+        if (replayManaged && crystal != null) crystal.gameObject.SetActive(false);
         // Awake runs at sceneLoaded, before the save loader teleports Love to
         // the respawn point, so this is the authored crystal-to-character gap.
         CaptureCrystalOffset();
@@ -119,7 +125,7 @@ public class StasisSpawn : MonoBehaviour
 
     private void Start()
     {
-        BeginStasis();
+        if (!replayManaged) BeginStasis();
     }
 
     private void BeginStasis()
@@ -161,6 +167,61 @@ public class StasisSpawn : MonoBehaviour
         BuildHint();
     }
 
+    /// <summary>
+    /// Leaves the spawn intro under replay-timeline control. If no break event
+    /// was recorded, remove the authored crystal and unlock the party entirely.
+    /// </summary>
+    internal void PrepareForReplay(bool keepStasisUntilRecordedBreak)
+    {
+        replayManaged = true;
+        replaySuppressed = !keepStasisUntilRecordedBreak;
+        enabled = true;
+
+        if (!keepStasisUntilRecordedBreak)
+        {
+            SuppressStasisForReplay();
+            enabled = false;
+            return;
+        }
+
+        if (!active && !breaking)
+            BeginStasis();
+        else
+        {
+            if (crystal != null) crystal.gameObject.SetActive(true);
+            PlayerInput.StasisLocked = true;
+            SetBodiesFrozen(true);
+        }
+    }
+
+    /// <summary>Called by ReplayManager at the recorded break timestamp.</summary>
+    internal void BreakForReplay()
+    {
+        if (!replayManaged || replaySuppressed || breaking) return;
+        if (!active) BeginStasis();
+        if (active) BreakCrystal();
+    }
+
+    private void SuppressStasisForReplay()
+    {
+        bool ownedStasisEffects = active || breaking;
+        StopAllCoroutines();
+        active = false;
+        breaking = false;
+        PlayerInput.StasisLocked = false;
+        SetBodiesFrozen(false);
+        BuildingDarkness.Remove(this);
+        if (ownedStasisEffects) BuildingDarkness.ForceRestore();
+        RestoreCamera();
+        if (crystalLight != null)
+        {
+            Destroy(crystalLight.gameObject);
+            crystalLight = null;
+        }
+        HideHint();
+        if (crystal != null) crystal.gameObject.SetActive(false);
+    }
+
     private void CaptureCamera()
     {
         mainCamera = Camera.main;
@@ -177,7 +238,7 @@ public class StasisSpawn : MonoBehaviour
 
     private void Update()
     {
-        if (!active || breaking) return;
+        if (!active || breaking || replayManaged) return;
 
         float dt = Time.deltaTime;
 
@@ -205,7 +266,9 @@ public class StasisSpawn : MonoBehaviour
     {
         FollowCrystal();
 
-        if (!active || breaking || mainCamera == null) return;
+        // ReplayManager owns camera input and camera pose. Keep the crystal
+        // attached to the player, but never let the intro dolly fight free cam.
+        if (replayManaged || !active || breaking || mainCamera == null) return;
 
         Vector3 position = mainCamera.transform.position;
         position.z = Mathf.Lerp(baselineZ, baselineZ * closeCameraFraction, visual);
@@ -231,8 +294,9 @@ public class StasisSpawn : MonoBehaviour
 
     private void BreakCrystal()
     {
-        if (breaking) return;
+        if (breaking || !active) return;
         breaking = true;
+        ReplayManager.RecordEvent("StasisCrystalBroken");
 
         // The break is instant: no fade, exactly as requested.
         charge = 0f;
