@@ -82,6 +82,7 @@ public sealed class PauseMenu : MonoBehaviour
     private GameObject settingsPanel;
     private RectTransform settingsContent;
     private Button resumeButton;
+    private Button aceReplayButton;
 
     private Image languageRuImage;
     private Image languageEnImage;
@@ -186,6 +187,7 @@ public sealed class PauseMenu : MonoBehaviour
     private void Update()
     {
         GameAudio.Tick(Time.unscaledTime);
+        UpdateAceReplayButtonState();
         if (ReplayManager.IsPlaying) return;
 
         // Safety net for scenes without a running FollowCamera/BuildingArea: the
@@ -450,18 +452,12 @@ public sealed class PauseMenu : MonoBehaviour
         BuildingCameraZoom.ResetForSceneLoad();
         FollowCamera.ResetSharedFocus();
 
-        bool replayPlayback = ReplayManager.IsPlaying && scene.name != "Menu";
-        bool commandReplayPlayback = replayPlayback && ReplayManager.IsCommandPlayback;
+        // ACE's in-memory viewer never owns scene transitions; its integration
+        // restores its saved flow/time state when it releases the scene manager.
         GameFlow.Paused = false;
-        GameFlow.PhotoMode = replayPlayback && !commandReplayPlayback;
-        // Legacy photo-mode replays own the frame through the global input lock.
-        // Command replays instead keep the freshly loaded scene's gameplay
-        // input available so their virtual input stream can drive it. The replay
-        // manager restores the recording's initial input lock after first setup.
-        // Interface-only scenes still keep their normal input lock.
-        GameFlow.InputBlocked = (replayPlayback && !commandReplayPlayback) ||
-                               scene.name == "Menu" || scene.name == "AlphaIntro";
-        Time.timeScale = replayPlayback ? 0f : 1f;
+        GameFlow.PhotoMode = false;
+        GameFlow.InputBlocked = scene.name == "Menu" || scene.name == "AlphaIntro";
+        Time.timeScale = 1f;
         GameAudio.ResetForSceneLoad();
         GameAudio.SetMuffled(false);
         SceneTextLocalization.Apply();
@@ -678,9 +674,9 @@ public sealed class PauseMenu : MonoBehaviour
 
         RectTransform buttons = RuntimeUI.Rect(panel, "Buttons");
         RuntimeUI.Place(buttons, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-            new Vector2(0.5f, 0.5f), new Vector2(0f, -26f), new Vector2(1300f, 700f));
+            new Vector2(0.5f, 0.5f), new Vector2(0f, -70f), new Vector2(1300f, 800f));
         VerticalLayoutGroup layout = buttons.gameObject.AddComponent<VerticalLayoutGroup>();
-        layout.spacing = 26f;
+        layout.spacing = 18f;
         layout.padding = new RectOffset(0, 0, 0, 0);
         layout.childAlignment = TextAnchor.MiddleCenter;
         layout.childControlWidth = true;
@@ -702,6 +698,12 @@ public sealed class PauseMenu : MonoBehaviour
         Bind(label, () => Localization.T("Фото режим"));
         photo.onClick.AddListener(EnterPhotoMode);
 
+        aceReplayButton = MakeMenuButton(buttons, "Повтор ACE (F5)", 42f,
+            ButtonColor, out label, 100f);
+        Bind(label, () => Localization.T("Повтор ACE (F5)"));
+        aceReplayButton.onClick.AddListener(StartAceReplayFromPauseMenu);
+        aceReplayButton.gameObject.SetActive(false);
+
         Button exit = MakeMenuButton(buttons, "Выход в главное меню", 46f, ButtonColor, out label);
         Bind(label, () => Localization.T("Выход в главное меню"));
         exit.onClick.AddListener(ExitToMainMenu);
@@ -719,15 +721,34 @@ public sealed class PauseMenu : MonoBehaviour
         SceneFade.LoadScene("Menu");
     }
 
-    private Button MakeMenuButton(Transform parent, string text, float fontSize, Color color, out TextMeshProUGUI label)
+    private Button MakeMenuButton(Transform parent, string text, float fontSize, Color color,
+        out TextMeshProUGUI label, float preferredHeight = 150f)
     {
         RectTransform rect = RuntimeUI.Rect(parent, "Button");
         LayoutElement element = rect.gameObject.AddComponent<LayoutElement>();
-        element.preferredHeight = 150f;
-        element.minHeight = 150f;
+        element.preferredHeight = preferredHeight;
+        element.minHeight = preferredHeight;
         element.flexibleHeight = 0f;
         label = null;
         return RuntimeUI.AddButton(rect, text, fontSize, color, out label);
+    }
+
+    private void UpdateAceReplayButtonState()
+    {
+        if (aceReplayButton == null) return;
+
+        bool available = ACEReplayIntegration.IsAvailable;
+        if (aceReplayButton.gameObject.activeSelf != available)
+            aceReplayButton.gameObject.SetActive(available);
+        if (available)
+            aceReplayButton.interactable = ACEReplayIntegration.CanStartReplay;
+    }
+
+    private void StartAceReplayFromPauseMenu()
+    {
+        if (state != MenuState.Main) return;
+        Resume();
+        ACEReplayIntegration.TryStartReplay();
     }
 
     private void BuildSettingsPanel(Transform parent)
