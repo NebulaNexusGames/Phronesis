@@ -224,7 +224,7 @@ public sealed class ReplayManager : MonoBehaviour
     private Vector2 recordingMousePosition;
     private float playbackTime;
     private string lastRecordingActorScene = "";
-    private int recordingNodeSceneHandle = -1;
+    private ulong recordingNodeSceneHandle = ulong.MaxValue;
     private float nextRecordingSnapshotAt;
     private float nextRecordingNodeRefreshAt;
     private bool recordingNodesDirty = true;
@@ -752,7 +752,7 @@ public sealed class ReplayManager : MonoBehaviour
         currentRecordedActorIds.Clear();
         lastRecordedActorStates.Clear();
         lastRecordingActorScene = string.Empty;
-        recordingNodeSceneHandle = -1;
+        recordingNodeSceneHandle = ulong.MaxValue;
         recordingNodesDirty = true;
         recordingSceneStartPending = false;
         recordedKeyStates.Clear();
@@ -794,7 +794,8 @@ public sealed class ReplayManager : MonoBehaviour
     private void RefreshRecordingNodeCache(bool force)
     {
         Scene scene = SceneManager.GetActiveScene();
-        if (recordingNodeSceneHandle != scene.handle)
+        ulong sceneHandle = scene.handle.GetRawData();
+        if (recordingNodeSceneHandle != sceneHandle)
         {
             force = true;
             recordingNodesDirty = true;
@@ -815,7 +816,7 @@ public sealed class ReplayManager : MonoBehaviour
             recordingNodeIds[node] = StableObjectId(node);
         }
 
-        recordingNodeSceneHandle = scene.handle;
+        recordingNodeSceneHandle = sceneHandle;
         recordingNodesDirty = false;
         nextRecordingNodeRefreshAt = Time.unscaledTime + RecordingNodeRefreshInterval;
     }
