@@ -43,6 +43,33 @@ public static class MobActivity
     private static readonly Plane[] Frustum = new Plane[6];
     private static float nextTick;
     private static Camera cachedCamera;
+    private static bool replayMode;
+
+    public static void SetReplayMode(bool active)
+    {
+        replayMode = active;
+        if (!active)
+        {
+            nextTick = 0f;
+            return;
+        }
+
+        float now = Time.unscaledTime;
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            Entry entry = Entries[i];
+            if (entry.Behaviour == null) continue;
+            RefreshRenderers(entry, now);
+            entry.Hidden = false;
+            entry.VisibleUntil = now + RevealHoldSeconds;
+            if (entry.Renderers == null) continue;
+            for (int rendererIndex = 0; rendererIndex < entry.Renderers.Length; rendererIndex++)
+            {
+                Renderer renderer = entry.Renderers[rendererIndex];
+                if (renderer != null) renderer.forceRenderingOff = false;
+            }
+        }
+    }
 
     public static void Register(MonoBehaviour behaviour)
     {
@@ -74,6 +101,7 @@ public static class MobActivity
         Entries.Clear();
         nextTick = 0f;
         cachedCamera = null;
+        replayMode = false;
         for (int i = 0; i < Frustum.Length; i++) Frustum[i] = new Plane();
     }
 
@@ -84,6 +112,13 @@ public static class MobActivity
     /// </summary>
     public static void Tick()
     {
+        if (ReplayManager.IsPlaying)
+        {
+            if (!replayMode) SetReplayMode(true);
+            return;
+        }
+        if (replayMode) SetReplayMode(false);
+
         float now = Time.unscaledTime;
 
         // While the game is paused (photo mode) the camera can be panned, so

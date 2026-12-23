@@ -408,15 +408,17 @@ public class PlayerShield : MonoBehaviour
 
     private void ApplyZoom(Camera cam, float amount)
     {
-        if (cam == null || savedFov <= 0f) return;
+        if (ReplayManager.IsPlaying || cam == null || savedFov <= 0f) return;
         float eased = amount * amount * (3f - 2f * amount);
         cam.fieldOfView = Mathf.Lerp(savedFov, savedFov * ParryZoomScale, eased);
     }
 
     private void RestoreCameraZoom()
     {
-        if (savedFov > 0f && Camera.main != null) Camera.main.fieldOfView = savedFov;
+        if (!ReplayManager.IsPlaying && savedFov > 0f && Camera.main != null)
+            Camera.main.fieldOfView = savedFov;
         savedFov = -1f;
+        if (ReplayManager.IsPlaying) return;
 
         // The parry changed the lens while the shared building/dialogue zoom was
         // suspended. Re-apply its factor so the camera cannot stay at the parry

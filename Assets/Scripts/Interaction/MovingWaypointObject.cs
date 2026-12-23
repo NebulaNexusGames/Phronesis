@@ -2,12 +2,31 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Движущийся объект: проходит точки маршрута 0 → 1 → ... → последнюю.
-/// При включённом таймере все рычаги/кнопки должны активироваться за отведённое
-/// время. Если хотя бы один активатор выключается, объект возвращается к первой точке.
+/// Движущийся объект, следующий точкам маршрута. В обычном режиме все заданные
+/// активаторы управляют движением к началу/вперёд; опциональные этапы позволяют
+/// каждому условию открывать отдельную точку маршрута и фиксировать импульсные
+/// активаторы вроде напольной кнопки.
 /// </summary>
 public class MovingWaypointObject : MonoBehaviour
 {
+    [System.Serializable]
+    private sealed class WaypointActivationStage
+    {
+        [Tooltip("Активаторы, открывающие этот этап. Все условия проверяются вместе.")]
+        public MonoBehaviour[] activators = System.Array.Empty<MonoBehaviour>();
+        [Tooltip("Точка маршрута, к которой платформа движется на этом этапе.")]
+        [Min(0)] public int targetWaypointIndex = 1;
+        [Tooltip("Если включено, достаточно одного активного активатора; иначе нужны все.")]
+        public bool requireAllActivators = true;
+        [Tooltip("Зафиксировать достигнутый этап, даже если активатор выключится (например, краткое нажатие кнопки).")]
+        public bool latchWhenActivated;
+        [Tooltip("Снять фиксацию, если предыдущий этап перестал быть активным.")]
+        public bool resetLatchWhenPreviousStageInactive = true;
+
+        [System.NonSerialized] public IPuzzleActivator[] Gates = System.Array.Empty<IPuzzleActivator>();
+        [System.NonSerialized] public bool Latched;
+    }
+
     [Header("Движение")]
     [SerializeField] private Transform[] waypoints;
     [SerializeField] private float speed = 3f;
@@ -23,6 +42,15 @@ public class MovingWaypointObject : MonoBehaviour
     [Tooltip("Объект движется вперёд, когда активны все назначенные рычаги/кнопки; " +
              "выключение любого возвращает его к первой точке.")]
     [SerializeField] private MonoBehaviour[] activators;
+
+    [Header("Этапы маршрута (необязательно)")]
+    [Tooltip("Если этапы заданы, каждый последовательный этап открывает указанную точку и останавливает объект там. " +
+             "Например: рычаг → точка 1, кнопка → точка 2 (для кнопки включите фиксацию). " +
+             "Незаполненные этапы блокируют следующие; без этапов действует условие включения выше.")]
+    [SerializeField] private WaypointActivationStage[] activationStages =
+        System.Array.Empty<WaypointActivationStage>();
+    [Tooltip("Точка, к которой объект возвращается, когда первый этап закрыт.")]
+    [SerializeField, Min(0)] private int defaultTargetWaypointIndex;
 
     [Header("Звук движения")]
     [Tooltip("Одноразовый звук в начале движения. Пусто — без звука.")]
@@ -66,10 +94,20 @@ public class MovingWaypointObject : MonoBehaviour
     }
 
     private IPuzzleActivator[] gates = System.Array.Empty<IPuzzleActivator>();
+    private IPuzzleActivator[] subscribedGates = System.Array.Empty<IPuzzleActivator>();
     private Rigidbody body;
     private int currentWaypoint;
     private bool returningToStart;
     private int returnWaypoint;
+
+    // Staged movement follows the authored waypoint order in either direction,
+    // stopping at the currently unlocked stage instead of looping automatically.
+    private int stagedCurrentWaypoint;
+    private int stagedSegmentFrom;
+    private int stagedSegmentTo;
+    private int stagedTargetWaypoint = int.MinValue;
+    private bool stagedRouteInitialized;
+    private bool stagedSegmentActive;
     private bool timerActive;
     private float timerRemaining;
     private bool suppressGateCallback;
@@ -79,26 +117,47 @@ public class MovingWaypointObject : MonoBehaviour
     private void Awake()
     {
         body = GetComponent<Rigidbody>();
-        gates = ResolveGates();
-        for (int i = 0; i < gates.Length; i++)
-            gates[i].StateChanged += OnGateStateChanged;
+        gates = ResolveGates(activators);
+
+        List<IPuzzleActivator> allGates = new List<IPuzzleActivator>(gates);
+        HashSet<IPuzzleActivator> uniqueGates = new HashSet<IPuzzleActivator>(gates);
+        if (activationStages != null)
+        {
+            for (int stageIndex = 0; stageIndex < activationStages.Length; stageIndex++)
+            {
+                WaypointActivationStage stage = activationStages[stageIndex];
+                if (stage == null) continue;
+                stage.Gates = ResolveGates(stage.activators);
+                for (int gateIndex = 0; gateIndex < stage.Gates.Length; gateIndex++)
+                {
+                    IPuzzleActivator gate = stage.Gates[gateIndex];
+                    if (gate != null && uniqueGates.Add(gate)) allGates.Add(gate);
+                }
+            }
+        }
+
+        subscribedGates = allGates.ToArray();
+        for (int i = 0; i < subscribedGates.Length; i++)
+            if (subscribedGates[i] != null)
+                subscribedGates[i].StateChanged += OnGateStateChanged;
     }
 
     private void Start()
     {
         IsMoving = false;
-        Evaluate();
+        if (!ReplayManager.IsPlaying) Evaluate();
     }
 
     private void OnDestroy()
     {
         // Awake may never have run (the object was destroyed/never activated
         // before its first enable), which used to throw every scene unload.
-        if (gates != null)
+        if (subscribedGates != null)
         {
-            for (int i = 0; i < gates.Length; i++)
+            for (int i = 0; i < subscribedGates.Length; i++)
             {
-                if (gates[i] != null) gates[i].StateChanged -= OnGateStateChanged;
+                if (subscribedGates[i] != null)
+                    subscribedGates[i].StateChanged -= OnGateStateChanged;
             }
         }
         StopTimer();
@@ -106,6 +165,11 @@ public class MovingWaypointObject : MonoBehaviour
 
     private void Update()
     {
+        // During replay, recorded transform samples own the platform. Running
+        // activator/timer logic here could move a platform that stayed still in
+        // the recording, or pull a staged lift away from its recorded position.
+        if (ReplayManager.IsPlaying) return;
+
         if (timerActive)
         {
             timerRemaining -= Time.deltaTime;
@@ -118,17 +182,31 @@ public class MovingWaypointObject : MonoBehaviour
         // Platforms and the characters riding them are simulated in the same
         // fixed step. Moving in Update let a fast lift advance between physics
         // steps and lose the player standing on it.
-        if (IsMoving) Move(Time.fixedDeltaTime);
+        if (!ReplayManager.IsPlaying && IsMoving)
+        {
+            if (HasActivationStages) MoveStaged(Time.fixedDeltaTime);
+            else Move(Time.fixedDeltaTime);
+        }
     }
 
-    private IPuzzleActivator[] ResolveGates()
-    {
-        if (activators == null || activators.Length == 0) return new IPuzzleActivator[0];
+    private bool HasActivationStages => activationStages != null && activationStages.Length > 0;
 
-        List<IPuzzleActivator> result = new List<IPuzzleActivator>(activators.Length);
-        for (int i = 0; i < activators.Length; i++)
+    private bool HasAnyWaypoint()
+    {
+        if (waypoints == null) return false;
+        for (int i = 0; i < waypoints.Length; i++)
+            if (waypoints[i] != null) return true;
+        return false;
+    }
+
+    private static IPuzzleActivator[] ResolveGates(MonoBehaviour[] sources)
+    {
+        if (sources == null || sources.Length == 0) return System.Array.Empty<IPuzzleActivator>();
+
+        List<IPuzzleActivator> result = new List<IPuzzleActivator>(sources.Length);
+        for (int i = 0; i < sources.Length; i++)
         {
-            IPuzzleActivator gate = activators[i] as IPuzzleActivator;
+            IPuzzleActivator gate = sources[i] as IPuzzleActivator;
             if (gate != null) result.Add(gate);
         }
         return result.ToArray();
@@ -136,12 +214,21 @@ public class MovingWaypointObject : MonoBehaviour
 
     private void OnGateStateChanged(bool activated)
     {
-        if (suppressGateCallback) return;
+        if (suppressGateCallback || ReplayManager.IsPlaying) return;
         Evaluate();
     }
 
     private void Evaluate()
     {
+        if (ReplayManager.IsPlaying) return;
+
+        if (HasActivationStages)
+        {
+            StopTimer();
+            EvaluateActivationStages();
+            return;
+        }
+
         if (gates.Length == 0)
         {
             StopTimer();
@@ -166,6 +253,79 @@ public class MovingWaypointObject : MonoBehaviour
         }
 
         ReturnToStart();
+    }
+
+    private void EvaluateActivationStages()
+    {
+        if (!HasAnyWaypoint())
+        {
+            SetMoving(false);
+            return;
+        }
+
+        int targetWaypoint = ResolveWaypointIndex(defaultTargetWaypointIndex);
+        bool previousStagesSatisfied = true;
+        for (int i = 0; i < activationStages.Length; i++)
+        {
+            WaypointActivationStage stage = activationStages[i];
+            if (stage == null)
+            {
+                previousStagesSatisfied = false;
+                continue;
+            }
+
+            if (!previousStagesSatisfied)
+            {
+                if (stage.resetLatchWhenPreviousStageInactive) stage.Latched = false;
+                continue;
+            }
+
+            bool conditionMet = StageConditionMet(stage);
+            if (stage.latchWhenActivated && conditionMet) stage.Latched = true;
+            bool stageSatisfied = stage.latchWhenActivated ? stage.Latched : conditionMet;
+            if (!stageSatisfied)
+            {
+                previousStagesSatisfied = false;
+                continue;
+            }
+
+            targetWaypoint = ResolveWaypointIndex(stage.targetWaypointIndex);
+        }
+
+        SetStagedTarget(targetWaypoint);
+    }
+
+    private static bool StageConditionMet(WaypointActivationStage stage)
+    {
+        IPuzzleActivator[] stageGates = stage.Gates;
+        if (stageGates == null || stageGates.Length == 0) return false;
+
+        if (stage.requireAllActivators)
+        {
+            for (int i = 0; i < stageGates.Length; i++)
+                if (stageGates[i] == null || !stageGates[i].IsActivated) return false;
+            return true;
+        }
+
+        for (int i = 0; i < stageGates.Length; i++)
+            if (stageGates[i] != null && stageGates[i].IsActivated) return true;
+        return false;
+    }
+
+    private int ResolveWaypointIndex(int requestedIndex)
+    {
+        if (waypoints == null || waypoints.Length == 0) return 0;
+        int requested = Mathf.Clamp(requestedIndex, 0, waypoints.Length - 1);
+        if (waypoints[requested] != null) return requested;
+
+        for (int offset = 1; offset < waypoints.Length; offset++)
+        {
+            int lower = requested - offset;
+            if (lower >= 0 && waypoints[lower] != null) return lower;
+            int upper = requested + offset;
+            if (upper < waypoints.Length && waypoints[upper] != null) return upper;
+        }
+        return requested;
     }
 
     private bool AllActivated()
@@ -340,6 +500,136 @@ public class MovingWaypointObject : MonoBehaviour
         currentWaypoint = 0;
         if (waypoints == null || waypoints.Length == 0) return;
         currentWaypoint = ClosestWaypoint(CurrentPosition());
+    }
+
+    private void SetStagedTarget(int targetWaypoint)
+    {
+        if (waypoints == null || waypoints.Length == 0)
+        {
+            stagedRouteInitialized = false;
+            stagedSegmentActive = false;
+            SetMoving(false);
+            return;
+        }
+
+        targetWaypoint = ResolveWaypointIndex(targetWaypoint);
+        if (targetWaypoint == stagedTargetWaypoint) return;
+        stagedTargetWaypoint = targetWaypoint;
+
+        if (!stagedRouteInitialized)
+        {
+            stagedCurrentWaypoint = ClosestWaypoint(CurrentPosition());
+            stagedRouteInitialized = true;
+        }
+
+        if (stagedSegmentActive)
+        {
+            int direction = System.Math.Sign(stagedSegmentTo - stagedSegmentFrom);
+            int requestedDirection = System.Math.Sign(targetWaypoint - stagedSegmentFrom);
+            if (requestedDirection != direction)
+            {
+                // Reverse along the segment the platform is currently on, then
+                // continue toward the newly selected stage at the next waypoint.
+                int previousFrom = stagedSegmentFrom;
+                stagedSegmentFrom = stagedSegmentTo;
+                stagedSegmentTo = previousFrom;
+            }
+            return;
+        }
+
+        stagedCurrentWaypoint = ClosestWaypoint(CurrentPosition());
+        Transform currentPoint = waypoints[stagedCurrentWaypoint];
+        if (stagedCurrentWaypoint == targetWaypoint && currentPoint != null &&
+            (CurrentPosition() - currentPoint.position).sqrMagnitude <=
+            arriveDistance * arriveDistance)
+        {
+            SetPosition(currentPoint.position);
+            SetMoving(false);
+            return;
+        }
+
+        BeginNextStagedSegment();
+    }
+
+    private void BeginNextStagedSegment()
+    {
+        int direction = System.Math.Sign(stagedTargetWaypoint - stagedCurrentWaypoint);
+        if (direction == 0)
+        {
+            // A restored platform can be between waypoints even though its
+            // closest waypoint is already the selected target. Finish the small
+            // remaining correction instead of leaving it stranded mid-route.
+            stagedSegmentFrom = stagedCurrentWaypoint;
+            stagedSegmentTo = stagedCurrentWaypoint;
+            stagedSegmentActive = true;
+        }
+        else
+        {
+            int next = FindNextStagedWaypoint(stagedCurrentWaypoint, direction,
+                stagedTargetWaypoint);
+            if (next < 0)
+            {
+                SetMoving(false);
+                return;
+            }
+
+            stagedSegmentFrom = stagedCurrentWaypoint;
+            stagedSegmentTo = next;
+            stagedSegmentActive = true;
+        }
+
+        if (!IsMoving) SetMoving(true);
+    }
+
+    private int FindNextStagedWaypoint(int from, int direction, int target)
+    {
+        for (int index = from + direction;
+             direction > 0 ? index <= target : index >= target;
+             index += direction)
+        {
+            if (index >= 0 && index < waypoints.Length && waypoints[index] != null)
+                return index;
+        }
+        return -1;
+    }
+
+    private void MoveStaged(float dt)
+    {
+        if (!stagedSegmentActive || stagedSegmentTo < 0 ||
+            stagedSegmentTo >= waypoints.Length)
+        {
+            SetMoving(false);
+            return;
+        }
+
+        Transform point = waypoints[stagedSegmentTo];
+        if (point == null)
+        {
+            stagedCurrentWaypoint = stagedSegmentTo;
+            stagedSegmentActive = false;
+            BeginNextStagedSegment();
+            return;
+        }
+
+        Vector3 target = point.position;
+        Vector3 current = CurrentPosition();
+        Vector3 next = Vector3.MoveTowards(current, target, speed * dt);
+        if (body != null && body.isKinematic) body.MovePosition(next);
+        else if (body != null) body.position = next;
+        else transform.position = next;
+
+        if ((next - target).sqrMagnitude > arriveDistance * arriveDistance) return;
+
+        SetPosition(target);
+        stagedCurrentWaypoint = stagedSegmentTo;
+        stagedSegmentActive = false;
+        if (stagedCurrentWaypoint == stagedTargetWaypoint)
+        {
+            SetMoving(false);
+            return;
+        }
+
+        BeginNextStagedSegment();
     }
 
     private void StartMoveLoop()

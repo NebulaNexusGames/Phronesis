@@ -8,9 +8,18 @@ using UnityEngine.UI;
 public static class DamageFlash
 {
     private static DamageFlashOverlay overlay;
+    private static bool replaySuppressed;
+    public static bool ReplaySuppressed => replaySuppressed || ReplayManager.IsPlaying;
+
+    public static void SetReplaySuppressed(bool suppressed)
+    {
+        replaySuppressed = suppressed;
+        if (overlay != null && suppressed) overlay.Clear();
+    }
 
     public static void Show(Color color, float duration = 0.35f)
     {
+        if (ReplaySuppressed) return;
         Canvas canvas = Object.FindAnyObjectByType<Canvas>();
         if (canvas == null) return;
 
@@ -56,8 +65,25 @@ internal sealed class DamageFlashOverlay : MonoBehaviour
         if (image != null) image.color = baseColor;
     }
 
+    public void Clear()
+    {
+        active = false;
+        age = 0f;
+        if (image != null)
+        {
+            Color color = image.color;
+            color.a = 0f;
+            image.color = color;
+        }
+    }
+
     private void Update()
     {
+        if (DamageFlash.ReplaySuppressed)
+        {
+            Clear();
+            return;
+        }
         if (!active || image == null) return;
 
         age += Time.unscaledDeltaTime;

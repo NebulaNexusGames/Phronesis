@@ -49,6 +49,16 @@ public static class VisibilityCulling
     private static float nextLightScan;
     private static int cursor;
     private static Camera cachedCamera;
+    private static bool replayMode;
+
+    public static void SetReplayMode(bool active)
+    {
+        replayMode = active;
+        if (active) RestoreAll();
+        nextTick = 0f;
+        nextRendererScan = 0f;
+        nextLightScan = 0f;
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
@@ -62,11 +72,19 @@ public static class VisibilityCulling
         nextLightScan = 0f;
         cursor = 0;
         cachedCamera = null;
+        replayMode = false;
         for (int i = 0; i < Frustum.Length; i++) Frustum[i] = new Plane();
     }
 
     public static void Tick()
     {
+        if (ReplayManager.IsPlaying)
+        {
+            if (!replayMode) SetReplayMode(true);
+            return;
+        }
+        if (replayMode) SetReplayMode(false);
+
         float now = Time.unscaledTime;
         if (now < nextTick) return;
         // Photo mode pauses the world; update every frame while the free

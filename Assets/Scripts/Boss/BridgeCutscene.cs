@@ -348,7 +348,9 @@ public class BridgeCutscene : MonoBehaviour
     /// </summary>
     private void LateUpdate()
     {
-        if (!playerPinned || player == null) return;
+        // Replay snapshots own the body pose. Do not let the live cutscene pin
+        // compete with the sampled transform track.
+        if (ReplayManager.IsPlaying || !playerPinned || player == null) return;
 
         Rigidbody body = player.Body;
         if (body == null) return;

@@ -23,7 +23,7 @@ public static class ParryWorldDimmer
 
     public static void Apply(Transform player, Transform extraKeep)
     {
-        if (applied) return;
+        if (ReplayManager.IsPlaying || applied) return;
         Entries.Clear();
 
         Renderer[] renderers = Object.FindObjectsByType<Renderer>(

@@ -40,11 +40,13 @@ public sealed class GamePerformanceBudget : MonoBehaviour
 
     private void Start()
     {
-        UpdateFxBudget();
+        if (!ReplayManager.IsPlaying) UpdateFxBudget();
     }
 
     private void Update()
     {
+        if (ReplayManager.IsPlaying) return;
+
         // Visibility culling must keep running while Time.timeScale is zero
         // (photo mode pause), so both the cull tick and the budget timer use
         // unscaled time. MobActivity additionally throttles itself.
