@@ -176,6 +176,16 @@ public class CharacterBody : MonoBehaviour
         }
     }
 
+    /// <summary>The visual root whose local pose also contains the facing mirror.</summary>
+    public Transform ReplayModel
+    {
+        get
+        {
+            if (model == null) model = transform.Find("Model");
+            return model;
+        }
+    }
+
     public Vector3 Position => Body.position;
     public Vector3 Velocity => Body.linearVelocity;
 

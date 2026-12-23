@@ -21,6 +21,13 @@ public static class GameSfx
     private static readonly HashSet<string> missing = new HashSet<string>();
     private static readonly Dictionary<string, float> nextPlay = new Dictionary<string, float>();
     private static readonly AudioSource[] pool = new AudioSource[PoolSize];
+    private sealed class ReplayAudioObject
+    {
+        public GameObject gameObject;
+        public float expiresAt;
+    }
+    private static readonly List<ReplayAudioObject> replayAudioObjects =
+        new List<ReplayAudioObject>();
 
     private static int nextIndex;
     private static Transform host;
@@ -32,6 +39,7 @@ public static class GameSfx
         cache.Clear();
         missing.Clear();
         nextPlay.Clear();
+        replayAudioObjects.Clear();
         for (int i = 0; i < pool.Length; i++) pool[i] = null;
         nextIndex = 0;
         host = null;
@@ -52,7 +60,7 @@ public static class GameSfx
     /// <summary>Plays a short non-positional effect.</summary>
     public static void Play(string clipName, float volume = 0.7f, float pitchJitter = 0.06f)
     {
-        if (string.IsNullOrEmpty(clipName)) return;
+        if (ReplayManager.IsPlaying || string.IsNullOrEmpty(clipName)) return;
 
         AudioClip clip = Clip(clipName);
         if (clip == null) return;
@@ -60,8 +68,11 @@ public static class GameSfx
         AudioSource source = NextSource();
         if (source == null) return;
 
-        source.pitch = 1f + Random.Range(-pitchJitter, pitchJitter);
-        source.PlayOneShot(clip, Mathf.Clamp01(volume) * ChannelVolume);
+        float pitch = 1f + Random.Range(-pitchJitter, pitchJitter);
+        source.pitch = pitch;
+        float actualVolume = Mathf.Clamp01(volume) * ChannelVolume;
+        source.PlayOneShot(clip, actualVolume);
+        ReplayManager.RecordAudioEvent(clipName, Vector3.zero, actualVolume, pitch, 0f, 0f);
     }
 
     /// <summary>Plays a short effect at a world position.</summary>
@@ -69,7 +80,7 @@ public static class GameSfx
         float spatialBlend = 1f, float maxDistance = 32f, float pitchJitter = 0.05f,
         float pitch = 1f)
     {
-        if (string.IsNullOrEmpty(clipName)) return;
+        if (ReplayManager.IsPlaying || string.IsNullOrEmpty(clipName)) return;
 
         AudioClip clip = Clip(clipName);
         if (clip == null) return;
@@ -86,8 +97,12 @@ public static class GameSfx
         source.minDistance = 1f;
         source.maxDistance = Mathf.Max(1f, maxDistance);
         source.dopplerLevel = 0f;
-        source.pitch = Mathf.Max(0.05f, pitch) + Random.Range(-pitchJitter, pitchJitter);
-        source.PlayOneShot(clip, Mathf.Clamp01(volume) * ChannelVolume);
+        float actualPitch = Mathf.Max(0.05f, pitch) + Random.Range(-pitchJitter, pitchJitter);
+        source.pitch = actualPitch;
+        float actualVolume = Mathf.Clamp01(volume) * ChannelVolume;
+        source.PlayOneShot(clip, actualVolume);
+        ReplayManager.RecordAudioEvent(clipName, position, actualVolume, actualPitch,
+            Mathf.Clamp01(spatialBlend), maxDistance);
 
         Object.Destroy(go, clip.length / Mathf.Max(0.01f, source.pitch) + 0.1f);
     }
@@ -101,7 +116,7 @@ public static class GameSfx
         float spatialBlend = 1f, float maxDistance = 32f, float pitchJitter = 0.05f,
         float pitch = 1f)
     {
-        if (clip == null) return;
+        if (ReplayManager.IsPlaying || clip == null) return;
 
         GameObject go = new GameObject("GameSfxAt");
         go.transform.SetParent(Host, false);
@@ -115,8 +130,12 @@ public static class GameSfx
         source.minDistance = 1f;
         source.maxDistance = Mathf.Max(1f, maxDistance);
         source.dopplerLevel = 0f;
-        source.pitch = Mathf.Max(0.05f, pitch) + Random.Range(-pitchJitter, pitchJitter);
-        source.PlayOneShot(clip, Mathf.Clamp01(volume) * ChannelVolume);
+        float actualPitch = Mathf.Max(0.05f, pitch) + Random.Range(-pitchJitter, pitchJitter);
+        source.pitch = actualPitch;
+        float actualVolume = Mathf.Clamp01(volume) * ChannelVolume;
+        source.PlayOneShot(clip, actualVolume);
+        ReplayManager.RecordAudioEvent(clip.name, position, actualVolume, actualPitch,
+            Mathf.Clamp01(spatialBlend), maxDistance);
 
         Object.Destroy(go, clip.length / Mathf.Max(0.01f, source.pitch) + 0.1f);
     }
@@ -124,7 +143,7 @@ public static class GameSfx
     /// <summary>Same effect, but rate-limited by name so bursts do not machine-gun.</summary>
     public static void PlayLimited(string clipName, float cooldown, float volume = 0.7f)
     {
-        if (string.IsNullOrEmpty(clipName)) return;
+        if (ReplayManager.IsPlaying || string.IsNullOrEmpty(clipName)) return;
 
         float now = Time.unscaledTime;
         if (nextPlay.TryGetValue(clipName, out float next) && now < next) return;
@@ -136,7 +155,7 @@ public static class GameSfx
     public static AudioSource AttachLoop(GameObject target, string clipName, float volume = 0.4f,
         float spatialBlend = 0f, float maxDistance = 30f)
     {
-        if (target == null) return null;
+        if (ReplayManager.IsPlaying || target == null) return null;
 
         AudioClip clip = Clip(clipName);
         if (clip == null) return null;
@@ -182,6 +201,92 @@ public static class GameSfx
             Debug.LogWarning("[GameSfx] Missing clip: " + clipName);
 
         return clip;
+    }
+
+    /// <summary>Removes replay one-shots after their audio has elapsed in real time.</summary>
+    public static void TickReplayAudio()
+    {
+        if (replayAudioObjects.Count == 0) return;
+
+        float now = Time.unscaledTime;
+        for (int i = replayAudioObjects.Count - 1; i >= 0; i--)
+        {
+            ReplayAudioObject audioObject = replayAudioObjects[i];
+            if (audioObject != null && audioObject.gameObject != null && now < audioObject.expiresAt)
+                continue;
+
+            if (audioObject != null && audioObject.gameObject != null)
+                Object.Destroy(audioObject.gameObject);
+            replayAudioObjects.RemoveAt(i);
+        }
+    }
+
+    /// <summary>Stops one-shots left over from the scene before a saved replay.</summary>
+    public static void StopTransientAudioForReplay()
+    {
+        for (int i = 0; i < pool.Length; i++)
+            if (pool[i] != null) pool[i].Stop();
+
+        if (host != null)
+        {
+            for (int i = host.childCount - 1; i >= 0; i--)
+            {
+                Transform child = host.GetChild(i);
+                if (child == null || child.name != "GameSfxAt") continue;
+                AudioSource[] sources = child.GetComponentsInChildren<AudioSource>(true);
+                for (int sourceIndex = 0; sourceIndex < sources.Length; sourceIndex++)
+                    if (sources[sourceIndex] != null) sources[sourceIndex].Stop();
+                Object.Destroy(child.gameObject);
+            }
+        }
+
+        GameplayFx.StopTransientAudioForReplay();
+        replayAudioObjects.Clear();
+    }
+
+    /// <summary>Plays an archived one-shot without recording it a second time.</summary>
+    public static void PlayReplayEvent(string clipName, Vector3 position, float volume,
+        float pitch, float spatialBlend, float maxDistance)
+    {
+        if (string.IsNullOrEmpty(clipName)) return;
+
+        AudioClip clip = GameplayFx.ResolveReplayClip(clipName);
+        if (clip == null && clipName.StartsWith("WaterStep"))
+            clip = WaterSfx.ResolveReplayClip(clipName);
+        if (clip == null) clip = Clip(clipName);
+        if (clip == null) return;
+
+        float actualPitch = Mathf.Max(0.05f, pitch);
+        float actualVolume = Mathf.Clamp01(volume);
+        float actualSpatialBlend = Mathf.Clamp01(spatialBlend);
+        if (actualSpatialBlend <= 0.001f)
+        {
+            AudioSource pooled = NextSource();
+            if (pooled == null) return;
+            pooled.pitch = actualPitch;
+            pooled.PlayOneShot(clip, actualVolume);
+            return;
+        }
+
+        GameObject go = new GameObject("GameSfxAt");
+        go.transform.SetParent(Host, false);
+        go.transform.position = position;
+
+        AudioSource source = go.AddComponent<AudioSource>();
+        source.playOnAwake = false;
+        source.loop = false;
+        source.spatialBlend = actualSpatialBlend;
+        source.rolloffMode = AudioRolloffMode.Linear;
+        source.minDistance = 1f;
+        source.maxDistance = Mathf.Max(1f, maxDistance);
+        source.dopplerLevel = 0f;
+        source.pitch = actualPitch;
+        source.PlayOneShot(clip, actualVolume);
+        replayAudioObjects.Add(new ReplayAudioObject
+        {
+            gameObject = go,
+            expiresAt = Time.unscaledTime + clip.length / Mathf.Max(0.01f, source.pitch) + 0.1f
+        });
     }
 
     private static AudioSource NextSource()

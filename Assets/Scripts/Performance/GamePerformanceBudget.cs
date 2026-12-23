@@ -45,7 +45,16 @@ public sealed class GamePerformanceBudget : MonoBehaviour
 
     private void Update()
     {
-        if (ReplayManager.IsPlaying) return;
+        // Let both visibility systems see replay mode before returning. Their
+        // replay branch restores renderers/lights that may have been culled
+        // against the gameplay camera; skipping the ticks here leaves those
+        // objects hidden throughout playback.
+        if (ReplayManager.IsPlaying)
+        {
+            MobActivity.Tick();
+            VisibilityCulling.Tick();
+            return;
+        }
 
         // Visibility culling must keep running while Time.timeScale is zero
         // (photo mode pause), so both the cull tick and the budget timer use

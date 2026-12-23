@@ -44,6 +44,7 @@ public static class Localization
         Pair("Свободная камера", "Free Camera");
         Pair("Камера сцены", "Scene Camera");
         Pair("След. камера", "Next Camera");
+        Pair("Скрыть (Tab)", "Hide UI (Tab)");
         Pair("Пока нет реплеев. Нажмите F5 в игре, чтобы начать запись.", "No replays yet. Press F5 in gameplay to start recording.");
         Pair("Нажмите F5 в игре, чтобы начать запись.", "Press F5 in gameplay to start recording.");
         Pair("ЛКМ — открыть реплей • записи хранятся на этом устройстве", "Click to open a replay • clips are stored on this device");

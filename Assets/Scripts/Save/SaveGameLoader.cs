@@ -12,7 +12,14 @@ public sealed class SaveGameLoader : MonoBehaviour
     {
         // The death walk is not gameplay: applying the save there would teleport
         // the party back to a level respawn point and rebuild dead mobs.
-        if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == DeathFlow.DeathScene) return;
+        UnityEngine.SceneManagement.Scene activeScene =
+            UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+        if (activeScene.name == DeathFlow.DeathScene) return;
+
+        // A replay must begin from the authored scene, not the player's current
+        // save slot (which may hide mobs, merge party members, or move the party).
+        if (ACEReplayArchive.HasPendingReplayFor(activeScene.name)) return;
+
         if (!SaveSystem.HasActiveSave) return;
         SaveSystem.ApplyToScene();
     }

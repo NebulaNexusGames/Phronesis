@@ -113,7 +113,8 @@ public class StasisSpawn : MonoBehaviour
         EnsureAudio();
         // Replay playback owns stasis timing. Mark the component before Start
         // so physical key presses during scene setup cannot break the crystal.
-        replayManaged = ReplayManager.IsPlaying;
+        replayManaged = ReplayManager.IsPlaying ||
+                       ACEReplayArchive.HasPendingReplayFor(SceneManager.GetActiveScene().name);
         if (replayManaged && crystal != null) crystal.gameObject.SetActive(false);
         // Awake runs at sceneLoaded, before the save loader teleports Love to
         // the respawn point, so this is the authored crystal-to-character gap.
