@@ -27,8 +27,9 @@ public class PlayerInventory : MonoBehaviour
         private static readonly Color SelectedFallbackColor = new Color(0.96f, 0.35f, 0.94f, 1f);
 
         /// <summary>
-        /// Switches an inventory slot from the old flat black frame to the
-        /// shared rounded dark-lava card. HUD quick slots stay untouched.
+        /// Switches a slot from the old flat black frame to the shared rounded
+        /// dark-lava card. Used by inventory cells and every quick-slot bar;
+        /// HP cells and the tactility HUD keep their gameplay style.
         /// </summary>
         public void ApplyRoundedStyle()
         {
@@ -342,6 +343,7 @@ public class PlayerInventory : MonoBehaviour
         }
 
         StyleInventorySlots(cells);
+        StyleInventorySlots(quickSlots);
         StyleInventorySlots(inventoryQuickSlots);
 
         if (cells != null)
@@ -371,9 +373,9 @@ public class PlayerInventory : MonoBehaviour
     }
 
     /// <summary>
-    /// Applies the rounded lava card look only to the inventory's own cells
-    /// and quick slots. The HUD quick slots and HP cells stay in the gameplay
-    /// HUD style.
+    /// Applies the rounded lava card look to the inventory cells and quick
+    /// slots (both the inventory set and the HUD hotbar). Health HUD cells and
+    /// the tactility bar stay in the gameplay HUD style.
     /// </summary>
     private static void StyleInventorySlots(SlotView[] views)
     {

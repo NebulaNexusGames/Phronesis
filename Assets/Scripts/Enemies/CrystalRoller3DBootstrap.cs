@@ -97,6 +97,7 @@ public static class CrystalRoller3DBootstrap
 
         CrystalRoller roller = root.AddComponent<CrystalRoller>();
         roller.ConfigureWild3D(model, groundCheck, wallCheck, radius, sizeRatio);
+        ReplayManager.RegisterCommandReplayActor(root.transform);
         return true;
     }
 

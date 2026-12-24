@@ -52,6 +52,19 @@ public sealed class ACEReplayClipData
         return start;
     }
 
+    /// <summary>Total playable clip duration across all scene segments.</summary>
+    public float GetTotalDuration()
+    {
+        if (duration > 0f) return duration;
+        float total = 0f;
+        for (int i = 0; i < SegmentCount; i++)
+        {
+            ACEReplaySceneSegmentData segment = GetSegment(i);
+            if (segment != null) total += Mathf.Max(0f, segment.duration);
+        }
+        return total;
+    }
+
     public string GetRouteLabel()
     {
         List<string> route = new List<string>();
@@ -619,6 +632,7 @@ public static class ACEReplayArchive
 
         manager.EndCapture();
         manager.records.Clear();
+        manager.InvalidateReplayLength();
         int imported = 0;
         HashSet<ACEReplay.Record> importedRecords =
             new HashSet<ACEReplay.Record>();
@@ -714,13 +728,18 @@ public static class ACEReplayArchive
     private static int PruneEmptyRecords(ACEReplay.ReplayManager manager, int imported)
     {
         if (manager == null) return imported;
+        bool removed = false;
         for (int i = manager.records.Count - 1; i >= 0; i--)
         {
             ACEReplay.Record record = manager.records[i];
             if (ReferenceEquals(record, null) || record == null ||
                 record.GetLength() < 2)
+            {
                 manager.records.RemoveAt(i);
+                removed = true;
+            }
         }
+        if (removed) manager.InvalidateReplayLength();
         return imported;
     }
 

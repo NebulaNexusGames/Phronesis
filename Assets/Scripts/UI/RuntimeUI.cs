@@ -457,18 +457,12 @@ public static class RuntimeUI
         glowImage.sprite = SliderTrackSprite;
         glowImage.type = Image.Type.Sliced;
 
-        // Slightly rounded track (not a full pill) with a subtle inner sheen.
+        // Slightly rounded pure-black track.
         RectTransform background = Rect(rect, "Background");
         StretchSliderPart(background, knobPad, rightReserve, 16f);
-        Image trackImage = AddImage(background, new Color(0.02f, 0.025f, 0.06f, 0.92f));
+        Image trackImage = AddImage(background, Color.black);
         trackImage.sprite = SliderTrackSprite;
         trackImage.type = Image.Type.Sliced;
-
-        RectTransform trackSheen = Rect(background, "Sheen");
-        Stretch(trackSheen, 5f, 7f, 5f, 2f);
-        Image sheenImage = AddImage(trackSheen, new Color(1f, 1f, 1f, 0.06f));
-        sheenImage.sprite = SliderTrackSprite;
-        sheenImage.type = Image.Type.Sliced;
 
         // PinkBlue lava progress fill clipped to the rounded track silhouette.
         RectTransform fillArea = Rect(rect, "Fill Area");
@@ -541,15 +535,16 @@ public static class RuntimeUI
 
     /// <summary>
     /// Width/height of the authored main-menu emblem in its local units (four
-    /// 100 px quadrants centered at +/-74.9). Used to scale the white handle
-    /// logo to any slider size while keeping its exact proportions.
+    /// 100 px quadrants centered at +/-74.9). Used to scale the handle logo to
+    /// any slider size while keeping its exact proportions.
     /// </summary>
     public const float SliderLogoExtent = 249.8f;
 
     /// <summary>
-    /// Gives a slider handle a transparent raycast target and a white copy of
-    /// the main-menu Title/Logo emblem scaled to the handle size. The caller
-    /// owns the handle RectTransform and its Slider-driven anchors.
+    /// Gives a slider handle a transparent raycast target and the authored
+    /// main-menu Title/Logo emblem scaled to the handle size. The emblem keeps
+    /// its original blue/pink quadrant colours; only raycasts are disabled.
+    /// The caller owns the handle RectTransform and its Slider-driven anchors.
     /// </summary>
     public static void DecorateSliderHandle(RectTransform handle, float diameter, out Image halo)
     {
@@ -578,10 +573,7 @@ public static class RuntimeUI
 
             Image[] images = logo.GetComponentsInChildren<Image>(true);
             for (int i = 0; i < images.Length; i++)
-            {
-                images[i].color = Color.white;
                 images[i].raycastTarget = false;
-            }
             return;
         }
 

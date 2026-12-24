@@ -29,7 +29,7 @@ public static class Localization
         Pair("Настройки", "Settings");
         Pair("Загрузка", "Loading");
         Pair("Фото режим", "Photo Mode");
-        Pair("Повтор ACE (R)", "ACE Replay (R)");
+        Pair("Повтор ACE (F5)", "ACE Replay (F5)");
         Pair("Начать запись (F5)", "Start recording (F5)");
         Pair("Остановить и сохранить (F5)", "Stop and save (F5)");
         Pair("Запись реплея началась — F5 для сохранения", "Replay recording started — press F5 to save");

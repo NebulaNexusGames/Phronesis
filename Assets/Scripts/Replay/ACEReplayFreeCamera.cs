@@ -51,24 +51,59 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
         public Quaternion Rotation;
         public float FieldOfView;
         public float OrthographicSize;
+        /// <summary>
+        /// Special replay-camera waypoint: when playback crosses this sample it
+        /// toggles follow-framing mode using the captured pose as its framing.
+        /// </summary>
+        public bool FollowFraming;
+        /// <summary>Clip segment this camera pose belongs to.</summary>
+        public int SegmentIndex;
+        /// <summary>Camera offset from the followed player target when captured.</summary>
+        public Vector3 FramingOffset;
     }
 
     /// <summary>Replay manager that owns the timeline sampled by cinematic waypoints.</summary>
     public ACEReplay.ReplayManager TimelineManager { get; set; }
+
+    /// <summary>Global clip time at which this scene segment begins.</summary>
+    public float TimelineOffset { get; set; }
+
+    /// <summary>Scene segment index currently being played back.</summary>
+    public int SegmentIndex { get; set; }
+
+    /// <summary>Global clip time for the current segment-local replay clock.</summary>
+    public float CurrentGlobalTime
+    {
+        get
+        {
+            float local = TimelineManager != null && TimelineManager.ReplayMode()
+                ? Mathf.Max(0f, TimelineManager.CurrentReplayTime) : 0f;
+            return Mathf.Max(0f, TimelineOffset + local);
+        }
+    }
 
     /// <summary>When true, manual camera input is locked and the camera follows the waypoint path.</summary>
     public bool CinematicMode { get; private set; }
 
     public int WaypointCount => cinematicWaypoints.Count;
 
-    /// <summary>Waypoints sorted by timeline time (seconds inside this segment).</summary>
+    /// <summary>Waypoints sorted by global clip time (seconds).</summary>
     public System.Collections.Generic.IReadOnlyList<CinematicWaypoint> Waypoints =>
         cinematicWaypoints;
 
     /// <summary>Increments whenever the waypoint list changes, for timeline markers.</summary>
     public int WaypointRevision { get; private set; }
 
+    public bool IsFollowFramingActive => TryGetActiveFollowAnchor(CurrentGlobalTime, out _);
+
+    private const float FollowAnchorTimeEpsilon = 0.0005f;
+
     private readonly List<CinematicWaypoint> cinematicWaypoints = new List<CinematicWaypoint>();
+
+    private bool framingActive;
+    private bool framingAnchorValid;
+    private CinematicWaypoint framingAnchor;
+    private Transform framingTarget;
 
     private void OnEnable()
     {
@@ -78,11 +113,20 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
         pitch = NormalizeAngle(angles.x);
         followAnchored = false;
         userMoveDelta = Vector3.zero;
+        ResetFramingState();
+    }
+
+    private void ResetFramingState()
+    {
+        framingActive = false;
+        framingAnchorValid = false;
+        framingTarget = null;
     }
 
     public void SetCinematicActive(bool active)
     {
         CinematicMode = active;
+        ResetFramingState();
         if (active)
         {
             FollowPlayer = false;
@@ -113,24 +157,35 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
         pitch = NormalizeAngle(angles.x);
     }
 
-    /// <summary>Captures the current replay-camera pose at the current timeline time.</summary>
+    /// <summary>Captures the current replay-camera pose at the current global clip time.</summary>
     public void AddWaypointAtCurrentTime()
     {
         if (replayCamera == null) replayCamera = GetComponent<Camera>();
         if (replayCamera == null) return;
 
-        float time = TimelineManager != null && TimelineManager.ReplayMode()
-            ? Mathf.Max(0f, TimelineManager.CurrentReplayTime) : 0f;
-        AddWaypoint(time, transform.position, transform.rotation,
+        AddWaypoint(CurrentGlobalTime, transform.position, transform.rotation,
             replayCamera.fieldOfView, replayCamera.orthographicSize);
     }
 
     /// <summary>
-    /// Stores a camera pose at an arbitrary timeline time without touching any
-    /// camera or playback state. Replaces a waypoint already at that moment.
+    /// Stores a regular camera pose waypoint at an arbitrary global clip time
+    /// without touching any camera or playback state.
     /// </summary>
     public void AddWaypoint(float time, Vector3 position, Quaternion rotation,
         float fieldOfView, float orthographicSize)
+    {
+        AddWaypoint(time, position, rotation, fieldOfView, orthographicSize, false);
+    }
+
+    /// <summary>Stores a special follow-framing waypoint at a global clip time.</summary>
+    public void AddFollowWaypoint(float time, Vector3 position, Quaternion rotation,
+        float fieldOfView, float orthographicSize)
+    {
+        AddWaypoint(time, position, rotation, fieldOfView, orthographicSize, true);
+    }
+
+    public void AddWaypoint(float time, Vector3 position, Quaternion rotation,
+        float fieldOfView, float orthographicSize, bool followFraming)
     {
         time = Mathf.Max(0f, time);
         CinematicWaypoint waypoint = new CinematicWaypoint
@@ -139,8 +194,16 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
             Position = position,
             Rotation = rotation,
             FieldOfView = fieldOfView,
-            OrthographicSize = orthographicSize
+            OrthographicSize = orthographicSize,
+            FollowFraming = followFraming,
+            SegmentIndex = SegmentIndex
         };
+        if (followFraming)
+        {
+            Transform target = ResolvePlayerTarget(null);
+            waypoint.FramingOffset = target != null
+                ? position - target.position : Vector3.zero;
+        }
 
         for (int i = 0; i < cinematicWaypoints.Count; i++)
         {
@@ -149,21 +212,22 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
             {
                 cinematicWaypoints[i] = waypoint;
                 SortWaypoints();
+                ResetFramingState();
                 WaypointRevision++;
                 return;
             }
         }
         cinematicWaypoints.Add(waypoint);
         SortWaypoints();
+        ResetFramingState();
         WaypointRevision++;
     }
 
-    /// <summary>Removes the waypoint closest to the current timeline position.</summary>
+    /// <summary>Removes the waypoint closest to the current global timeline position.</summary>
     public bool RemoveNearestWaypoint()
     {
         if (cinematicWaypoints.Count == 0) return false;
-        float time = TimelineManager != null && TimelineManager.ReplayMode()
-            ? Mathf.Max(0f, TimelineManager.CurrentReplayTime) : 0f;
+        float time = CurrentGlobalTime;
         int bestIndex = 0;
         float bestDistance = Mathf.Abs(cinematicWaypoints[0].Time - time);
         for (int i = 1; i < cinematicWaypoints.Count; i++)
@@ -176,13 +240,14 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
             }
         }
         cinematicWaypoints.RemoveAt(bestIndex);
+        ResetFramingState();
         WaypointRevision++;
         return true;
     }
 
     /// <summary>
     /// Removes the waypoint inside <paramref name="tolerance"/> seconds of the
-    /// given time. Used by right-clicking a waypoint marker on the timeline.
+    /// given global time. Used by right-clicking a waypoint marker on the timeline.
     /// </summary>
     public bool RemoveWaypointNear(float time, float tolerance)
     {
@@ -200,6 +265,7 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
         }
         if (bestIndex < 0) return false;
         cinematicWaypoints.RemoveAt(bestIndex);
+        ResetFramingState();
         WaypointRevision++;
         return true;
     }
@@ -208,7 +274,55 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
     {
         if (cinematicWaypoints.Count == 0) return;
         cinematicWaypoints.Clear();
+        ResetFramingState();
         WaypointRevision++;
+    }
+
+    /// <summary>Returns a copy of all waypoints in global clip time for session restore.</summary>
+    public CinematicWaypoint[] ExportWaypoints()
+    {
+        return cinematicWaypoints.ToArray();
+    }
+
+    /// <summary>Restores waypoints captured from a previous scene segment.</summary>
+    public void SetWaypoints(CinematicWaypoint[] waypoints)
+    {
+        cinematicWaypoints.Clear();
+        if (waypoints != null)
+        {
+            for (int i = 0; i < waypoints.Length; i++)
+            {
+                CinematicWaypoint waypoint = waypoints[i];
+                if (float.IsNaN(waypoint.Time) || float.IsInfinity(waypoint.Time)) continue;
+                waypoint.Time = Mathf.Max(0f, waypoint.Time);
+                cinematicWaypoints.Add(waypoint);
+            }
+            SortWaypoints();
+        }
+        ResetFramingState();
+        WaypointRevision++;
+    }
+
+    /// <summary>
+    /// Deterministic follow-framing state at a global clip time: special
+    /// waypoints toggle follow mode; an odd count means the latest activating
+    /// special waypoint is the active follow anchor.
+    /// </summary>
+    public bool TryGetActiveFollowAnchor(float globalTime, out CinematicWaypoint anchor)
+    {
+        int count = 0;
+        anchor = default;
+        for (int i = 0; i < cinematicWaypoints.Count; i++)
+        {
+            CinematicWaypoint waypoint = cinematicWaypoints[i];
+            if (!waypoint.FollowFraming) continue;
+            if (waypoint.Time > globalTime + FollowAnchorTimeEpsilon) continue;
+            count++;
+            anchor = waypoint;
+        }
+        if ((count & 1) == 1) return true;
+        anchor = default;
+        return false;
     }
 
     private void SortWaypoints()
@@ -223,6 +337,8 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
             ApplyCinematicPose();
             return;
         }
+        if (framingActive || framingAnchorValid || framingTarget != null)
+            ResetFramingState();
 
         // Runs after ACE has applied the current replay frame, so the player
         // body is already at its recorded pose for this frame. Positioning is
@@ -238,7 +354,7 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
         if (replayCamera == null) replayCamera = GetComponent<Camera>();
         if (replayCamera == null || !replayCamera.enabled) return;
 
-        Transform target = ResolvePlayerTarget();
+        Transform target = ResolvePlayerTarget(followTarget);
         if (target == null)
         {
             followAnchored = false;
@@ -290,62 +406,153 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
     private void ApplyCinematicPose()
     {
         if (replayCamera == null) replayCamera = GetComponent<Camera>();
-        if (replayCamera == null || cinematicWaypoints.Count == 0) return;
+        if (replayCamera == null) return;
 
-        float time = TimelineManager != null && TimelineManager.ReplayMode()
-            ? Mathf.Max(0f, TimelineManager.CurrentReplayTime) : 0f;
-        CinematicWaypoint first = cinematicWaypoints[0];
-        CinematicWaypoint last = cinematicWaypoints[cinematicWaypoints.Count - 1];
-
-        Vector3 position;
-        Quaternion rotation;
-        float fieldOfView;
-        float orthographicSize;
-
-        if (time <= first.Time || cinematicWaypoints.Count == 1)
+        float time = CurrentGlobalTime;
+        if (TryGetActiveFollowAnchor(time, out CinematicWaypoint anchor))
         {
-            position = first.Position;
-            rotation = first.Rotation;
-            fieldOfView = first.FieldOfView;
-            orthographicSize = first.OrthographicSize;
+            ApplyFollowFraming(anchor);
+            return;
         }
-        else if (time >= last.Time)
+        if (framingActive || framingAnchorValid || framingTarget != null)
+            ResetFramingState();
+        if (cinematicWaypoints.Count == 0) return;
+
+        // Regular waypoints are camera poses in the current scene's coordinate
+        // space. Only poses captured for this segment may drive the camera;
+        // poses from another scene segment stay on the global marker timeline
+        // but are not applied in this scene.
+        CinematicWaypoint previous = default;
+        CinematicWaypoint next = default;
+        bool hasPrevious = false;
+        bool hasNext = false;
+        for (int i = 0; i < cinematicWaypoints.Count; i++)
         {
-            position = last.Position;
-            rotation = last.Rotation;
-            fieldOfView = last.FieldOfView;
-            orthographicSize = last.OrthographicSize;
-        }
-        else
-        {
-            int index = 0;
-            for (int i = 0; i < cinematicWaypoints.Count - 1; i++)
+            CinematicWaypoint waypoint = cinematicWaypoints[i];
+            if (waypoint.SegmentIndex != SegmentIndex) continue;
+            if (waypoint.Time <= time + 0.0001f)
             {
-                if (time >= cinematicWaypoints[i].Time && time <= cinematicWaypoints[i + 1].Time)
-                {
-                    index = i;
-                    break;
-                }
+                previous = waypoint;
+                hasPrevious = true;
+                continue;
             }
-            CinematicWaypoint from = cinematicWaypoints[index];
-            CinematicWaypoint to = cinematicWaypoints[index + 1];
-            float span = Mathf.Max(0.0001f, to.Time - from.Time);
-            float t = Mathf.Clamp01((time - from.Time) / span);
-            position = Vector3.Lerp(from.Position, to.Position, t);
-            rotation = Quaternion.Slerp(from.Rotation, to.Rotation, t);
-            fieldOfView = Mathf.Lerp(from.FieldOfView, to.FieldOfView, t);
-            orthographicSize = Mathf.Lerp(from.OrthographicSize, to.OrthographicSize, t);
+            next = waypoint;
+            hasNext = true;
+            break;
         }
 
+        if (!hasPrevious && !hasNext)
+        {
+            ApplyDetachedCinematicFallback();
+            return;
+        }
+        if (!hasPrevious)
+        {
+            ApplyWaypointPose(next);
+            return;
+        }
+        if (!hasNext)
+        {
+            ApplyWaypointPose(previous);
+            return;
+        }
+
+        float span = Mathf.Max(0.0001f, next.Time - previous.Time);
+        float t = Mathf.Clamp01((time - previous.Time) / span);
+        ApplyCameraPose(
+            Vector3.Lerp(previous.Position, next.Position, t),
+            Quaternion.Slerp(previous.Rotation, next.Rotation, t),
+            Mathf.Lerp(previous.FieldOfView, next.FieldOfView, t),
+            Mathf.Lerp(previous.OrthographicSize, next.OrthographicSize, t));
+    }
+
+    private void ApplyWaypointPose(CinematicWaypoint waypoint)
+    {
+        ApplyCameraPose(waypoint.Position, waypoint.Rotation, waypoint.FieldOfView,
+            waypoint.OrthographicSize);
+    }
+
+    private void ApplyDetachedCinematicFallback()
+    {
+        Transform target = ResolvePlayerTarget(null);
+        if (target == null) return;
+        framingTarget = target;
+        Vector3 offset = new Vector3(0f, 0.35f, -15f);
+        FollowCamera follow = target.GetComponent<FollowCamera>();
+        if (follow != null) offset = follow.GetReplayFramingOffset();
+        float fieldOfView = replayCamera != null ? replayCamera.fieldOfView : 60f;
+        float orthographicSize = replayCamera != null ? replayCamera.orthographicSize : 5f;
+        ApplyCameraPose(target.position + offset, Quaternion.identity, fieldOfView,
+            orthographicSize);
+    }
+
+    private void ApplyFollowFraming(CinematicWaypoint anchor)
+    {
+        Transform target = ResolvePlayerTarget(framingTarget);
+        if (target == null)
+        {
+            // No active recorded body yet: keep the exact captured framing.
+            framingActive = false;
+            framingAnchorValid = false;
+            ApplyCameraPose(anchor.Position, anchor.Rotation, anchor.FieldOfView,
+                anchor.OrthographicSize);
+            return;
+        }
+
+        bool sameAnchor = framingActive && framingAnchorValid &&
+                          IsSameAnchor(framingAnchor, anchor);
+        if (!sameAnchor)
+        {
+            // Activating a new special waypoint snaps to the captured framing
+            // offset and rotation applied relative to the recorded player.
+            framingAnchor = anchor;
+            framingAnchorValid = true;
+            framingTarget = target;
+            // Same segment: snap to the captured world pose relative to the
+            // player. Other segment: scene coordinates differ, so continue the
+            // captured framing offset relative to the new scene's actor.
+            framingOffset = anchor.SegmentIndex == SegmentIndex
+                ? anchor.Position - target.position
+                : anchor.FramingOffset;
+            framingActive = true;
+        }
+        else if (framingTarget != target)
+        {
+            // Player → corpse or form change: shift the offset by the target
+            // delta so the camera keeps its world position for this frame and
+            // continues following the new target without jumping.
+            if (framingTarget != null)
+                framingOffset += framingTarget.position - target.position;
+            framingTarget = target;
+        }
+
+        ApplyCameraPose(target.position + framingOffset, anchor.Rotation,
+            anchor.FieldOfView, anchor.OrthographicSize);
+    }
+
+    private static bool IsSameAnchor(CinematicWaypoint a, CinematicWaypoint b)
+    {
+        return Mathf.Abs(a.Time - b.Time) <= 0.0001f &&
+               (a.Position - b.Position).sqrMagnitude <= 0.000001f &&
+               a.FollowFraming == b.FollowFraming;
+    }
+
+    private void ApplyCameraPose(Vector3 position, Quaternion rotation,
+        float fieldOfView, float orthographicSize)
+    {
         transform.SetPositionAndRotation(position, rotation);
-        if (replayCamera.orthographic) replayCamera.orthographicSize = orthographicSize;
-        else replayCamera.fieldOfView = fieldOfView;
+        if (replayCamera == null) replayCamera = GetComponent<Camera>();
+        if (replayCamera != null)
+        {
+            if (replayCamera.orthographic) replayCamera.orthographicSize = orthographicSize;
+            else replayCamera.fieldOfView = fieldOfView;
+        }
         Vector3 angles = transform.eulerAngles;
         yaw = angles.y;
         pitch = NormalizeAngle(angles.x);
     }
 
-    private Transform ResolvePlayerTarget()
+    private Transform ResolvePlayerTarget(Transform currentTarget)
     {
         // Pick by the body's recorded active state in the replay frame, not
         // by MergeController.IsMerged (that is live-scene state). Keep the
@@ -358,14 +565,14 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
         Transform rose = ActiveTransform(merge != null ? merge.Rose : null);
         Transform activeBody = love != null ? love : blu != null ? blu : rose;
         Transform activeCorpse = FindActivePlayerCorpse(merge,
-            followTarget != null ? followTarget.position : transform.position);
+            currentTarget != null ? currentTarget.position : transform.position);
 
-        if (followTarget != null)
+        if (currentTarget != null)
         {
-            if (followTarget.gameObject.activeInHierarchy)
-                return followTarget;
+            if (currentTarget.gameObject.activeInHierarchy)
+                return currentTarget;
 
-            if (followTarget.GetComponent<Corpse>() != null)
+            if (currentTarget.GetComponent<Corpse>() != null)
             {
                 // The corpse became inactive after revive/cleanup: return to
                 // whichever player body is active again.
@@ -373,19 +580,19 @@ public sealed class ACEReplayFreeCamera : MonoBehaviour
                 if (blu != null) return blu;
                 if (rose != null) return rose;
                 if (activeCorpse != null) return activeCorpse;
-                return followTarget;
+                return currentTarget;
             }
 
             // A split/merged form change hands the camera to the new form.
             // A dying half first follows its corpse; if the corpse has not
             // spawned yet, keep the last recorded position of that half.
-            if (love != null && followTarget != love) return love;
+            if (love != null && currentTarget != love) return love;
             if (activeCorpse != null) return activeCorpse;
-            CharacterBody currentBody = followTarget.GetComponent<CharacterBody>();
+            CharacterBody currentBody = currentTarget.GetComponent<CharacterBody>();
             if (merge != null && merge.Love != null &&
                 currentBody == merge.Love && activeBody != null)
                 return activeBody;
-            return followTarget;
+            return currentTarget;
         }
 
         if (love != null) return love;

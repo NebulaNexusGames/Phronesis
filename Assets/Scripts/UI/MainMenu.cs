@@ -828,13 +828,14 @@ public sealed class MainMenu : MonoBehaviour
 
     private static bool ReplayBrowserKeyPressed()
     {
-        // R opens the replay browser in the main menu (in-game recording stays on F5).
+        // F5 opens the replay browser in the main menu (the same key controls
+        // recording and stop/save in gameplay).
 #if ENABLE_INPUT_SYSTEM
         UnityEngine.InputSystem.Keyboard keyboard = UnityEngine.InputSystem.Keyboard.current;
-        if (keyboard != null && keyboard.rKey.wasPressedThisFrame) return true;
+        if (keyboard != null && keyboard.f5Key.wasPressedThisFrame) return true;
 #endif
 #if ENABLE_LEGACY_INPUT_MANAGER
-        try { return Input.GetKeyDown(KeyCode.R); }
+        try { return Input.GetKeyDown(KeyCode.F5); }
         catch (System.InvalidOperationException) { return false; }
 #endif
         return false;
