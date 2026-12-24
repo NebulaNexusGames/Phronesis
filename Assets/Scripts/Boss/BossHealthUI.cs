@@ -81,7 +81,7 @@ public class BossHealthUI : MonoBehaviour
     private static Canvas FindHudCanvas()
     {
         Canvas[] canvases = FindObjectsByType<Canvas>(
-            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            FindObjectsInactive.Exclude);
 
         Canvas fallback = null;
         for (int i = 0; i < canvases.Length; i++)

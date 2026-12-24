@@ -21,6 +21,12 @@ public class Record : MonoBehaviour
     [Tooltip("Drag and drop the scripts that dont have to be disabled during replay.")]
     [SerializeField] MonoBehaviour[] scripts = System.Array.Empty<MonoBehaviour>();
 
+    /// <summary>Stable archive identity cached while the GameObject is alive,
+    /// so tracks of objects destroyed during capture (projectiles, dropped
+    /// pickups) can still be exported after the GameObject is gone.</summary>
+    public string cachedActorId = "";
+    public string cachedActorName = "";
+
     // List of recorded Frames.
     private readonly List<Frame> frames = new List<Frame>();
     private readonly Dictionary<MonoBehaviour, bool> previousScriptStates =
@@ -86,6 +92,9 @@ public class Record : MonoBehaviour
 
         if (replay != null)
         {
+            // Playback tracks are imported explicitly. A late Start on a clone
+            // spawned during replay must not create an empty phantom track.
+            if (replay.ReplayMode()) return;
             replay.AddRecord(this);
             numberFirstFrame = replay.GetReplayLength();
             instantiated = numberFirstFrame != 0;
@@ -135,7 +144,7 @@ public class Record : MonoBehaviour
     void RecordRigidBody(Frame frame)
     {
         if (rigidBody != null)
-            frame.SetRBVelocities(rigidBody.velocity, rigidBody.angularVelocity);
+            frame.SetRBVelocities(rigidBody.linearVelocity, rigidBody.angularVelocity);
     }
 
     //Record Animation

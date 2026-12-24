@@ -11,6 +11,7 @@ using UnityEngine.UI;
 public static class LavaLampMaterial
 {
     private const string MaterialPath = "Materials/LavaLampBlackGrey";
+    private const string PinkBlueMaterialPath = "Materials/LavaLampPinkBlu";
     private const string ShaderPath = "Shaders/LavaLamp";
     private const string ShaderName = "Phronesis/Lava Lamp";
 
@@ -20,9 +21,16 @@ public static class LavaLampMaterial
     private const string Shader3DPath = "Shaders/LavaLamp3D";
     private const string Shader3DName = "Phronesis/Lava Lamp 3D";
 
+    // TextMeshPro needs the lava field on an SDF shader so the glyph shape
+    // comes from the font atlas while the fill colour comes from the lava.
+    private const string TextShaderPath = "Shaders/LavaLampTMP";
+    private const string TextShaderName = "Phronesis/Lava Lamp TMP";
+
     private static Material shared;
+    private static Material sharedPinkBlue;
     private static Material shared3D;
     private static bool resolved;
+    private static bool resolvedPinkBlue;
     private static bool resolved3D;
     private static LavaLampClock clock;
 
@@ -45,6 +53,20 @@ public static class LavaLampMaterial
         {
             Ensure();
             return shared;
+        }
+    }
+
+    /// <summary>
+    /// Bright blue/pink lava used as the background fill of hovered buttons.
+    /// Loaded from Resources/Materials/LavaLampPinkBlu.mat with a runtime
+    /// fallback using the same authored colours and timings.
+    /// </summary>
+    public static Material PinkBlue
+    {
+        get
+        {
+            EnsurePinkBlue();
+            return sharedPinkBlue;
         }
     }
 
@@ -132,7 +154,7 @@ public static class LavaLampMaterial
 
         int applied = 0;
         Renderer[] renderers = Object.FindObjectsByType<Renderer>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < renderers.Length; i++)
         {
             Renderer renderer = renderers[i];
@@ -197,14 +219,18 @@ public static class LavaLampMaterial
     private static void CopyColor(Material from, Material to, string property)
     {
         if (from == null || to == null) return;
-        if (!from.HasProperty(property) || !to.HasProperty(property)) return;
+        if (!from.HasProperty(property)) return;
+        // CopyPropertiesFromMaterial() rebuilds the destination property map
+        // from the source material, so properties that only exist on the
+        // destination shader report HasProperty == false until written here.
         to.SetColor(property, from.GetColor(property));
     }
 
     private static void CopyFloat(Material from, Material to, string property)
     {
         if (from == null || to == null) return;
-        if (!from.HasProperty(property) || !to.HasProperty(property)) return;
+        if (!from.HasProperty(property)) return;
+        // See CopyColor: do not gate on to.HasProperty() after a copy.
         to.SetFloat(property, from.GetFloat(property));
     }
 
@@ -223,6 +249,8 @@ public static class LavaLampMaterial
     {
         shared = null;
         resolved = false;
+        sharedPinkBlue = null;
+        resolvedPinkBlue = false;
         shared3D = null;
         resolved3D = false;
         meshCopies.Clear();
@@ -258,6 +286,119 @@ public static class LavaLampMaterial
         shared3D.SetColor("_RimColor", new Color(0.55f, 0.10f, 0.20f, 1f));
         shared3D.SetFloat("_RimPower", 3f);
         shared3D.SetFloat("_RimStrength", 0.35f);
+    }
+
+    /// <summary>
+    /// Builds a TextMeshPro material for one label: it keeps the label's font
+    /// atlas and SDF metrics from <paramref name="originalFontMaterial"/> while
+    /// filling the glyphs with the exact authored LavaLampPinkBlu colours and
+    /// animation. Returns null when the TMP lava shader is unavailable.
+    /// </summary>
+    public static Material CreateTextMaterial(Material originalFontMaterial)
+    {
+        Shader shader = Resources.Load<Shader>(TextShaderPath);
+        if (shader == null) shader = Shader.Find(TextShaderName);
+        if (shader == null) return null;
+
+        Material material = new Material(shader)
+        {
+            name = "LavaLampPinkBluTMP (runtime)",
+            hideFlags = HideFlags.HideAndDontSave
+        };
+
+        if (originalFontMaterial != null)
+        {
+            material.CopyPropertiesFromMaterial(originalFontMaterial);
+
+            string[] sourceKeywords = originalFontMaterial.shaderKeywords;
+            if (sourceKeywords != null && sourceKeywords.Length > 0)
+            {
+                List<string> keptKeywords = new List<string>();
+                for (int i = 0; i < sourceKeywords.Length; i++)
+                {
+                    string keyword = sourceKeywords[i];
+                    if (keyword == "OUTLINE_ON" || keyword == "UNDERLAY_ON" ||
+                        keyword == "UNDERLAY_INNER" || keyword == "UNITY_UI_CLIP_RECT" ||
+                        keyword == "UNITY_UI_ALPHACLIP")
+                        keptKeywords.Add(keyword);
+                }
+                material.shaderKeywords = keptKeywords.ToArray();
+            }
+        }
+
+        // Copying the TMP font material must not replace the lava parameters.
+        ApplyPinkBlueValues(material);
+
+        if (originalFontMaterial != null)
+        {
+            Texture atlas = originalFontMaterial.GetTexture("_MainTex");
+            if (atlas != null) material.SetTexture("_MainTex", atlas);
+        }
+        return material;
+    }
+
+    private static void ApplyPinkBlueValues(Material material)
+    {
+        if (material == null) return;
+
+        Material source = PinkBlue;
+        if (source != null)
+        {
+            CopyColor(source, material, "_BackgroundColor");
+            CopyColor(source, material, "_ColorA");
+            CopyColor(source, material, "_ColorB");
+            CopyFloat(source, material, "_Alpha");
+            CopyFloat(source, material, "_FlowSpeed");
+            CopyFloat(source, material, "_Scale");
+            CopyFloat(source, material, "_Wobble");
+            CopyFloat(source, material, "_Threshold");
+            CopyFloat(source, material, "_Softness");
+            CopyFloat(source, material, "_Aspect");
+            CopyFloat(source, material, "_UseVertexColor");
+            return;
+        }
+
+        material.SetColor("_BackgroundColor", new Color(0f, 0f, 1f, 1f));
+        material.SetColor("_ColorA", new Color(0.7803922f, 0.08235294f, 0.5215687f, 1f));
+        material.SetColor("_ColorB", new Color(1f, 0.07843138f, 0.5764706f, 1f));
+        material.SetFloat("_Alpha", 1f);
+        material.SetFloat("_FlowSpeed", 0.42f);
+        material.SetFloat("_Scale", 2.1f);
+        material.SetFloat("_Wobble", 0.5f);
+        material.SetFloat("_Threshold", 0.5f);
+        material.SetFloat("_Softness", 0.12f);
+        material.SetFloat("_Aspect", 1.65f);
+        material.SetFloat("_UseVertexColor", 1f);
+    }
+
+    private static void EnsurePinkBlue()
+    {
+        if (resolvedPinkBlue) return;
+        resolvedPinkBlue = true;
+
+        sharedPinkBlue = Resources.Load<Material>(PinkBlueMaterialPath);
+        if (sharedPinkBlue != null) return;
+
+        Shader shader = Resources.Load<Shader>(ShaderPath);
+        if (shader == null) shader = Shader.Find(ShaderName);
+        if (shader == null) return;
+
+        sharedPinkBlue = new Material(shader)
+        {
+            name = "LavaLampPinkBlu (runtime)",
+            hideFlags = HideFlags.DontSave
+        };
+        sharedPinkBlue.SetColor("_BackgroundColor", new Color(0f, 0f, 1f, 1f));
+        sharedPinkBlue.SetColor("_ColorA", new Color(0.7803922f, 0.08235294f, 0.5215687f, 1f));
+        sharedPinkBlue.SetColor("_ColorB", new Color(1f, 0.07843138f, 0.5764706f, 1f));
+        sharedPinkBlue.SetFloat("_Alpha", 1f);
+        sharedPinkBlue.SetFloat("_Aspect", 1.65f);
+        sharedPinkBlue.SetFloat("_FlowSpeed", 0.42f);
+        sharedPinkBlue.SetFloat("_Scale", 2.1f);
+        sharedPinkBlue.SetFloat("_Softness", 0.12f);
+        sharedPinkBlue.SetFloat("_Threshold", 0.5f);
+        sharedPinkBlue.SetFloat("_Wobble", 0.5f);
+        sharedPinkBlue.SetFloat("_UseVertexColor", 1f);
     }
 
     private static void Ensure()
@@ -305,10 +446,25 @@ public static class LavaLampMaterial
     }
 
     /// <summary>
+    /// Applies the bright PinkBlue lava material while preserving the image's
+    /// current alpha. The sprite silhouette (alpha) masks the lava.
+    /// </summary>
+    public static bool TryApplyPinkBlue(Image image)
+    {
+        Material material = PinkBlue;
+        if (image == null || material == null) return false;
+
+        image.material = material;
+        Color color = image.color;
+        image.color = new Color(1f, 1f, 1f, color.a);
+        return true;
+    }
+
+    /// <summary>
     /// Builds a non-raycastable full-rect lava overlay above an existing Image.
     /// Used for button hover so the authored background can be restored on exit.
     /// </summary>
-    public static Image CreateOverlay(Image source, string name)
+    public static Image CreateOverlay(Image source, string name, Material material = null)
     {
         if (source == null) return null;
 
@@ -325,7 +481,7 @@ public static class LavaLampMaterial
         overlay.sprite = source.sprite;
         overlay.type = source.type;
         overlay.preserveAspect = source.preserveAspect;
-        overlay.material = Shared;
+        overlay.material = material != null ? material : Shared;
         overlay.raycastTarget = false;
         return overlay;
     }

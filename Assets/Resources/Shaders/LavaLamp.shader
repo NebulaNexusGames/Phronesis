@@ -76,6 +76,7 @@ Shader "Phronesis/Lava Lamp"
                 float4 position : SV_POSITION;
                 fixed4 color : COLOR;
                 float2 uv : TEXCOORD0;
+                float4 screenPos : TEXCOORD1;
             };
 
             v2f vert(appdata v)
@@ -84,6 +85,7 @@ Shader "Phronesis/Lava Lamp"
                 o.position = UnityObjectToClipPos(v.vertex);
                 o.color = v.color;
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.screenPos = ComputeScreenPos(o.position);
                 return o;
             }
 
@@ -123,9 +125,14 @@ Shader "Phronesis/Lava Lamp"
 
             half4 frag(v2f i) : SV_Target
             {
+                // The sprite/alpha only masks the lava to the UI element. The
+                // lava field itself lives in canvas/screen space, so every menu
+                // window and button shows a slice of the same flowing surface
+                // instead of repeating a separate pattern per object.
                 half4 tex = tex2D(_MainTex, i.uv);
 
-                float2 p = (i.uv - 0.5) * _Scale;
+                float2 screenUv = i.screenPos.xy / max(i.screenPos.w, 0.0001);
+                float2 p = (screenUv - 0.5) * _Scale;
                 p.x *= _Aspect;
                 // Unscaled clock: the pause menu sets Time.timeScale to zero,
                 // where Unity's built-in _Time would freeze the lava.
@@ -191,8 +198,10 @@ Shader "Phronesis/Lava Lamp"
                 colour = lerp(colour, blobColour, mask);
 
                 half4 tint = lerp(half4(1, 1, 1, 1), i.color, _UseVertexColor);
-                colour *= tex.rgb * tint.rgb;
+                colour *= tint.rgb;
 
+                // Texture RGB is deliberately ignored: the object's silhouette
+                // (alpha) masks the lava while its own colour stays outside.
                 half alpha = saturate(_Alpha * tex.a * tint.a);
                 return half4(colour, alpha);
             }

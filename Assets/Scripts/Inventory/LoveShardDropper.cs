@@ -33,6 +33,10 @@ public static class LoveShardDropper
                 0f);
             shard.transform.position = new Vector3(shard.transform.position.x,
                 shard.transform.position.y, center.z);
+            // The authored template is active, so Awake registered the clone
+            // before the rename above. Re-register now so export caches the
+            // real "LoveShardDrop" name and playback can recreate it.
+            ReplayManager.RegisterCommandReplayActor(shard.transform);
 
             LoveShardPickup pickup = shard.GetComponent<LoveShardPickup>();
             if (pickup == null) pickup = shard.AddComponent<LoveShardPickup>();

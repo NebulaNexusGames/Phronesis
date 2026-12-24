@@ -51,6 +51,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     };
 
     private static ACEReplayIntegration instance;
+    private static int shardSerial;
 
     private ACEReplay.ReplayManager replayManager;
     private GameObject replayManagerRoot;
@@ -67,20 +68,41 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private bool loadingPendingReplay;
     private bool replayRenderingMode;
     private bool recordingSessionActive;
+    private bool replaySaving;
     private bool sceneTransitionPending;
     private bool advancingPlaybackSegment;
+    private bool exitingReplayToMenu;
     private ACEReplayClipData playbackClip;
     private int playbackSegmentIndex;
     private readonly List<ACEReplaySceneSegmentData> recordedSegments =
         new List<ACEReplaySceneSegmentData>();
     private readonly List<ACEReplayAudioCapture> recordedAudioEvents =
         new List<ACEReplayAudioCapture>();
+    private readonly List<ACEReplayFxCapture> recordedFxEvents =
+        new List<ACEReplayFxCapture>();
+    private List<ACEReplayFxEvent> playbackFxEvents;
+    private int nextPlaybackFxIndex;
+    private int lastPlaybackFrame = -1;
     private float recordingElapsedTime;
     private float recordingClockLastUpdatedAt;
 
     /// <summary>True while ACE's manager is applying replay frames.</summary>
     public static bool IsPlaying => instance != null &&
         instance.replayManager != null && instance.replayManager.ReplayMode();
+
+    /// <summary>Replay clock rate for transient FX (0 while paused, else ACE speed).</summary>
+    public static float PlaybackSpeed => instance != null && instance.replayManager != null &&
+        instance.replayManager.ReplayMode()
+        ? (instance.replayManager.IsPaused ? 0f : instance.replayManager.CurrentSpeed)
+        : 1f;
+
+    /// <summary>Current ACE frame while a replay is active, else -1.</summary>
+    public static int CurrentPlaybackFrameIndex => instance != null && instance.replayManager != null &&
+        instance.replayManager.ReplayMode() ? instance.replayManager.CurrentFrameIndex : -1;
+
+    /// <summary>Sample duration of the active replay clip.</summary>
+    public static float PlaybackSampleInterval => instance != null && instance.replayManager != null
+        ? instance.replayManager.ReplaySampleInterval : 0.05f;
 
     /// <summary>True while the user-requested ACE capture is active.</summary>
     public static bool IsRecording => instance != null && instance.recordingSessionActive;
@@ -143,6 +165,19 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         }
     }
 
+    /// <summary>Captures a transient visual FX spawn for the active ACE clip.</summary>
+    public static void RecordFxEvent(string spriteName, Vector3 position, Color color,
+        float startScale, float endScale, float duration, float spin, float angle,
+        int sortingOrder)
+    {
+        if (instance == null || instance.replayManager == null ||
+            !instance.replayManager.IsCaptureEnabled || string.IsNullOrEmpty(spriteName))
+            return;
+
+        instance.StoreFxEvent(spriteName, position, color, startScale, endScale,
+            duration, spin, angle, sortingOrder);
+    }
+
     /// <summary>Captures a one-shot sound event for the active ACE clip.</summary>
     public static void RecordAudioEvent(string clipName, Vector3 position, float volume,
         float pitch, float spatialBlend, float maxDistance)
@@ -159,7 +194,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     public static void RegisterActor(Transform actor)
     {
         if (actor == null || instance == null || instance.replayManager == null ||
-            instance.replayManager.ReplayMode())
+            instance.loadingPendingReplay || instance.replayManager.ReplayMode())
             return;
 
         Scene activeScene = SceneManager.GetActiveScene();
@@ -208,6 +243,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             replayManager.ReplayFinished -= OnReplayFinished;
 
         loadingPendingReplay = false;
+        replaySaving = false;
+        LoadingProgressUI.Hide();
         SetReplayRenderingMode(false);
         RestoreGameFlowState();
         if (replayManagerRoot != null)
@@ -245,6 +282,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (recordingSessionActive && !IsGameplayScene(scene.name))
             StopRecordingAndSave(false);
         ConfigureScene(scene);
+        if (!loadingPendingReplay && !replaySaving && LoadingProgressUI.IsVisible)
+            LoadingProgressUI.Hide();
     }
 
     private void ConfigureScene(Scene scene)
@@ -278,6 +317,10 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         }
 
         replayManager.SetCaptureEnabled(false);
+        // 20 Hz samples (2400 = 120 s ring buffer): the prefab's 5 Hz rate
+        // missed short mob one-shot states (frog mouth/land holds ~0.4 s).
+        replayManager.SetRecordSettings(2400, 0.05f);
+        replayManager.SetInterpolationEnabled(true);
         replayManager.ReplayFinished += OnReplayFinished;
         DisableDefaultReplayCanvas();
         EnsureEventSystem();
@@ -294,6 +337,9 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         {
             loadingPendingReplay = true;
             PauseGameplayForReplay();
+            if (!LoadingProgressUI.IsVisible)
+                LoadingProgressUI.Show(Localization.T("Загрузка реплея"), 0.62f);
+            LoadingProgressUI.SetProgress(0.64f, Localization.T("Подготовка реплея"));
             StartCoroutine(LoadPendingReplay(scene));
         }
     }
@@ -340,6 +386,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         }
 
         recordedAudioEvents.Clear();
+        recordedFxEvents.Clear();
         recordingElapsedTime = 0f;
         recordingClockLastUpdatedAt = Time.unscaledTime;
         nextActorRescanAt = Time.unscaledTime + ActorRescanInterval;
@@ -360,6 +407,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         playbackSegmentIndex = nextIndex;
         playbackUi = null;
         PauseGameplayForReplay();
+        LoadingProgressUI.Show(Localization.T("Загрузка реплея"), 0.18f);
+        LoadingProgressUI.SetTitle(Localization.T("Переход к следующему фрагменту"));
         SceneFade.LoadScene(nextSegment.sceneName);
     }
 
@@ -400,9 +449,11 @@ public sealed class ACEReplayIntegration : MonoBehaviour
                 playbackUi.ToggleVisibility();
             if (EscapePressed() && playbackUi != null)
                 playbackUi.RequestExit();
+            DispatchPlaybackFx();
             return;
         }
 
+        if (replaySaving) return;
         if (sceneTransitionPending) return;
         if (hasSavedGameFlowState && !loadingPendingReplay) RestoreGameFlowState();
 
@@ -425,7 +476,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         get
         {
             return replayManager != null && !replayManager.ReplayMode() &&
-                   !recordingSessionActive && !sceneTransitionPending &&
+                   !recordingSessionActive && !replaySaving && !sceneTransitionPending &&
                    !PlayerShield.WorldFrozen && !PlayerInput.StasisLocked && !GameFlow.Paused &&
                    !GameFlow.InputBlocked && !GameFlow.PhotoMode &&
                    Time.timeScale > 0.0001f && !CheatMenu.IsOpen &&
@@ -449,6 +500,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         configuredSceneName = activeScene.name;
         recordedSegments.Clear();
         recordedAudioEvents.Clear();
+        recordedFxEvents.Clear();
         recordingElapsedTime = 0f;
         recordingClockLastUpdatedAt = Time.unscaledTime;
         recordingSessionActive = true;
@@ -478,20 +530,43 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         return Mathf.Max(0f, elapsed);
     }
 
-    private bool CaptureCurrentSegment()
+    private bool CaptureCurrentSegment(float elapsedOverride = -1f)
     {
-        if (replayManager == null || !replayManager.IsCaptureEnabled) return false;
+        if (replayManager == null) return false;
 
-        float elapsed = GetRecordingElapsedTime();
-        replayManager.EndCapture();
-        bool created = ACEReplayArchive.TryCreateSegment(replayManager, configuredSceneName,
-            recordedAudioEvents, elapsed, out ACEReplaySceneSegmentData segment, out string error);
+        float elapsed;
+        if (elapsedOverride >= 0f)
+        {
+            elapsed = elapsedOverride;
+        }
+        else
+        {
+            if (!replayManager.IsCaptureEnabled) return false;
+            elapsed = GetRecordingElapsedTime();
+            replayManager.EndCapture();
+        }
+        bool created = false;
+        ACEReplaySceneSegmentData segment = null;
+        string error = null;
+        try
+        {
+            created = ACEReplayArchive.TryCreateSegment(replayManager, configuredSceneName,
+                recordedAudioEvents, recordedFxEvents, elapsed, out segment, out error);
+        }
+        catch (Exception exception)
+        {
+            // Never wedge the recording session: report and let the caller
+            // reset state and show the failure toast.
+            error = exception.Message;
+            Debug.LogError("[ACE Replay] Segment export failed: " + exception);
+        }
         for (int i = 0; i < replayManager.records.Count; i++)
         {
             ACEReplay.Record record = replayManager.records[i];
             if (record != null) record.ClearFrameList();
         }
         recordedAudioEvents.Clear();
+        recordedFxEvents.Clear();
         if (created)
         {
             recordedSegments.Add(segment);
@@ -509,31 +584,107 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             (replayManager == null || !replayManager.IsCaptureEnabled))
             return false;
 
+        if (showToast && Application.isPlaying && isActiveAndEnabled && !replaySaving)
+        {
+            replaySaving = true;
+            StartCoroutine(StopRecordingAndSaveRoutine());
+            return true;
+        }
+        return StopRecordingAndSaveImmediate(showToast);
+    }
+
+    private bool StopRecordingAndSaveImmediate(bool showToast)
+    {
+        if (!recordingSessionActive &&
+            (replayManager == null || !replayManager.IsCaptureEnabled))
+            return false;
+
         CaptureCurrentSegment();
         recordingSessionActive = false;
         sceneTransitionPending = false;
+        return FinishReplaySave(showToast, out _);
+    }
+
+    private bool FinishReplaySave(bool showToast, out string toast)
+    {
         bool saved = ACEReplayArchive.SaveSegments(recordedSegments,
             out ACEReplayClipSummary summary, out string error);
         recordedSegments.Clear();
         recordedAudioEvents.Clear();
+        recordedFxEvents.Clear();
 
         if (saved)
         {
             string message = "[ACE Replay] Saved " + summary.title;
-            if (showToast)
-                SaveToast.Show(Localization.T("Реплей ACE сохранён") + " · " + summary.title, 3.4f);
-            else
-                Debug.Log(message);
+            toast = Localization.T("Реплей ACE сохранён") + " · " + summary.title;
+            if (showToast) SaveToast.Show(toast, 3.4f);
+            else Debug.Log(message);
             return true;
         }
 
         string failure = "[ACE Replay] Could not save clip: " + error;
-        if (showToast)
-            SaveToast.Show(Localization.T("Не удалось сохранить реплей") +
-                           (string.IsNullOrEmpty(error) ? "." : ": " + error), 3.4f);
-        else if (!string.IsNullOrEmpty(error))
-            Debug.LogWarning(failure);
+        toast = Localization.T("Не удалось сохранить реплей") +
+                (string.IsNullOrEmpty(error) ? "." : ": " + error);
+        if (showToast) SaveToast.Show(toast, 3.4f);
+        else if (!string.IsNullOrEmpty(error)) Debug.LogWarning(failure);
         return false;
+    }
+
+    private IEnumerator StopRecordingAndSaveRoutine()
+    {
+        // Stop capture immediately so no frames are added while the progress
+        // overlay is up, but keep the elapsed clock for audio/FX trimming.
+        float elapsed = GetRecordingElapsedTime();
+        if (replayManager != null) replayManager.EndCapture();
+        recordingSessionActive = false;
+        sceneTransitionPending = false;
+
+        // Pause gameplay while the asynchronous-looking save UI animates.
+        float savedTimeScale = Time.timeScale;
+        bool savedPaused = GameFlow.Paused;
+        bool savedInputBlocked = GameFlow.InputBlocked;
+        bool savedPhotoMode = GameFlow.PhotoMode;
+        GameFlow.Paused = true;
+        GameFlow.InputBlocked = true;
+        GameFlow.PhotoMode = false;
+        Time.timeScale = 0f;
+
+        LoadingProgressUI.Show(Localization.T("Сохранение реплея"), 0.03f);
+        yield return null;
+
+        // Short staged count-up: export, then write the archive.
+        LoadingProgressUI.SetProgress(0.20f, Localization.T("Экспорт записи"));
+        yield return AnimateReplayProgress(0.20f, 0.42f, 0.14f);
+
+        CaptureCurrentSegment(elapsed);
+        LoadingProgressUI.SetProgress(0.52f, Localization.T("Сохранение файла"));
+        yield return null;
+        yield return AnimateReplayProgress(0.52f, 0.78f, 0.12f);
+
+        FinishReplaySave(false, out string toast);
+        yield return AnimateReplayProgress(0.78f, 1f, 0.16f);
+        LoadingProgressUI.SetProgress(1f, Localization.T("Готово"));
+        yield return new WaitForSecondsRealtime(0.18f);
+
+        LoadingProgressUI.Hide();
+        GameFlow.Paused = savedPaused;
+        GameFlow.InputBlocked = savedInputBlocked;
+        GameFlow.PhotoMode = savedPhotoMode;
+        Time.timeScale = savedTimeScale;
+        replaySaving = false;
+        SaveToast.Show(toast, 3.4f);
+    }
+
+    private static IEnumerator AnimateReplayProgress(float from, float to, float duration)
+    {
+        float time = 0f;
+        while (time < duration)
+        {
+            time += Time.unscaledDeltaTime;
+            LoadingProgressUI.SetProgress(Mathf.Lerp(from, to,
+                Mathf.Clamp01(time / Mathf.Max(0.001f, duration))));
+            yield return null;
+        }
     }
 
     private void StoreAudioEvent(string clipName, Vector3 position, float volume,
@@ -560,20 +711,91 @@ public sealed class ACEReplayIntegration : MonoBehaviour
                 recordedAudioEvents.RemoveAt(i);
     }
 
+    private void StoreFxEvent(string spriteName, Vector3 position, Color color,
+        float startScale, float endScale, float duration, float spin, float angle,
+        int sortingOrder)
+    {
+        float elapsed = GetRecordingElapsedTime();
+        recordedFxEvents.Add(new ACEReplayFxCapture
+        {
+            elapsedTime = elapsed,
+            spriteName = spriteName,
+            position = position,
+            color = color,
+            startScale = startScale,
+            endScale = endScale,
+            duration = duration,
+            spin = spin,
+            angle = angle,
+            sortingOrder = sortingOrder
+        });
+
+        float retainedDuration = replayManager != null
+            ? replayManager.RecordCapacity * Mathf.Max(0.01f, replayManager.RecordInterval)
+            : 0f;
+        float oldestRetainedTime = elapsed - retainedDuration;
+        for (int i = recordedFxEvents.Count - 1; i >= 0; i--)
+            if (recordedFxEvents[i].elapsedTime < oldestRetainedTime)
+                recordedFxEvents.RemoveAt(i);
+    }
+
+    private void DispatchPlaybackFx()
+    {
+        if (playbackFxEvents == null || playbackFxEvents.Count == 0 || replayManager == null)
+            return;
+
+        int currentFrame = replayManager.CurrentFrameIndex;
+        if (currentFrame < lastPlaybackFrame)
+        {
+            // Seeked backwards: rewind the cursor to this frame.
+            nextPlaybackFxIndex = 0;
+            while (nextPlaybackFxIndex < playbackFxEvents.Count &&
+                   playbackFxEvents[nextPlaybackFxIndex].frameIndex < currentFrame)
+                nextPlaybackFxIndex++;
+        }
+        lastPlaybackFrame = currentFrame;
+
+        while (nextPlaybackFxIndex < playbackFxEvents.Count)
+        {
+            ACEReplayFxEvent fx = playbackFxEvents[nextPlaybackFxIndex];
+            if (fx == null)
+            {
+                nextPlaybackFxIndex++;
+                continue;
+            }
+            if (fx.frameIndex > currentFrame) break;
+            nextPlaybackFxIndex++;
+            if (fx.frameIndex < currentFrame - 1) continue;
+            GameplayFx.PlaybackSpawnFx(fx.spriteName, fx.position, fx.color,
+                fx.startScale, fx.endScale, fx.duration, fx.spin, fx.angle, fx.sortingOrder);
+        }
+    }
+
     private void SetReplayRenderingMode(bool active)
     {
-        if (replayRenderingMode == active) return;
-        replayRenderingMode = active;
-        MobActivity.SetReplayMode(active);
-        VisibilityCulling.SetReplayMode(active);
+        if (replayRenderingMode != active)
+        {
+            replayRenderingMode = active;
+            MobActivity.SetReplayMode(active);
+            VisibilityCulling.SetReplayMode(active);
+            if (active) PlayerInventory.CloseAnyOpen();
+        }
+        // No gameplay HUD, overlays, inventory, dialogue or menus may appear in
+        // a watched replay. Always refresh/restore even when the mob rendering
+        // flag did not change (pending replay load hides the HUD early).
+        HudPresence.SetReplayHidden(active);
     }
 
     private void OnReplayFinished()
     {
         loadingPendingReplay = false;
-        SetReplayRenderingMode(false);
+        // Keep the HUD hidden across a multi-scene segment transition.
+        if (!advancingPlaybackSegment) SetReplayRenderingMode(false);
         GameSfx.StopTransientAudioForReplay();
-        RestoreGameFlowState();
+        // Keep the outgoing scene frozen while the fade to Menu runs. Restoring
+        // gameplay timeScale here used to let the last recorded frame play live
+        // for half a second (movement, mobs, hits) before the menu loaded.
+        if (!exitingReplayToMenu) RestoreGameFlowState();
         if (!advancingPlaybackSegment)
         {
             playbackClip = null;
@@ -597,6 +819,12 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private IEnumerator LoadPendingReplay(Scene scene)
     {
+        // Keep the freshly loaded gameplay HUD out of the initial replay frames
+        // while the archive is being imported.
+        HudPresence.SetReplayHidden(true);
+        if (!LoadingProgressUI.IsVisible)
+            LoadingProgressUI.Show(Localization.T("Загрузка реплея"), 0.62f);
+        LoadingProgressUI.SetProgress(0.66f, Localization.T("Подготовка сцены"));
         // Let scene Awake/Start and the dynamically-added ACE Record components
         // resolve their manager and cache their visual components first.
         yield return null;
@@ -606,6 +834,9 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             CancelPendingReplayLoad();
             yield break;
         }
+
+        LoadingProgressUI.SetProgress(0.72f, Localization.T("Сборка актёров"));
+        yield return null;
 
         ACEReplayClipData clip = ACEReplayArchive.ConsumePendingReplay(scene.name,
             out playbackSegmentIndex);
@@ -624,6 +855,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
         PrepareStasisForReplay(scene);
         RegisterSceneActors(scene);
+        LoadingProgressUI.SetProgress(0.80f, Localization.T("Импорт реплея"));
         yield return null;
         int importedTracks = ACEReplayArchive.ImportIntoScene(clip, replayManager, scene,
             playbackSegmentIndex);
@@ -636,9 +868,23 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             yield break;
         }
 
+        LoadingProgressUI.SetProgress(0.90f, Localization.T("Настройка реплея"));
+        yield return null;
+
         replayManager.SetReplaySampleInterval(segment.sampleInterval);
         replayManager.SetReplayAudioEvents(segment.audioEvents);
+        playbackFxEvents = new List<ACEReplayFxEvent>();
+        if (segment.fxEvents != null)
+        {
+            for (int i = 0; i < segment.fxEvents.Length; i++)
+                if (segment.fxEvents[i] != null) playbackFxEvents.Add(segment.fxEvents[i]);
+        }
+        playbackFxEvents.Sort((a, b) => a.frameIndex.CompareTo(b.frameIndex));
+        nextPlaybackFxIndex = 0;
+        lastPlaybackFrame = -1;
         GameSfx.StopTransientAudioForReplay();
+        LoadingProgressUI.SetProgress(0.96f, Localization.T("Запуск реплея"));
+        yield return null;
         playbackUi = ACEReplayPlaybackUI.Create(replayManager, clip, playbackSegmentIndex,
             ExitSavedReplay);
         if (playbackUi == null || !replayManager.ReplayMode())
@@ -651,12 +897,15 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
         loadingPendingReplay = false;
         SetReplayRenderingMode(true);
+        LoadingProgressUI.SetProgress(1f, Localization.T("Реплей готов"));
+        yield return new WaitForSecondsRealtime(0.22f);
+        LoadingProgressUI.Hide();
     }
 
     private void PrepareStasisForReplay(Scene scene)
     {
         StasisSpawn[] spawns = FindObjectsByType<StasisSpawn>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < spawns.Length; i++)
         {
             StasisSpawn spawn = spawns[i];
@@ -667,7 +916,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (scene.name == DeathFlow.DeathScene)
         {
             DeathSceneController[] controllers = FindObjectsByType<DeathSceneController>(
-                FindObjectsInactive.Include, FindObjectsSortMode.None);
+                FindObjectsInactive.Include);
             for (int i = 0; i < controllers.Length; i++)
                 if (controllers[i] != null && controllers[i].gameObject.scene.handle == scene.handle)
                     controllers[i].PrepareForReplay();
@@ -677,14 +926,20 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private void CancelPendingReplayLoad()
     {
         loadingPendingReplay = false;
+        LoadingProgressUI.Hide();
         SetReplayRenderingMode(false);
         RestoreGameFlowState();
     }
 
     private void ExitSavedReplay()
     {
+        LoadingProgressUI.Hide();
         if (replayManager != null && replayManager.ReplayMode())
+        {
+            exitingReplayToMenu = true;
             replayManager.QuitReplayMode();
+            exitingReplayToMenu = false;
+        }
         playbackUi = null;
         SceneFade.LoadScene("Menu");
     }
@@ -705,7 +960,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (replayManager == null || !scene.IsValid()) return;
 
         MonoBehaviour[] components = FindObjectsByType<MonoBehaviour>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         HashSet<Transform> actorRoots = new HashSet<Transform>();
         for (int i = 0; i < components.Length; i++)
         {
@@ -748,6 +1003,33 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         ParticleSystem[] particles = actorRoot.GetComponentsInChildren<ParticleSystem>(true);
         for (int i = 0; i < particles.Length; i++)
             if (particles[i] != null) AddRecord(particles[i].gameObject);
+
+        // Procedurally animated mob parts (frog tongue, roller pupils/eyelids)
+        // are moved by code, and that code is frozen during playback. Record
+        // their transforms directly, skipping Animator subtrees whose poses
+        // already come from Animator snapshots.
+        if (actorRoot.GetComponent<CrystalFrog>() != null ||
+            actorRoot.GetComponent<CrystalRoller>() != null ||
+            actorRoot.GetComponent<BossController>() != null)
+            AddProceduralPartRecords(actorRoot);
+    }
+
+    private void AddProceduralPartRecords(Transform actorRoot)
+    {
+        var pending = new System.Collections.Generic.Stack<Transform>();
+        for (int i = 0; i < actorRoot.childCount; i++)
+            pending.Push(actorRoot.GetChild(i));
+
+        while (pending.Count > 0)
+        {
+            Transform part = pending.Pop();
+            if (part == null) continue;
+            if (part.GetComponent<Animator>() != null) continue;
+
+            AddRecord(part.gameObject);
+            for (int i = 0; i < part.childCount; i++)
+                pending.Push(part.GetChild(i));
+        }
     }
 
     private void AddRecord(GameObject actor)
@@ -761,6 +1043,20 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         // scene transition can briefly leave the outgoing manager alive while
         // the new scene's records are initialized.
         record.replay = replayManager;
+        // Cache the archive identity once, while the object is alive: short
+        // lived actors (waves, dropped shards) are destroyed before export, and
+        // runtime spawned roots can be shifted by earlier siblings dying. Only
+        // an actual rename (the shard template clone becomes LoveShardDrop)
+        // needs a fresh id; later rescans must keep the first one.
+        string actorName = actor.name;
+        if (string.IsNullOrEmpty(record.cachedActorId) || record.cachedActorName != actorName)
+        {
+            string actorId = ACEReplayArchive.StableActorId(actor.transform);
+            if (actorName == "LoveShardDrop")
+                actorId += "|drop" + (++shardSerial);
+            record.cachedActorId = actorId;
+            record.cachedActorName = actorName;
+        }
         record.Initialize();
         replayManager.AddRecord(record);
     }

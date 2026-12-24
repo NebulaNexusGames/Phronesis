@@ -1,4 +1,5 @@
 using System.Collections;
+using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -145,6 +146,8 @@ public static class SceneFade
 
         ShowLoading();
         float loadingShownAt = Time.unscaledTime;
+        if (LoadingProgressUI.IsVisible)
+            LoadingProgressUI.SetProgress(0.26f, Localization.T("Загрузка сцены"));
 
         // Give the loader one frame to render before the actual scene work.
         yield return null;
@@ -173,12 +176,19 @@ public static class SceneFade
 
         operation.allowSceneActivation = false;
         while (operation.progress < 0.9f)
+        {
+            if (LoadingProgressUI.IsVisible)
+                LoadingProgressUI.SetProgress(Mathf.Lerp(0.26f, 0.56f,
+                    Mathf.Clamp01(operation.progress / 0.9f)), Localization.T("Загрузка сцены"));
             yield return null;
+        }
 
         // The spinning logo should actually be seen: hold the loader briefly
         // even for tiny scenes that stream in a couple of frames.
         while (Time.unscaledTime - loadingShownAt < 0.5f)
             yield return null;
+        if (LoadingProgressUI.IsVisible)
+            LoadingProgressUI.SetProgress(0.60f, Localization.T("Запуск сцены"));
 
         // Fade the loader out to black before activating the scene; combined
         // with the fade-in in ShowLoading this is the reverse variation of the
@@ -263,8 +273,13 @@ public static class SceneFade
 
         if (loadingSpinner != null)
         {
-            loadingSpinner.Spinning = true;
-            loadingSpinner.Restart();
+            // The replay/recording progress widget already shows a spinning
+            // emblem in the bottom-left corner; avoid a second logo in the
+            // centre while it is visible.
+            bool showCentered = !LoadingProgressUI.IsVisible;
+            loadingSpinner.gameObject.SetActive(showCentered);
+            loadingSpinner.Spinning = showCentered;
+            if (showCentered) loadingSpinner.Restart();
         }
 
         // Swallow clicks aimed at the outgoing scene while the loader is up.
@@ -472,6 +487,14 @@ public sealed class LoadingLogoSpinner : MonoBehaviour
         if (group != null) group.alpha = 1f;
     }
 
+    /// <summary>Adjusts the spin/pulse used by smaller progress widgets.</summary>
+    public void Configure(float degrees, float period, float minimumAlpha)
+    {
+        degreesPerSecond = degrees;
+        fadePeriod = Mathf.Max(0.1f, period);
+        minAlpha = Mathf.Clamp01(minimumAlpha);
+    }
+
     private void Update()
     {
         if (!Spinning) return;
@@ -486,5 +509,123 @@ public sealed class LoadingLogoSpinner : MonoBehaviour
         // First half: fade out. Second half: the same fade in reverse.
         float fade = phase < 0.5f ? 1f - phase * 2f : (phase - 0.5f) * 2f;
         group.alpha = Mathf.SmoothStep(minAlpha, 1f, fade);
+    }
+}
+
+
+/// <summary>
+/// Persistent bottom-left activity indicator with the spinning logo. It is shown
+/// while a recording is exported/saved and while a saved replay is loaded,
+/// imported and launched, and blocks UI input in the meantime. Callers still
+/// advance the staged progress, but only the spinning emblem is displayed.
+/// </summary>
+public static class LoadingProgressUI
+{
+    private const int SortingOrder = 32764;
+    private const string LogoResourcePath = "UI/LoadingLogo";
+
+    private static GameObject root;
+    private static LoadingLogoSpinner spinner;
+    private static float progress;
+
+    public static bool IsVisible => root != null && root.activeSelf;
+    public static float Progress => progress;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        root = null;
+        spinner = null;
+        progress = 0f;
+    }
+
+    public static void Show(string title, float value = 0f)
+    {
+        EnsureUi();
+        if (root == null) return;
+
+        progress = Mathf.Clamp01(value);
+        root.SetActive(true);
+        if (spinner != null)
+        {
+            spinner.Spinning = true;
+            spinner.Restart();
+        }
+    }
+
+    /// <summary>Kept for call sites that advance the staged load progress.</summary>
+    public static void SetProgress(float value, string title = null)
+    {
+        progress = Mathf.Clamp01(Mathf.Max(progress, value));
+    }
+
+    public static void SetTitle(string title)
+    {
+    }
+
+    public static void Hide()
+    {
+        if (spinner != null) spinner.Spinning = false;
+        if (root != null) root.SetActive(false);
+    }
+
+    private static void EnsureUi()
+    {
+        if (root != null) return;
+
+        GameObject canvas = RuntimeUI.CreateCanvas("[Loading Progress]", SortingOrder);
+        Object.DontDestroyOnLoad(canvas);
+        root = canvas;
+        CanvasGroup canvasGroup = canvas.AddComponent<CanvasGroup>();
+        canvasGroup.alpha = 1f;
+        canvasGroup.interactable = false;
+        canvasGroup.blocksRaycasts = true;
+
+        RectTransform canvasRect = (RectTransform)canvas.transform;
+        Image blocker = RuntimeUI.AddImage(canvasRect, new Color(0f, 0f, 0f, 0f), true);
+        RuntimeUI.Stretch(blocker.rectTransform);
+
+        // Just the spinning emblem in the bottom-left corner.
+        RectTransform logoSlot = RuntimeUI.Rect(canvas.transform, "Spinner");
+        RuntimeUI.Place(logoSlot, Vector2.zero, Vector2.zero, Vector2.zero,
+            new Vector2(26f, 26f), new Vector2(92f, 92f));
+        CanvasGroup logoGroup = logoSlot.gameObject.AddComponent<CanvasGroup>();
+        logoGroup.alpha = 1f;
+        logoGroup.interactable = false;
+        logoGroup.blocksRaycasts = false;
+        CreateLogo(logoSlot);
+        spinner = logoSlot.gameObject.AddComponent<LoadingLogoSpinner>();
+        spinner.Configure(72f, 1.9f, 0.35f);
+        spinner.Spinning = true;
+
+        root.SetActive(false);
+    }
+
+    private static void CreateLogo(RectTransform slot)
+    {
+        GameObject prefab = Resources.Load<GameObject>(LogoResourcePath);
+        GameObject logo = prefab != null ? Object.Instantiate(prefab, slot, false) : null;
+        RectTransform logoRect = logo != null ? logo.transform as RectTransform : null;
+        if (logoRect != null)
+        {
+            logo.name = "Logo";
+            Vector2 size = logoRect.rect.size;
+            if (size.x < 1f) size.x = 250f;
+            if (size.y < 1f) size.y = 100f;
+            float fit = Mathf.Min(80f / size.x, 80f / size.y);
+            logoRect.anchorMin = new Vector2(0.5f, 0.5f);
+            logoRect.anchorMax = new Vector2(0.5f, 0.5f);
+            logoRect.pivot = new Vector2(0.5f, 0.5f);
+            logoRect.anchoredPosition = Vector2.zero;
+            logoRect.localScale = Vector3.one * fit;
+            return;
+        }
+
+        // Safety fallback if the authored logo prefab is missing.
+        RectTransform fallback = RuntimeUI.Rect(slot, "FallbackLogo");
+        RuntimeUI.Stretch(fallback, 24f, 24f, 24f, 24f);
+        Image mark = RuntimeUI.AddImage(fallback, new Color(1f, 0.36f, 0.90f, 1f));
+        mark.sprite = RuntimeUI.RoundedRectSprite;
+        fallback.localRotation = Quaternion.Euler(0f, 0f, 45f);
     }
 }

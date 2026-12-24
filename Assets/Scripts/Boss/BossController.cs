@@ -471,7 +471,7 @@ public class BossController : MonoBehaviour
 
     private bool ThreatNearby()
     {
-        WeaponProjectile[] shots = FindObjectsByType<WeaponProjectile>(FindObjectsSortMode.None);
+        WeaponProjectile[] shots = FindObjectsByType<WeaponProjectile>();
         for (int i = 0; i < shots.Length; i++)
         {
             WeaponProjectile shot = shots[i];

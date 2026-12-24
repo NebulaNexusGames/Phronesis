@@ -29,7 +29,7 @@ public class LoveShardCurrencyUI : MonoBehaviour
         // reference used to leave an orphan object that rendered its old "0"
         // label while Bootstrap made a second, working counter on top of it.
         LoveShardCurrencyUI[] existing = FindObjectsByType<LoveShardCurrencyUI>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         if (existing.Length > 0)
         {
             LoveShardCurrencyUI keep = existing[0];

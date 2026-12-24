@@ -166,6 +166,8 @@ public static class GameplayFx
 
         TransientSpriteFx effect = go.AddComponent<TransientSpriteFx>();
         effect.Initialize(0.9f, 0.75f, lifetime, 0f, color);
+        ReplayManager.RecordFxEvent("ParryStar", go.transform.position, color,
+            0.9f, 0.75f, lifetime, 0f, 0f, 64);
         return go;
     }
 
@@ -251,7 +253,10 @@ public static class GameplayFx
             body.angularVelocity = Vector3.forward * Random.Range(-900f, 900f);
 
             TransientSpriteFx fx = go.AddComponent<TransientSpriteFx>();
-            fx.Initialize(size, size * 0.55f, Random.Range(0.9f, 1.4f), 0f, tint);
+            float debrisDuration = Random.Range(0.9f, 1.4f);
+            fx.Initialize(size, size * 0.55f, debrisDuration, 0f, tint);
+            ReplayManager.RecordFxEvent("Debris", spawn, tint, size, size * 0.55f,
+                debrisDuration, 0f, go.transform.rotation.eulerAngles.z, 63);
         }
     }
 
@@ -819,6 +824,30 @@ public static class GameplayFx
 
         GameObject go = new GameObject(spriteName + "Fx");
         go.transform.position = new Vector3(position.x, position.y, position.z - 0.35f);
+        go.transform.rotation = Quaternion.Euler(0f, 0f, angle);
+
+        SpriteRenderer renderer = go.AddComponent<SpriteRenderer>();
+        renderer.sprite = sprite;
+        renderer.color = color;
+        renderer.sortingOrder = sortingOrder;
+
+        TransientSpriteFx effect = go.AddComponent<TransientSpriteFx>();
+        effect.Initialize(startScale, endScale, duration, spin, color);
+        ReplayManager.RecordFxEvent(spriteName, go.transform.position, color,
+            startScale, endScale, duration, spin, angle, sortingOrder);
+    }
+
+    /// <summary>Recreates one recorded transient FX during replay playback.
+    /// Position is the final world position (no gameplay offsets applied).</summary>
+    public static void PlaybackSpawnFx(string spriteName, Vector3 position, Color color,
+        float startScale, float endScale, float duration, float spin, float angle,
+        int sortingOrder)
+    {
+        Sprite sprite = SpriteAsset(spriteName);
+        if (sprite == null) return;
+
+        GameObject go = new GameObject(spriteName + "Fx");
+        go.transform.position = position;
         go.transform.rotation = Quaternion.Euler(0f, 0f, angle);
 
         SpriteRenderer renderer = go.AddComponent<SpriteRenderer>();

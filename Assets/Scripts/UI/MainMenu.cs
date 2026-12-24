@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -40,12 +42,34 @@ public sealed class MainMenu : MonoBehaviour
     [Tooltip("Фон после завершения игры. Ищется в корне сцены, если пусто.")]
     [SerializeField] private GameObject completedBackground;
 
+    private sealed class MenuFlyItem
+    {
+        public RectTransform Rect;
+        public CanvasGroup Group;
+        public Vector2 BasePosition;
+        public float Travel;
+    }
+
+    private const float FlyStagger = 0.065f;
+    private const float FlyExitDuration = 0.38f;
+    private const float FlyEnterDuration = 0.36f;
+    private const float FlyTravel = 3200f;
+
     private Transform mainRoot;
     private Transform savesRoot;
     private Transform logo;
+    private RectTransform titleTextRect;
+    private RectTransform savesRect;
+    private Vector2 savesBasePosition;
+    private CanvasGroup savesGroup;
+    private CanvasGroup savesBackGroup;
     private Button playButton;
     private Button settingsButton;
     private Button exitButton;
+
+    private readonly List<MenuFlyItem> flyItems = new List<MenuFlyItem>();
+    private bool flyItemsBuilt;
+    private bool transitioning;
 
     private readonly SaveSlotView[] slots = new SaveSlotView[SaveSystem.SlotCount];
     private GameObject confirmRoot;
@@ -74,6 +98,7 @@ public sealed class MainMenu : MonoBehaviour
 
     private void Start()
     {
+        EnsureFlyItems();
         ShowMain();
         RefreshSlots();
     }
@@ -108,6 +133,17 @@ public sealed class MainMenu : MonoBehaviour
         mainRoot = canvas.transform.Find("Main");
         savesRoot = canvas.transform.Find("Saves");
 
+        if (savesRoot != null)
+        {
+            savesRect = savesRoot as RectTransform;
+            if (savesRect != null)
+            {
+                savesBasePosition = savesRect.anchoredPosition;
+                savesGroup = savesRect.GetComponent<CanvasGroup>();
+                if (savesGroup == null) savesGroup = savesRect.gameObject.AddComponent<CanvasGroup>();
+            }
+        }
+
         if (mainRoot != null)
         {
             Transform buttons = mainRoot.Find("Buttons");
@@ -119,7 +155,17 @@ public sealed class MainMenu : MonoBehaviour
             }
 
             Transform title = mainRoot.Find("Title");
-            if (title != null) logo = title.Find("Logo");
+            if (title != null)
+            {
+                logo = title.Find("Logo");
+                Transform titleText = title.Find("Text (TMP)");
+                if (titleText == null)
+                {
+                    TMP_Text titleLabel = title.GetComponentInChildren<TMP_Text>(true);
+                    if (titleLabel != null) titleText = titleLabel.transform;
+                }
+                titleTextRect = titleText as RectTransform;
+            }
         }
 
         Transform saveButtons = savesRoot != null ? savesRoot.Find("SaveButtons") : null;
@@ -158,21 +204,30 @@ public sealed class MainMenu : MonoBehaviour
     /// <summary>
     /// The authored windows keep their layout and content, but their flat dark
     /// background is replaced with the same lava-lamp material the pause menu
-    /// uses. Buttons get it on hover through <see cref="MenuButtonHover"/>.
+    /// uses. Buttons switch their label material to lava on hover through
+    /// <see cref="MenuButtonHover"/>.
     /// </summary>
     private void ApplyLavaBackgrounds()
     {
         if (savesRoot != null)
         {
             Transform window = savesRoot.Find("Window");
-            if (window != null) LavaLampMaterial.TryApplyBackground(window.GetComponent<Image>());
+            if (window != null) ApplyWindowPanel(window.GetComponent<Image>());
         }
 
         if (confirmRoot != null)
         {
             Transform window = confirmRoot.transform.Find("Window");
-            if (window != null) LavaLampMaterial.TryApplyBackground(window.GetComponent<Image>());
+            if (window != null) ApplyWindowPanel(window.GetComponent<Image>());
         }
+    }
+
+    private static void ApplyWindowPanel(Image image)
+    {
+        if (image == null) return;
+        image.sprite = RuntimeUI.RoundedPanelSprite;
+        image.type = Image.Type.Sliced;
+        LavaLampMaterial.TryApplyBackground(image);
     }
 
     /// <summary>
@@ -229,31 +284,35 @@ public sealed class MainMenu : MonoBehaviour
 
         if (playButton != null)
         {
-            AddHover(playButton);
+            MenuButtonHover hover = AddHover(playButton);
+            if (hover != null) hover.AttachIcon("play", 90f);
             playButton.onClick.RemoveAllListeners();
-            playButton.onClick.AddListener(() => { PlayClick(); ShowSaves(); });
+            playButton.onClick.AddListener(ShowSavesAnimated);
         }
 
         if (settingsButton != null)
         {
-            AddHover(settingsButton);
+            MenuButtonHover hover = AddHover(settingsButton);
+            if (hover != null) hover.AttachIcon("settings", 90f);
             settingsButton.onClick.RemoveAllListeners();
-            settingsButton.onClick.AddListener(() => { PlayClick(); OpenSettings(); });
+            settingsButton.onClick.AddListener(() => { if (transitioning) return; PlayClick(); OpenSettings(); });
         }
 
         if (exitButton != null)
         {
-            AddHover(exitButton);
+            MenuButtonHover hover = AddHover(exitButton);
+            if (hover != null) hover.AttachIcon("exit", 90f);
             exitButton.onClick.RemoveAllListeners();
-            exitButton.onClick.AddListener(() => { PlayClick(); Quit(); });
+            exitButton.onClick.AddListener(() => { if (transitioning) return; PlayClick(); Quit(); });
         }
     }
 
-    private static void AddHover(Button button)
+    private static MenuButtonHover AddHover(Button button)
     {
-        if (button == null) return;
-        if (button.GetComponent<MenuButtonHover>() == null)
-            button.gameObject.AddComponent<MenuButtonHover>();
+        if (button == null) return null;
+        MenuButtonHover hover = button.GetComponent<MenuButtonHover>();
+        if (hover == null) hover = button.gameObject.AddComponent<MenuButtonHover>();
+        return hover;
     }
 
     private static MenuButtonHover AddHover(Button button, bool lavaLamp)
@@ -286,27 +345,32 @@ public sealed class MainMenu : MonoBehaviour
         GameObject canvas = GameObject.Find("Canvas");
         if (canvas == null || canvas.transform.Find("SavesBack") != null) return;
 
-        // Outside the save window, in the top-right corner of the screen: the
-        // authored window nearly fills the canvas, so this is the only free spot
-        // that keeps the button clear of the panel.
+        // Big icon-only Back button on the left side: the authored window fills
+        // the middle of the canvas, leaving the left strip free for navigation.
         RectTransform rect = RuntimeUI.Rect(canvas.transform, "SavesBack");
-        RuntimeUI.Place(rect, new Vector2(1f, 1f), new Vector2(1f, 1f),
-            new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(190f, 64f));
-        TextMeshProUGUI label;
-        Button button = RuntimeUI.AddButton(rect, Localization.T("Назад"), 30f, ButtonColor, out label);
-        AddHover(button, false);
-        button.onClick.AddListener(() => { PlayClick(); ShowMain(); });
+        RuntimeUI.Place(rect, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+            new Vector2(0f, 0.5f), new Vector2(34f, 0f), new Vector2(116f, 116f));
+        Button button = RuntimeUI.AddButton(rect, string.Empty, 34f, ButtonColor, out _);
+        MenuButtonHover.Ensure(button, "back", true, 76f);
+        button.onClick.AddListener(() => { if (transitioning) return; PlayClick(); ShowMainAnimated(); });
         rect.gameObject.SetActive(false);
         savesBackButton = rect.gameObject;
+        savesBackGroup = rect.gameObject.AddComponent<CanvasGroup>();
     }
 
     private void ShowMain()
     {
+        EnsureFlyItems();
+        ResetFlyItems();
         if (mainRoot != null) mainRoot.gameObject.SetActive(true);
         if (savesRoot != null) savesRoot.gameObject.SetActive(false);
         if (savesBackButton != null) savesBackButton.SetActive(false);
+        if (savesRect != null) savesRect.anchoredPosition = savesBasePosition;
+        if (savesGroup != null) savesGroup.alpha = 1f;
+        if (savesBackGroup != null) savesBackGroup.alpha = 1f;
         CloseConfirm();
         UiNavigation.Select(playButton != null ? playButton.gameObject : null);
+        transitioning = false;
     }
 
     private void ShowSaves()
@@ -314,8 +378,277 @@ public sealed class MainMenu : MonoBehaviour
         if (mainRoot != null) mainRoot.gameObject.SetActive(false);
         if (savesRoot != null) savesRoot.gameObject.SetActive(true);
         if (savesBackButton != null) savesBackButton.SetActive(true);
+        if (savesRect != null) savesRect.anchoredPosition = savesBasePosition;
+        if (savesGroup != null) savesGroup.alpha = 1f;
+        if (savesBackGroup != null) savesBackGroup.alpha = 1f;
         RefreshSlots();
         if (savesRoot != null) UiNavigation.SelectFirstIn(savesRoot.gameObject);
+        transitioning = false;
+    }
+
+    // ---------------------------------------------------- menu transitions
+
+    private void EnsureFlyItems()
+    {
+        if (flyItemsBuilt) return;
+        flyItemsBuilt = true;
+        flyItems.Clear();
+        Canvas.ForceUpdateCanvases();
+
+        AddFlyItem(titleTextRect ?? (logo != null ? logo.parent.Find("Text (TMP)") as RectTransform : null));
+        AddFlyItem(logo as RectTransform);
+        AddFlyItem(playButton != null ? playButton.transform as RectTransform : null);
+        AddFlyItem(settingsButton != null ? settingsButton.transform as RectTransform : null);
+        AddFlyItem(exitButton != null ? exitButton.transform as RectTransform : null);
+    }
+
+    private void AddFlyItem(RectTransform rect)
+    {
+        if (rect == null) return;
+        for (int i = 0; i < flyItems.Count; i++)
+            if (flyItems[i].Rect == rect) return;
+
+        CanvasGroup group = rect.GetComponent<CanvasGroup>();
+        if (group == null) group = rect.gameObject.AddComponent<CanvasGroup>();
+        flyItems.Add(new MenuFlyItem
+        {
+            Rect = rect,
+            Group = group,
+            BasePosition = rect.anchoredPosition,
+            // Wide enough for every aspect ratio: all main-menu items sit in
+            // the left column, so this carries them past the left screen edge
+            // and lets them enter again from off-screen.
+            Travel = FlyTravel
+        });
+    }
+
+    private void ResetFlyItems()
+    {
+        for (int i = 0; i < flyItems.Count; i++)
+        {
+            MenuFlyItem item = flyItems[i];
+            if (item.Rect == null) continue;
+            item.Rect.anchoredPosition = item.BasePosition;
+            if (item.Group != null)
+            {
+                item.Group.alpha = 1f;
+                item.Group.blocksRaycasts = true;
+                item.Group.interactable = true;
+            }
+        }
+    }
+
+    private void SetFlyRaycasts(bool enabled)
+    {
+        for (int i = 0; i < flyItems.Count; i++)
+        {
+            CanvasGroup group = flyItems[i].Group;
+            if (group == null) continue;
+            group.blocksRaycasts = enabled;
+            group.interactable = enabled;
+        }
+    }
+
+    private IEnumerator AnimateMainExit()
+    {
+        EnsureFlyItems();
+        if (mainRoot == null || flyItems.Count == 0) yield break;
+
+        SetFlyRaycasts(false);
+        float total = (flyItems.Count - 1) * FlyStagger + FlyExitDuration;
+        float elapsed = 0f;
+        while (elapsed < total)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            for (int i = 0; i < flyItems.Count; i++)
+            {
+                MenuFlyItem item = flyItems[i];
+                float local = Mathf.Clamp01((elapsed - i * FlyStagger) / FlyExitDuration);
+                float eased = local * local * local;
+                item.Rect.anchoredPosition = item.BasePosition + Vector2.left * (item.Travel * eased);
+                if (item.Group != null) item.Group.alpha = 1f;
+            }
+            yield return null;
+        }
+    }
+
+    private IEnumerator AnimateMainEnter()
+    {
+        EnsureFlyItems();
+        if (mainRoot != null) mainRoot.gameObject.SetActive(true);
+        if (flyItems.Count == 0)
+        {
+            ResetFlyItems();
+            yield break;
+        }
+
+        SetFlyRaycasts(false);
+        for (int i = 0; i < flyItems.Count; i++)
+        {
+            MenuFlyItem item = flyItems[i];
+            item.Rect.anchoredPosition = item.BasePosition + Vector2.left * item.Travel;
+            if (item.Group != null) item.Group.alpha = 0f;
+        }
+
+        float total = (flyItems.Count - 1) * FlyStagger + FlyEnterDuration;
+        float elapsed = 0f;
+        while (elapsed < total)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            for (int i = 0; i < flyItems.Count; i++)
+            {
+                MenuFlyItem item = flyItems[i];
+                float raw = (elapsed - i * FlyStagger) / FlyEnterDuration;
+                float local = Mathf.Clamp01(raw);
+                float eased = 1f - Mathf.Pow(1f - local, 3f);
+                item.Rect.anchoredPosition = item.BasePosition + Vector2.left * (item.Travel * (1f - eased));
+                if (item.Group != null)
+                    item.Group.alpha = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(local * 2.2f));
+            }
+            yield return null;
+        }
+
+        ResetFlyItems();
+    }
+
+    private void ShowSavesAnimated()
+    {
+        if (transitioning) return;
+        PlayClick();
+        if (mainRoot == null || savesRoot == null)
+        {
+            ShowSaves();
+            return;
+        }
+        StartCoroutine(TransitionMainToSaves());
+    }
+
+    private IEnumerator TransitionMainToSaves()
+    {
+        transitioning = true;
+        CloseConfirm();
+        yield return AnimateMainExit();
+
+        if (mainRoot != null) mainRoot.gameObject.SetActive(false);
+        ResetFlyItems();
+
+        if (savesRoot != null) savesRoot.gameObject.SetActive(true);
+        if (savesBackButton != null) savesBackButton.SetActive(true);
+        RefreshSlots();
+        yield return AnimateSavesIn();
+
+        transitioning = false;
+        if (savesRoot != null) UiNavigation.SelectFirstIn(savesRoot.gameObject);
+    }
+
+    private IEnumerator AnimateSavesIn()
+    {
+        const float duration = 0.28f;
+        Vector2 offset = new Vector2(96f, 0f);
+        if (savesRect != null) savesRect.anchoredPosition = savesBasePosition + offset;
+        if (savesGroup != null)
+        {
+            savesGroup.alpha = 0f;
+            savesGroup.blocksRaycasts = false;
+            savesGroup.interactable = false;
+        }
+        if (savesBackGroup != null)
+        {
+            savesBackGroup.alpha = 0f;
+            savesBackGroup.blocksRaycasts = false;
+            savesBackGroup.interactable = false;
+        }
+
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float eased = 1f - Mathf.Pow(1f - t, 3f);
+            if (savesRect != null)
+                savesRect.anchoredPosition = Vector2.LerpUnclamped(savesBasePosition + offset, savesBasePosition, eased);
+            if (savesGroup != null) savesGroup.alpha = Mathf.SmoothStep(0f, 1f, t);
+            if (savesBackGroup != null) savesBackGroup.alpha = Mathf.SmoothStep(0f, 1f, t);
+            yield return null;
+        }
+
+        if (savesRect != null) savesRect.anchoredPosition = savesBasePosition;
+        if (savesGroup != null)
+        {
+            savesGroup.alpha = 1f;
+            savesGroup.blocksRaycasts = true;
+            savesGroup.interactable = true;
+        }
+        if (savesBackGroup != null)
+        {
+            savesBackGroup.alpha = 1f;
+            savesBackGroup.blocksRaycasts = true;
+            savesBackGroup.interactable = true;
+        }
+    }
+
+    private IEnumerator AnimateSavesOut()
+    {
+        const float duration = 0.18f;
+        Vector2 offset = new Vector2(72f, 0f);
+        if (savesGroup != null)
+        {
+            savesGroup.blocksRaycasts = false;
+            savesGroup.interactable = false;
+        }
+        if (savesBackGroup != null)
+        {
+            savesBackGroup.blocksRaycasts = false;
+            savesBackGroup.interactable = false;
+        }
+
+        Vector2 startPos = savesRect != null ? savesRect.anchoredPosition : savesBasePosition;
+        float startAlpha = savesGroup != null ? savesGroup.alpha : 1f;
+        float startBack = savesBackGroup != null ? savesBackGroup.alpha : 1f;
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float eased = t * t;
+            if (savesRect != null)
+                savesRect.anchoredPosition = Vector2.LerpUnclamped(startPos, savesBasePosition + offset, eased);
+            if (savesGroup != null) savesGroup.alpha = Mathf.Lerp(startAlpha, 0f, eased);
+            if (savesBackGroup != null) savesBackGroup.alpha = Mathf.Lerp(startBack, 0f, eased);
+            yield return null;
+        }
+
+        if (savesRect != null) savesRect.anchoredPosition = savesBasePosition;
+        if (savesGroup != null) savesGroup.alpha = 1f;
+        if (savesBackGroup != null) savesBackGroup.alpha = 1f;
+        if (savesRoot != null) savesRoot.gameObject.SetActive(false);
+        if (savesBackButton != null) savesBackButton.SetActive(false);
+    }
+
+    private void ShowMainAnimated()
+    {
+        if (transitioning) return;
+        StartCoroutine(TransitionToMain());
+    }
+
+    private IEnumerator TransitionToMain()
+    {
+        transitioning = true;
+        CloseConfirm();
+        bool hadSaves = savesRoot != null && savesRoot.gameObject.activeSelf;
+        if (hadSaves)
+        {
+            yield return AnimateSavesOut();
+        }
+        else
+        {
+            if (savesRoot != null) savesRoot.gameObject.SetActive(false);
+            if (savesBackButton != null) savesBackButton.SetActive(false);
+        }
+
+        yield return AnimateMainEnter();
+        transitioning = false;
+        UiNavigation.Select(playButton != null ? playButton.gameObject : null);
     }
 
     private void RefreshSlots()
@@ -369,16 +702,41 @@ public sealed class MainMenu : MonoBehaviour
 
     private void OpenSettings()
     {
+        if (transitioning) return;
         PauseMenu menu = PauseMenu.Instance;
         if (menu == null) menu = FindAnyObjectByType<PauseMenu>();
-        if (menu == null) return;
+        if (menu == null || menu.IsOpen) return;
+
+        StartCoroutine(TransitionMainToSettings(menu));
+    }
+
+    private IEnumerator TransitionMainToSettings(PauseMenu menu)
+    {
+        transitioning = true;
+        CloseConfirm();
+        yield return AnimateMainExit();
+
+        if (mainRoot != null) mainRoot.gameObject.SetActive(false);
+        ResetFlyItems();
 
         menu.OpenSettingsFromMenu(() =>
         {
             // The level behind the menu must stay frozen after settings close.
             GameFlow.InputBlocked = true;
-            ShowMain();
+            ShowMainAnimated();
         });
+
+        if (!menu.IsOpen)
+        {
+            // Settings could not open (for example it was already busy):
+            // bring the main menu back instead of leaving an empty canvas.
+            yield return AnimateMainEnter();
+            transitioning = false;
+            UiNavigation.Select(playButton != null ? playButton.gameObject : null);
+            yield break;
+        }
+
+        transitioning = false;
     }
 
     private void Quit()
@@ -408,7 +766,9 @@ public sealed class MainMenu : MonoBehaviour
 
     private void Update()
     {
-        if (F5Pressed() && (PauseMenu.Instance == null || !PauseMenu.Instance.IsOpen))
+        if (LoadingProgressUI.IsVisible) return;
+        if (!transitioning && ReplayBrowserKeyPressed() &&
+            (PauseMenu.Instance == null || !PauseMenu.Instance.IsOpen))
             ACEReplayBrowser.Toggle();
     }
 
@@ -424,10 +784,10 @@ public sealed class MainMenu : MonoBehaviour
         if (logo != null)
             logo.Rotate(0f, 0f, -logoDegreesPerSecond * Time.unscaledDeltaTime, Space.Self);
 
-        if (EscapePressed())
+        if (!transitioning && EscapePressed())
         {
             if (confirmRoot != null && confirmRoot.activeSelf) CloseConfirm();
-            else if (savesRoot != null && savesRoot.gameObject.activeSelf && !SettingsVisible()) ShowMain();
+            else if (savesRoot != null && savesRoot.gameObject.activeSelf && !SettingsVisible()) ShowMainAnimated();
             return;
         }
 
@@ -466,14 +826,15 @@ public sealed class MainMenu : MonoBehaviour
         }
     }
 
-    private static bool F5Pressed()
+    private static bool ReplayBrowserKeyPressed()
     {
+        // R opens the replay browser in the main menu (in-game recording stays on F5).
 #if ENABLE_INPUT_SYSTEM
         UnityEngine.InputSystem.Keyboard keyboard = UnityEngine.InputSystem.Keyboard.current;
-        if (keyboard != null && keyboard.f5Key.wasPressedThisFrame) return true;
+        if (keyboard != null && keyboard.rKey.wasPressedThisFrame) return true;
 #endif
 #if ENABLE_LEGACY_INPUT_MANAGER
-        try { return Input.GetKeyDown(KeyCode.F5); }
+        try { return Input.GetKeyDown(KeyCode.R); }
         catch (System.InvalidOperationException) { return false; }
 #endif
         return false;
@@ -520,7 +881,8 @@ public sealed class MainMenu : MonoBehaviour
             new Vector2(0.5f, 0f), new Vector2(-170f, 40f), new Vector2(260f, 68f));
         TextMeshProUGUI yesLabel;
         Button yes = RuntimeUI.AddButton(yesRect, Localization.T("Да"), 34f, ButtonAccent, out yesLabel);
-        AddHover(yes);
+        MenuButtonHover yesHover = AddHover(yes);
+        if (yesHover != null) yesHover.AttachIcon("check");
         confirmYesButton = yes;
         yes.onClick.AddListener(() =>
         {
@@ -535,7 +897,8 @@ public sealed class MainMenu : MonoBehaviour
             new Vector2(0.5f, 0f), new Vector2(170f, 40f), new Vector2(260f, 68f));
         TextMeshProUGUI noLabel;
         Button no = RuntimeUI.AddButton(noRect, Localization.T("Нет"), 34f, ButtonColor, out noLabel);
-        AddHover(no);
+        MenuButtonHover noHover = AddHover(no);
+        if (noHover != null) noHover.AttachIcon("cross");
         no.onClick.AddListener(() => { PlayClick(); CloseConfirm(); });
 
         confirmRoot = root.gameObject;

@@ -111,6 +111,20 @@ public class FollowCamera : MonoBehaviour
         borderMode = originalMode;
     }
 
+    /// <summary>
+    /// Camera offset relative to the followed character root that reproduces
+    /// this follow camera's framing. The replay Player camera uses it so it
+    /// centers on the recorded character immediately instead of inheriting a
+    /// stale live-camera distance.
+    /// </summary>
+    public Vector3 GetReplayFramingOffset()
+    {
+        EnsureDepthBaseline();
+        float anchorY = followPoint != null
+            ? followPoint.position.y - transform.position.y : 0f;
+        return new Vector3(0f, anchorY + verticalOffset, baseDepth - transform.position.z);
+    }
+
     public static void SetSharedFocus(Transform target)
     {
         sharedFocusTarget = target;

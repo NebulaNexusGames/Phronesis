@@ -302,7 +302,7 @@ public class CharacterGlow : MonoBehaviour
         if (sceneLights != null && now < nextLightScan) return;
 
         nextLightScan = now + 1f;
-        sceneLights = FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        sceneLights = FindObjectsByType<Light>(FindObjectsInactive.Include);
 
         // URP Forward+ ignores Light.cullingMask and culls lights with rendering
         // layers. Every normal lamp has to opt into the player-model layer, so

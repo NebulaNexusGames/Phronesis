@@ -20,8 +20,8 @@ public sealed class SaveToast : MonoBehaviour
     private float fadeSpeed;
     private Vector2 basePosition;
 
-    private static readonly Color PanelColor = new Color(0.05f, 0.06f, 0.11f, 0.82f);
-    private static readonly Color TextColor = new Color(1f, 0f, 1f, 1f);
+    private static readonly Color PanelColor = new Color(0.05f, 0.06f, 0.11f, 0.86f);
+    private static readonly Color TextColor = new Color(1f, 1f, 1f, 1f);
 
     public static void Show(string text, float duration = 2.2f)
     {
@@ -44,16 +44,16 @@ public sealed class SaveToast : MonoBehaviour
         RectTransform panelRect = RuntimeUI.Rect(parent, "Banner");
         RuntimeUI.Place(panelRect, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
             new Vector2(0.5f, 0f), new Vector2(0f, 150f), new Vector2(620f, 96f));
-        RuntimeUI.AddImage(panelRect, PanelColor, false);
+        RuntimeUI.AddLavaPanel(panelRect, PanelColor, false);
         panel = panelRect;
 
         RectTransform glowRect = RuntimeUI.Rect(panelRect, "Accent");
         RuntimeUI.Place(glowRect, new Vector2(0f, 0f), new Vector2(1f, 0f),
-            new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(0f, 4f));
-        RuntimeUI.AddImage(glowRect, new Color(1f, 0f, 1f, 0.9f), false);
+            new Vector2(0.5f, 0f), new Vector2(0f, 10f), new Vector2(-48f, 6f));
+        RuntimeUI.AddLavaAccent(glowRect, new Color(0.96f, 0.32f, 0.94f, 0.95f));
 
         RectTransform labelRect = RuntimeUI.Rect(panelRect, "Text");
-        RuntimeUI.Stretch(labelRect, 16f, 8f, 16f, 8f);
+        RuntimeUI.Stretch(labelRect, 18f, 18f, 18f, 22f);
         label = RuntimeUI.AddText(labelRect, string.Empty, 40f, TextAlignmentOptions.Center, TextColor);
         label.textWrappingMode = TextWrappingModes.NoWrap;
 

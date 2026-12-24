@@ -7,6 +7,7 @@ using UnityEngine.UI;
 namespace ACEReplay
 {
 
+[DefaultExecutionOrder(-50)]
 public class ReplayManager : MonoBehaviour
 {    
     public enum ReplayState { PAUSE, PLAYING, TRAVEL_BACK}
@@ -37,8 +38,19 @@ public class ReplayManager : MonoBehaviour
     public bool IsCaptureEnabled => captureEnabled;
     public bool IsPaused => state == ReplayState.PAUSE;
     public int CurrentFrameIndex => frameIndex;
+    /// <summary>Continuous replay clock in seconds, including sub-frame interpolation.</summary>
+    public float CurrentReplayTime
+    {
+        get
+        {
+            float interval = Mathf.Max(0.01f, replaySampleInterval);
+            float subFrame = Mathf.Clamp01(replayTimer / interval);
+            return (frameIndex + subFrame) * interval;
+        }
+    }
     public float CurrentSpeed => speeds[Mathf.Clamp(speedIndex, 0, speeds.Length - 1)];
     public float RecordInterval => recordInterval;
+    public float ReplaySampleInterval => replaySampleInterval;
     public bool IsAtEnd => isReplayMode && state == ReplayState.PAUSE &&
         GetReplayLength() > 0 && frameIndex >= GetReplayLength() - 1;
     public int RecordCapacity => recordMaxLength;
@@ -66,6 +78,8 @@ public class ReplayManager : MonoBehaviour
     private float[] speeds = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
     private int speedIndex = 2;
     private float slowMotionTimer = 0;
+    private bool playbackOrderDirty = true;
+    private readonly List<Record> lateTransformRecords = new List<Record>();
 
     //UI elements
     private bool usingSlider = false;
@@ -100,10 +114,17 @@ public class ReplayManager : MonoBehaviour
     {
         if (isReplayMode) return false;
 
-        for (int i = 0; i < records.Count; i++)
+        for (int i = records.Count - 1; i >= 0; i--)
         {
             Record record = records[i];
-            if (record != null) record.PrepareForCapture();
+            // Destroyed records kept for export must not leak into the next
+            // capture; Unity's == reports a destroyed component as null.
+            if (ReferenceEquals(record, null) || record == null)
+            {
+                records.RemoveAt(i);
+                continue;
+            }
+            record.PrepareForCapture();
         }
 
         replayTimer = 0f;
@@ -115,7 +136,7 @@ public class ReplayManager : MonoBehaviour
         for (int i = 0; i < records.Count; i++)
         {
             Record record = records[i];
-            if (record != null && record.GetGameObject() != null)
+            if (record != null)
                 record.RecordFrame();
         }
         return true;
@@ -217,6 +238,20 @@ public class ReplayManager : MonoBehaviour
         replaySampleInterval = Mathf.Max(0.01f, interval);
     }
 
+    /// <summary>Overrides capture cadence/capacity (Phronesis uses 20 Hz samples).</summary>
+    public void SetRecordSettings(int maxLength, float interval)
+    {
+        recordMaxLength = Mathf.Clamp(maxLength, 2, 10000);
+        recordInterval = Mathf.Max(0.01f, interval);
+        replaySampleInterval = recordInterval;
+    }
+
+    /// <summary>Enables transform/Animator interpolation between samples.</summary>
+    public void SetInterpolationEnabled(bool enabled)
+    {
+        interpolation = enabled;
+    }
+
     // Update is called once per frame.
     private void Update()
     {
@@ -298,14 +333,19 @@ public class ReplayManager : MonoBehaviour
             SetReplayAudioPaused(true);
 
         // Keep the detached replay camera aligned with the gameplay camera
-        // until the user starts moving it freely.
-        if (current != null && replayCam != null && Camera.main == current)
+        // until the user starts moving it freely. Never sync while the scene
+        // camera is disabled (replay camera in use): a stale Camera.main
+        // match would snap the viewer's camera back every frame and fight
+        // the project-owned player-follow camera.
+        if (current != null && replayCam != null && current.isActiveAndEnabled &&
+            Camera.main == current)
             replayCam.transform.SetPositionAndRotation(current.transform.position,
                 current.transform.rotation);
     }
 
     private void ApplyReplayFrame(bool reverse = false)
     {
+        EnsurePlaybackOrder();
         float interval = Mathf.Max(0.01f, replaySampleInterval);
         float normalizedTime = replayTimer / interval;
         float alpha = interpolation
@@ -369,33 +409,148 @@ public class ReplayManager : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Re-applies recorded transforms after Unity's Animator update phase.
+    /// Animator evaluation runs after Update every frame (even at timeScale 0);
+    /// with Write Defaults it resets Model.localScale to +1 and restores the
+    /// unmirrored clip pose on Model, which made recorded characters face the
+    /// wrong way during playback. LateUpdate restores the captured pose before
+    /// rendering and before the replay follow camera reads the player.
+    /// </summary>
+    private void LateUpdate()
+    {
+        if (!isReplayMode || lateTransformRecords.Count == 0) return;
+
+        float interval = Mathf.Max(0.01f, replaySampleInterval);
+        float normalizedTime = replayTimer / interval;
+        float alpha = interpolation
+            ? Mathf.Clamp01(state == ReplayState.TRAVEL_BACK ? 1f - normalizedTime : normalizedTime)
+            : 0f;
+
+        for (int i = 0; i < lateTransformRecords.Count; i++)
+        {
+            Record record = lateTransformRecords[i];
+            if (record == null) continue;
+            GameObject go = record.GetGameObject();
+            if (go == null) continue;
+            if (!IsRecordActiveInReplay(record, frameIndex)) continue;
+
+            int localIndex = frameIndex - record.GetFirstFrameIndex();
+            Frame actual = record.GetFrameAtIndex(localIndex);
+            if (actual == null) continue;
+
+            Frame next = interpolation ? record.GetFrameAtIndex(localIndex + 1) : null;
+            Transform target = go.transform;
+            if (next != null)
+            {
+                float blend = Mathf.Clamp01(alpha);
+                target.position = Vector3.Lerp(actual.GetPosition(), next.GetPosition(), blend);
+                target.rotation = Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), blend);
+                target.localScale = LerpScale(actual.GetScale(), next.GetScale(), blend);
+            }
+            else
+            {
+                target.position = actual.GetPosition();
+                target.rotation = actual.GetRotation();
+                target.localScale = actual.GetScale();
+            }
+        }
+    }
+
     private void RemoveDestroyedRecords()
     {
         for (int i = records.Count - 1; i >= 0; i--)
         {
-            if (records[i] == null || records[i].GetGameObject() == null)
+            Record record = records[i];
+            if (ReferenceEquals(record, null))
+            {
                 records.RemoveAt(i);
+                continue;
+            }
+
+            // Unity's overloaded == reports a destroyed component as null.
+            // Never call gameObject/transform on it: those properties throw
+            // MissingReferenceException and would abort capture mid-tick as
+            // soon as any mob or pickup is destroyed.
+            if (record == null)
+            {
+                // Destroyed during capture (mobs, projectiles, picked-up
+                // shards): keep the record for the whole capture so its
+                // managed frames can be exported at the end. Removing it on
+                // the next tick was why killed mobs and drops disappeared
+                // from saved replays.
+                if (captureEnabled && record.GetLength() > 0)
+                {
+                    if (record.GetRecordDeletedFrame() == -1)
+                    {
+                        record.SetRecordDeletedFrame(
+                            record.GetFirstFrameIndex() + record.GetLength());
+                    }
+                    continue;
+                }
+                records.RemoveAt(i);
+            }
         }
     }
 
     //-------------- FUNCTIONS TO ACTIVATE AND DEACTIVATE GAMEOBJECTS (FOR INSTANTIATION AND DELETION) ----------------//
 
+    /// <summary>
+    /// Highest record of the same runtime-spawned hierarchy. A spawned prefab
+    /// carries records on its root and on child meshes/animators; all of them
+    /// share the frame index at which the instance appeared. Hiding the child
+    /// itself before that frame left it permanently inactive after the root
+    /// track reactivated the instance later.
+    /// </summary>
+    private Record FindSpawnRootRecord(Record rec)
+    {
+        if (rec == null || !rec.IsInstantiated()) return null;
+        int firstFrame = rec.GetFirstFrameIndex();
+        Record highestSameSpawn = rec;
+        Transform cursor = rec.transform.parent;
+        while (cursor != null)
+        {
+            Record ancestor = cursor.GetComponent<Record>();
+            if (ancestor != null)
+            {
+                // A child record added to an existing actor hierarchy (for
+                // example a late AudioSource/ParticleSystem on a scene mob) is
+                // not a separate spawn: its ancestor controls existence. Only
+                // a runtime-spawned hierarchy shares one first frame.
+                if (!ancestor.IsInstantiated() ||
+                    ancestor.GetFirstFrameIndex() != firstFrame)
+                    return null;
+                highestSameSpawn = ancestor;
+            }
+            cursor = cursor.parent;
+        }
+        return highestSameSpawn;
+    }
+
     // This function activates/deactivates instantiated GameObjects for replay.
     void HandleInstantiatedObjects(Record rec, int index)
     {
         if (rec == null || rec.GetGameObject() == null) return;
-        GameObject go = rec.GetGameObject().transform.root.gameObject;
+        Record spawnRoot = FindSpawnRootRecord(rec);
+        if (spawnRoot == null || spawnRoot.GetGameObject() == null) return;
+        GameObject rootObject = spawnRoot.GetGameObject();
 
-        if (index < 0)
+        if (frameIndex < spawnRoot.GetFirstFrameIndex())
         {
-            if (go.activeInHierarchy) go.SetActive(false);
+            // Before the spawn frame hide only the spawn root. Children keep
+            // their recorded activeSelf state so they reappear with the root.
+            if (rootObject.activeSelf) rootObject.SetActive(false);
             return;
         }
 
-        bool shouldExist = rec.GetRecordDeletedFrame() == -1 ||
-                           frameIndex < rec.GetRecordDeletedFrame();
-        if (shouldExist && !go.activeInHierarchy)
-            go.SetActive(true);
+        int deletedFrame = spawnRoot.GetRecordDeletedFrame();
+        if (deletedFrame != -1 && frameIndex >= deletedFrame) return;
+
+        // The root track's recorded active flag drives SetActive every frame
+        // (mob deaths, boss phases, etc.). Forcing the root active here used
+        // to resurrect dead mobs every frame and toggle their OnEnable scripts.
+        if (spawnRoot.GetLength() > 0) return;
+        if (!rootObject.activeSelf) rootObject.SetActive(true);
     }
 
     //Function to activate and deactivate GameObjects that were deleted during the recording phase to simulate the deletion of them
@@ -525,8 +680,73 @@ public class ReplayManager : MonoBehaviour
     //Add record to records list
     public void AddRecord(Record r)
     {
-        if (r != null && !records.Contains(r))
-            records.Add(r);
+        if (r == null || records.Contains(r)) return;
+        // Playback records are imported explicitly before replay starts. A late
+        // Start/Initialize on a runtime-spawned clone must not add an empty
+        // phantom track in the middle of a replay.
+        if (isReplayMode) return;
+        records.Add(r);
+        playbackOrderDirty = true;
+    }
+
+    /// <summary>
+    /// Applies transforms/Animator snapshots parent-first. ACE track order is
+    /// arbitrary (child tracks can precede their parent); setting a child's
+    /// world pose before its parent moves it a frame behind, and a parent's
+    /// Animator update would overwrite the child's recorded mirrored pose
+    /// (which made mirrored characters face the wrong way during playback).
+    /// </summary>
+    private void EnsurePlaybackOrder()
+    {
+        if (!playbackOrderDirty) return;
+        playbackOrderDirty = false;
+        if (records.Count < 2) return;
+
+        Dictionary<Record, int> depths = new Dictionary<Record, int>(records.Count);
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            if (record == null) continue;
+            int depth = 0;
+            Transform cursor = record.transform.parent;
+            while (cursor != null)
+            {
+                depth++;
+                cursor = cursor.parent;
+            }
+            depths[record] = depth;
+        }
+        records.Sort((a, b) =>
+        {
+            int da = a != null && depths.TryGetValue(a, out int va) ? va : -1;
+            int db = b != null && depths.TryGetValue(b, out int vb) ? vb : -1;
+            return da.CompareTo(db);
+        });
+
+        // Tracks that live on or below an Animator (the character Model under
+        // Love/Blu/Rose/MechaLove, etc.) are overwritten again by Unity's
+        // automatic Animator evaluation after Update (Write Defaults resets
+        // the mirrored Model scale and the clip restores authored root
+        // motion). They must be re-applied in LateUpdate, after the Animator.
+        lateTransformRecords.Clear();
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            if (record == null) continue;
+            if (HasAnimatorInChain(record.transform))
+                lateTransformRecords.Add(record);
+        }
+    }
+
+    private static bool HasAnimatorInChain(Transform target)
+    {
+        Transform cursor = target;
+        while (cursor != null)
+        {
+            if (cursor.GetComponent<Animator>() != null) return true;
+            cursor = cursor.parent;
+        }
+        return false;
     }
 
     //Get max length of recordable frames.
@@ -599,11 +819,31 @@ public class ReplayManager : MonoBehaviour
         value = Mathf.Clamp01(value);
         go.transform.position = Vector3.Lerp(actual.GetPosition(), next.GetPosition(), value);
         go.transform.rotation = Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), value);
-        go.transform.localScale = Vector3.Lerp(actual.GetScale(), next.GetScale(), value);
+        go.transform.localScale = LerpScale(actual.GetScale(), next.GetScale(), value);
         bool active = value < 0.5f ? actual.IsActive() : next.IsActive();
         if (go.activeSelf != active)
             go.SetActive(active);
         rec.ApplyAnimatorFrame(index, value);
+    }
+
+    /// <summary>
+    /// Interpolates a scale without crossing zero. Mirrored characters flip
+    /// localScale.x between +1 and -1 when they turn; plain Lerp passed through
+    /// zero and visibly squashed the model on every turn in the replay.
+    /// </summary>
+    private static Vector3 LerpScale(Vector3 from, Vector3 to, float value)
+    {
+        return new Vector3(
+            LerpSigned(from.x, to.x, value),
+            LerpSigned(from.y, to.y, value),
+            LerpSigned(from.z, to.z, value));
+    }
+
+    private static float LerpSigned(float from, float to, float value)
+    {
+        if ((from > 0f && to < 0f) || (from < 0f && to > 0f))
+            return value < 0.5f ? from : to;
+        return Mathf.Lerp(from, to, value);
     }
 
     private void PlayReplayAudioEvents(int currentFrame)
@@ -823,6 +1063,7 @@ public class ReplayManager : MonoBehaviour
 
         InstantiateReplayCamera();
         isReplayMode = true;
+        playbackOrderDirty = true;
         frameIndex = 0;
         replayTimer = 0f;
         ResetReplayAudioCursor(0);
@@ -855,6 +1096,7 @@ public class ReplayManager : MonoBehaviour
     {
         if (!isReplayMode) return;
 
+        EnsurePlaybackOrder();
         foreach (GameObject go in DeletedPool)
         {
             if (go == null) continue;
@@ -882,7 +1124,7 @@ public class ReplayManager : MonoBehaviour
                 Rigidbody rb = record.GetRigidbody();
                 if (rb != null && lastFrame != null)
                 {
-                    rb.velocity = lastFrame.GetRBVelocity();
+                    rb.linearVelocity = lastFrame.GetRBVelocity();
                     rb.angularVelocity = lastFrame.GetRBAngularVelocity();
                 }
 
@@ -1010,6 +1252,7 @@ public class ReplayManager : MonoBehaviour
         if (captureEnabled) EndCapture();
 
         isReplayMode = true;
+        playbackOrderDirty = true;
         FreezeWorldForReplay();
         timerTravelBack = duration;
         travelBackTime = useDuration;
@@ -1077,7 +1320,7 @@ public class ReplayManager : MonoBehaviour
             Frame frame = record.GetFrameAtIndex(localIndex);
             if (body != null && frame != null && IsRecordActiveInReplay(record, frameIndex))
             {
-                body.velocity = frame.GetRBVelocity();
+                body.linearVelocity = frame.GetRBVelocity();
                 body.angularVelocity = frame.GetRBAngularVelocity();
             }
 

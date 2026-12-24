@@ -145,6 +145,7 @@ public class DialogueUI : MonoBehaviour
         if (window != null) window.SetActive(false);
         if (choiceButtonTemplate != null) choiceButtonTemplate.gameObject.SetActive(false);
         if (choicesSection != null) choicesSection.SetActive(false);
+        StyleDialogueUi();
 
         if (voiceSource == null)
         {
@@ -176,6 +177,59 @@ public class DialogueUI : MonoBehaviour
         }
 
         Localization.LanguageChanged += HandleLanguageChanged;
+    }
+
+    /// <summary>
+    /// Replaces the authored flat black dialogue strips with the shared rounded
+    /// dark-lava window and rounded translucent choice/shop buttons.
+    /// </summary>
+    private void StyleDialogueUi()
+    {
+        if (window == null) return;
+
+        Image windowImage = window.GetComponent<Image>();
+        if (windowImage != null)
+        {
+            RuntimeUI.ApplyLavaPanel(windowImage);
+            windowImage.color = Color.white;
+        }
+
+        RectTransform windowRect = window.transform as RectTransform;
+        if (windowRect != null &&
+            Mathf.Approximately(windowRect.anchorMin.x, windowRect.anchorMax.x) &&
+            Mathf.Approximately(windowRect.anchorMin.y, windowRect.anchorMax.y))
+        {
+            // Leave a tiny margin so the rounded corners read as a window.
+            windowRect.sizeDelta += new Vector2(-32f, -12f);
+            windowRect.anchoredPosition += new Vector2(0f, 6f);
+        }
+
+        // The flat black Name/Text backgrounds would cover the lava panel;
+        // let the labels sit directly on it.
+        ClearDialogueStrip(window.transform, "Name");
+        ClearDialogueStrip(window.transform, "Text");
+
+        Button[] buttons = window.GetComponentsInChildren<Button>(true);
+        for (int i = 0; i < buttons.Length; i++) StyleDialogueButton(buttons[i]);
+    }
+
+    private static void ClearDialogueStrip(Transform parent, string name)
+    {
+        Transform child = parent.Find(name);
+        Image image = child != null ? child.GetComponent<Image>() : null;
+        if (image == null) return;
+        image.color = Color.clear;
+        image.raycastTarget = false;
+    }
+
+    private static void StyleDialogueButton(Button button)
+    {
+        if (button == null) return;
+        Image image = button.targetGraphic as Image;
+        if (image == null) image = button.GetComponent<Image>();
+        if (image == null) return;
+        RuntimeUI.ApplyRoundedPanel(image);
+        image.color = new Color(0.03f, 0.04f, 0.09f, 0.78f);
     }
 
     private void HandleLanguageChanged()

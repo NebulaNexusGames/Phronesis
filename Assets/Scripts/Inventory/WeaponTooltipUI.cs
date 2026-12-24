@@ -18,9 +18,9 @@ public sealed class WeaponTooltipUI : MonoBehaviour
     private const float StatFontSize = 22f;
     private const float TitleFontSize = 32f;
 
-    private static readonly Color PanelBorderColor = new Color(0.36f, 0.96f, 0.94f, 0.42f);
-    private static readonly Color PanelFillColor = new Color(0.065f, 0.07f, 0.115f, 0.97f);
-    private static readonly Color TitleColor = new Color(1f, 0.84f, 0.42f, 1f);
+    private static readonly Color PanelBorderColor = new Color(0.96f, 0.35f, 0.94f, 0.62f);
+    private static readonly Color PanelFillColor = new Color(0.045f, 0.05f, 0.10f, 0.97f);
+    private static readonly Color TitleColor = new Color(1f, 1f, 1f, 1f);
     private static readonly Color DescColor = new Color(0.94f, 0.94f, 0.97f, 1f);
     private static readonly Color PlusColor = new Color(0.56f, 0.96f, 0.62f, 1f);
     private static readonly Color RestrictColor = new Color(1f, 0.58f, 0.52f, 1f);
@@ -73,11 +73,11 @@ public sealed class WeaponTooltipUI : MonoBehaviour
         panelRect.anchoredPosition = Vector2.zero;
         panelRect.sizeDelta = new Vector2(PanelWidth, 260f);
         panelRect.localScale = Vector3.one;
-        RuntimeUI.AddImage(panelRect, PanelBorderColor, false);
+        RuntimeUI.AddRoundedPanel(panelRect, PanelBorderColor, false);
 
         RectTransform fillRect = RuntimeUI.Rect(panelRect, "Fill");
         RuntimeUI.Stretch(fillRect, 3f, 3f, 3f, 3f);
-        RuntimeUI.AddImage(fillRect, PanelFillColor, false);
+        RuntimeUI.AddLavaPanel(fillRect, PanelFillColor, false);
 
         float contentW = PanelWidth - Padding * 2f;
 
@@ -88,8 +88,8 @@ public sealed class WeaponTooltipUI : MonoBehaviour
         titleDivider.anchorMin = new Vector2(0f, 1f);
         titleDivider.anchorMax = new Vector2(0f, 1f);
         titleDivider.pivot = new Vector2(0f, 0.5f);
-        titleDivider.sizeDelta = new Vector2(contentW, 2f);
-        RuntimeUI.AddImage(titleDivider, new Color(0.36f, 0.96f, 0.94f, 0.28f), false);
+        titleDivider.sizeDelta = new Vector2(contentW, 4f);
+        RuntimeUI.AddLavaAccent(titleDivider, new Color(0.96f, 0.35f, 0.94f, 0.55f));
 
         CreateLabel(panelRect, "Description", out descText, DescFontSize, DescColor);
         descText.textWrappingMode = TextWrappingModes.Normal;

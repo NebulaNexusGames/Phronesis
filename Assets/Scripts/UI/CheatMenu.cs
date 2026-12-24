@@ -393,7 +393,7 @@ public class CheatMenu : MonoBehaviour
         RectTransform panel = RuntimeUI.Rect(root.transform, "Panel");
         RuntimeUI.Place(panel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1500f, 1000f));
-        RuntimeUI.AddImage(panel, new Color(0.15f, 0.15f, 0.15f, 1f), true);
+        RuntimeUI.AddLavaPanel(panel, new Color(0.05f, 0.06f, 0.11f, 0.97f), true);
 
         RectTransform titleRect = RuntimeUI.Rect(panel, "Title");
         RuntimeUI.Place(titleRect, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
@@ -419,7 +419,7 @@ public class CheatMenu : MonoBehaviour
             new Vector2(44f, -124f), new Vector2(430f, 800f));
 
         AddSectionTitle(column, "Предметы", 0f);
-        AddButtonFull(column, "Выдать предмет", -70f, ChildAccent, OpenItemPanel);
+        AddButtonFull(column, "Выдать предмет", -70f, ChildAccent, OpenItemPanel, "inventory");
 
         AddSectionTitle(column, "Валюта", -172f);
 
@@ -435,6 +435,7 @@ public class CheatMenu : MonoBehaviour
         RuntimeUI.Place(giveRect, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
             new Vector2(250f, -236f), new Vector2(180f, 64f));
         Button give = RuntimeUI.AddButton(giveRect, "Выдать", 28f, ChildAccent, out _);
+        MenuButtonHover.Ensure(give, "check");
         give.onClick.AddListener(GiveShardsFromInput);
         give.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
 
@@ -450,7 +451,7 @@ public class CheatMenu : MonoBehaviour
         AddSectionTitle(column, "Мобы", 0f);
         float y = -70f;
 
-        AddButtonFull(column, "Убить всех мобов", y, new Color(0.62f, 0.14f, 0.20f, 1f), KillAllMobs);
+        AddButtonFull(column, "Убить всех мобов", y, new Color(0.62f, 0.14f, 0.20f, 1f), KillAllMobs, "cross");
         y -= 74f;
 
         aiLabel = AddToggle(column, y, "ИИ мобов", () =>
@@ -484,7 +485,7 @@ public class CheatMenu : MonoBehaviour
                 if (point == null) continue;
                 TeleportPoint captured = point;
                 string label = string.IsNullOrEmpty(point.label) ? "Точка" : point.label;
-                AddButton(column, label, y, () => TeleportTo(captured));
+                AddButton(column, label, y, () => TeleportTo(captured), "chevron_right");
                 y -= 68f;
             }
             return;
@@ -494,7 +495,8 @@ public class CheatMenu : MonoBehaviour
         AddNamedTeleport(column, "Арена лягушек", "CrystalFrog", ref y);
         AddNamedTeleport(column, "Мать лягушек", "CrystalFrogMother", ref y);
         AddNamedTeleport(column, "Город", "Сity", ref y);
-        AddButton(column, "Старт", y, () => TeleportToAnchor(new Vector3(-144.4f, 235.8f, 0f)));
+        AddButton(column, "Старт", y, () => TeleportToAnchor(new Vector3(-144.4f, 235.8f, 0f)),
+            "chevron_right");
     }
 
     private static void AddNamedTeleport(RectTransform column, string label, string objectName, ref float y)
@@ -502,7 +504,7 @@ public class CheatMenu : MonoBehaviour
         GameObject target = GameObject.Find(objectName);
         if (target == null) return;
         Vector3 position = target.transform.position;
-        AddButton(column, label, y, () => TeleportToAnchor(position));
+        AddButton(column, label, y, () => TeleportToAnchor(position), "chevron_right");
         y -= 54f;
     }
 
@@ -532,24 +534,26 @@ public class CheatMenu : MonoBehaviour
     }
 
     private static Button AddButton(RectTransform column, string label, float y,
-        UnityEngine.Events.UnityAction action)
+        UnityEngine.Events.UnityAction action, string iconName = null)
     {
         RectTransform rect = RuntimeUI.Rect(column, "Button");
         RuntimeUI.Place(rect, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0f, y), new Vector2(0f, 60f));
         Button button = RuntimeUI.AddButton(rect, label, 28f, ChildButton, out _);
+        MenuButtonHover.Ensure(button, iconName);
         button.onClick.AddListener(action);
         button.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
         return button;
     }
 
     private static RectTransform AddButtonFull(RectTransform column, string label, float y,
-        Color color, UnityEngine.Events.UnityAction action)
+        Color color, UnityEngine.Events.UnityAction action, string iconName = null)
     {
         RectTransform rect = RuntimeUI.Rect(column, "Button");
         RuntimeUI.Place(rect, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0f, y), new Vector2(0f, 64f));
         Button button = RuntimeUI.AddButton(rect, label, 30f, color, out _);
+        MenuButtonHover.Ensure(button, iconName);
         button.onClick.AddListener(action);
         button.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
         return rect;
@@ -562,6 +566,7 @@ public class CheatMenu : MonoBehaviour
         RuntimeUI.Place(rect, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0f, y), new Vector2(0f, 64f));
         Button button = RuntimeUI.AddButton(rect, label, 30f, ChildButton, out TextMeshProUGUI text);
+        MenuButtonHover.Ensure(button);
         button.onClick.AddListener(action);
         button.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
         return text;
@@ -585,20 +590,21 @@ public class CheatMenu : MonoBehaviour
         itemPanel = RuntimeUI.Rect(root.transform, "ItemPanel");
         RuntimeUI.Place(itemPanel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1300f, 820f));
-        RuntimeUI.AddImage(itemPanel, new Color(0.15f, 0.15f, 0.15f, 1f), true);
+        RuntimeUI.AddLavaPanel(itemPanel, new Color(0.05f, 0.06f, 0.11f, 0.97f), true);
+
+        RectTransform closeRect = RuntimeUI.Rect(itemPanel, "Close");
+        RuntimeUI.Place(closeRect, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(24f, -20f), new Vector2(96f, 96f));
+        Button close = RuntimeUI.AddButton(closeRect, string.Empty, 34f, ChildButton, out _);
+        MenuButtonHover.Ensure(close, "back", true, 64f);
+        close.onClick.AddListener(CloseItemPanel);
+        close.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
 
         RectTransform titleRect = RuntimeUI.Rect(itemPanel, "Title");
         RuntimeUI.Place(titleRect, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-            new Vector2(36f, -22f), new Vector2(900f, 74f));
+            new Vector2(148f, -22f), new Vector2(900f, 74f));
         RuntimeUI.AddText(titleRect, "Выдать предмет", 58f,
             TextAlignmentOptions.Left, new Color(1f, 0f, 1f, 1f));
-
-        RectTransform closeRect = RuntimeUI.Rect(itemPanel, "Close");
-        RuntimeUI.Place(closeRect, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f),
-            new Vector2(-28f, -26f), new Vector2(190f, 64f));
-        Button close = RuntimeUI.AddButton(closeRect, "Закрыть", 28f, ChildButton, out _);
-        close.onClick.AddListener(CloseItemPanel);
-        close.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
 
         WeaponDefinition[] weapons = CollectWeapons();
         WeaponPreviewRig rig = FindAnyObjectByType<WeaponPreviewRig>(FindObjectsInactive.Include);
@@ -612,12 +618,12 @@ public class CheatMenu : MonoBehaviour
             RectTransform cell = RuntimeUI.Rect(itemPanel, "Item_" + DisplayName(weapon));
             RuntimeUI.Place(cell, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(36f + column * 630f, -108f - row * 236f), new Vector2(600f, 210f));
-            RuntimeUI.AddImage(cell, ChildRow, true);
+            RuntimeUI.AddRoundedPanel(cell, ChildRow, true);
 
             RectTransform iconRect = RuntimeUI.Rect(cell, "Icon");
             RuntimeUI.Place(iconRect, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(18f, -20f), new Vector2(170f, 170f));
-            RuntimeUI.AddImage(iconRect, new Color(0.10f, 0.10f, 0.10f, 1f), false);
+            RuntimeUI.AddRoundedPanel(iconRect, new Color(0.02f, 0.03f, 0.06f, 0.55f), false);
 
             RectTransform rawRect = RuntimeUI.Rect(iconRect, "Preview");
             RuntimeUI.Stretch(rawRect, 6f, 6f, 6f, 6f);
@@ -635,6 +641,7 @@ public class CheatMenu : MonoBehaviour
             RuntimeUI.Place(giveRect, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
                 new Vector2(206f, -92f), new Vector2(220f, 62f));
             Button give = RuntimeUI.AddButton(giveRect, "Выдать", 28f, ChildAccent, out _);
+            MenuButtonHover.Ensure(give, "check");
             WeaponDefinition captured = weapon;
             give.onClick.AddListener(() => GiveWeapon(captured));
             give.onClick.AddListener(() => GameSfx.Play("UIClick", 0.4f, 0.02f));
@@ -719,7 +726,7 @@ public class CheatMenu : MonoBehaviour
 
     private static void KillAllMobs()
     {
-        MobHealth[] mobs = FindObjectsByType<MobHealth>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        MobHealth[] mobs = FindObjectsByType<MobHealth>(FindObjectsInactive.Exclude);
         for (int i = 0; i < mobs.Length; i++)
         {
             if (mobs[i] == null || mobs[i].IsDead) continue;
@@ -956,17 +963,17 @@ public class CheatMenu : MonoBehaviour
         RectTransform panel = RuntimeUI.Rect(toastRoot.transform, "Toast");
         RuntimeUI.Place(panel, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
             new Vector2(0f, -64f), new Vector2(960f, 76f));
-        RuntimeUI.AddImage(panel, new Color(0.04f, 0.05f, 0.10f, 0.93f), false);
+        RuntimeUI.AddLavaPanel(panel, new Color(0.04f, 0.05f, 0.10f, 0.94f), false);
 
         RectTransform accent = RuntimeUI.Rect(panel, "Accent");
         RuntimeUI.Place(accent, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
-            Vector2.zero, new Vector2(0f, 4f));
-        RuntimeUI.AddImage(accent, new Color(1f, 0f, 1f, 1f), false);
+            new Vector2(0f, 8f), new Vector2(-40f, 5f));
+        RuntimeUI.AddLavaAccent(accent, new Color(0.96f, 0.32f, 0.94f, 0.95f));
 
         RectTransform textRect = RuntimeUI.Rect(panel, "Text");
-        RuntimeUI.Stretch(textRect, 20f, 8f, 20f, 8f);
+        RuntimeUI.Stretch(textRect, 20f, 20f, 20f, 18f);
         RuntimeUI.AddText(textRect, message, 24f,
-            TextAlignmentOptions.Center, new Color(1f, 0.85f, 0.96f, 1f));
+            TextAlignmentOptions.Center, ChildText);
 
         toastRoutine = StartCoroutine(ToastRoutine(group, duration));
     }

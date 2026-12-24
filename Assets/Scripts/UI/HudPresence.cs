@@ -38,13 +38,26 @@ public sealed class HudPresence : MonoBehaviour
 
     private static HudPresence instance;
 
+    private sealed class ReplayCanvasState
+    {
+        public Canvas Canvas;
+        public CanvasGroup Group;
+        public bool AddedGroup;
+        public float OriginalAlpha;
+        public bool OriginalBlocksRaycasts;
+        public bool OriginalInteractable;
+    }
+
     private readonly List<CanvasGroup> groups = new List<CanvasGroup>();
     private readonly List<Transform> groupRoots = new List<Transform>();
+    private readonly List<ReplayCanvasState> replayCanvasStates = new List<ReplayCanvasState>();
+    private readonly List<GameObject> replayHiddenObjects = new List<GameObject>();
 
     private PlayerInventory inventory;
     private Transform mainCanvas;
     private float alpha;
     private float lastActivity;
+    private float nextReplayCanvasScan;
     private bool revealPending = true;
     private bool cutsceneHidden;
     private bool replayHidden;
@@ -64,19 +77,33 @@ public sealed class HudPresence : MonoBehaviour
         if (hidden) instance.lastActivity = Time.unscaledTime;
     }
 
-    /// <summary>Forces the gameplay HUD off while a replay is shown in photo mode.</summary>
+    /// <summary>
+    /// Hides every gameplay HUD / overlay / menu canvas while a replay is shown,
+    /// leaving only the replay controls and the scene fade overlay visible.
+    /// </summary>
     public static void SetReplayHidden(bool hidden)
     {
         EnsureInstance();
-        if (instance == null || instance.replayHidden == hidden) return;
+        if (instance == null) return;
 
-        instance.replayHidden = hidden;
         if (hidden)
         {
+            instance.replayHidden = true;
             instance.alpha = 0f;
+            instance.revealPending = true;
             instance.lastActivity = Time.unscaledTime;
             instance.Apply();
+            instance.RefreshReplayCanvasHiding(true);
+            return;
         }
+
+        if (!instance.replayHidden) return;
+        instance.replayHidden = false;
+        instance.RestoreReplayCanvasHiding();
+        instance.alpha = 0f;
+        instance.revealPending = true;
+        instance.lastActivity = Time.unscaledTime;
+        instance.Apply();
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -133,7 +160,150 @@ public sealed class HudPresence : MonoBehaviour
         revealPending = true;
         cutsceneHidden = false;
         lastActivity = Time.unscaledTime;
+        nextReplayCanvasScan = 0f;
+        PruneReplayCanvasHiding();
+        if (replayHidden) RefreshReplayCanvasHiding(true);
         Apply();
+    }
+
+    // ---------------------------------------------------- replay HUD hiding
+
+    private static bool IsReplayUiCanvas(Canvas canvas)
+    {
+        if (canvas == null) return true;
+        string name = canvas.gameObject.name;
+        // Keep the replay controls and the scene fade overlay visible.
+        if (name == "[SceneFade]") return true;
+        if (name == "[Phronesis ACE Replay Controls]") return true;
+        if (name == "[ACE Replay Browser Canvas]") return true;
+        if (name.StartsWith("[ACE Replay", System.StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    private void RefreshReplayCanvasHiding(bool force)
+    {
+        if (!replayHidden) return;
+        if (!force && Time.unscaledTime < nextReplayCanvasScan) return;
+        nextReplayCanvasScan = Time.unscaledTime + 0.2f;
+
+        // Hide the authored world-space interaction prompts too.
+        if (replayHiddenObjects.Count == 0 || force)
+        {
+            GameObject prompts = GameObject.Find("[InteractionPrompts]");
+            if (prompts != null && prompts.activeSelf)
+            {
+                prompts.SetActive(false);
+                replayHiddenObjects.Add(prompts);
+            }
+        }
+
+        Canvas[] canvases = Object.FindObjectsByType<Canvas>(
+            FindObjectsInactive.Include);
+        for (int i = 0; i < canvases.Length; i++)
+        {
+            Canvas canvas = canvases[i];
+            if (canvas == null || IsReplayUiCanvas(canvas)) continue;
+            if (FindReplayCanvasState(canvas) != null) continue;
+
+            CanvasGroup group = canvas.GetComponent<CanvasGroup>();
+            bool added = false;
+            if (group == null)
+            {
+                group = canvas.gameObject.AddComponent<CanvasGroup>();
+                added = true;
+            }
+
+            ReplayCanvasState state = new ReplayCanvasState
+            {
+                Canvas = canvas,
+                Group = group,
+                AddedGroup = added,
+                OriginalAlpha = group.alpha,
+                OriginalBlocksRaycasts = group.blocksRaycasts,
+                OriginalInteractable = group.interactable
+            };
+            state.Group.alpha = 0f;
+            state.Group.blocksRaycasts = false;
+            state.Group.interactable = false;
+            replayCanvasStates.Add(state);
+        }
+    }
+
+    private ReplayCanvasState FindReplayCanvasState(Canvas canvas)
+    {
+        for (int i = 0; i < replayCanvasStates.Count; i++)
+        {
+            ReplayCanvasState state = replayCanvasStates[i];
+            if (state != null && state.Canvas == canvas) return state;
+        }
+        return null;
+    }
+
+    private void EnforceReplayCanvasHiding()
+    {
+        for (int i = replayCanvasStates.Count - 1; i >= 0; i--)
+        {
+            ReplayCanvasState state = replayCanvasStates[i];
+            if (state == null || state.Canvas == null || state.Group == null)
+            {
+                replayCanvasStates.RemoveAt(i);
+                continue;
+            }
+            state.Group.alpha = 0f;
+            state.Group.blocksRaycasts = false;
+            state.Group.interactable = false;
+        }
+
+        for (int i = replayHiddenObjects.Count - 1; i >= 0; i--)
+        {
+            GameObject hidden = replayHiddenObjects[i];
+            if (hidden == null)
+            {
+                replayHiddenObjects.RemoveAt(i);
+                continue;
+            }
+            if (hidden.activeSelf) hidden.SetActive(false);
+        }
+    }
+
+    private void PruneReplayCanvasHiding()
+    {
+        for (int i = replayCanvasStates.Count - 1; i >= 0; i--)
+        {
+            ReplayCanvasState state = replayCanvasStates[i];
+            if (state != null && state.Canvas != null && state.Group != null) continue;
+            replayCanvasStates.RemoveAt(i);
+        }
+        for (int i = replayHiddenObjects.Count - 1; i >= 0; i--)
+            if (replayHiddenObjects[i] == null) replayHiddenObjects.RemoveAt(i);
+    }
+
+    private void RestoreReplayCanvasHiding()
+    {
+        for (int i = 0; i < replayCanvasStates.Count; i++)
+        {
+            ReplayCanvasState state = replayCanvasStates[i];
+            if (state == null || state.Group == null) continue;
+            if (state.AddedGroup)
+            {
+                state.Group.alpha = 1f;
+                state.Group.blocksRaycasts = true;
+                state.Group.interactable = true;
+                Object.Destroy(state.Group);
+            }
+            else
+            {
+                state.Group.alpha = state.OriginalAlpha;
+                state.Group.blocksRaycasts = state.OriginalBlocksRaycasts;
+                state.Group.interactable = state.OriginalInteractable;
+            }
+        }
+        replayCanvasStates.Clear();
+
+        for (int i = 0; i < replayHiddenObjects.Count; i++)
+            if (replayHiddenObjects[i] != null) replayHiddenObjects[i].SetActive(true);
+        replayHiddenObjects.Clear();
+        nextReplayCanvasScan = 0f;
     }
 
     private void AddGroup(Transform root)
@@ -153,7 +323,7 @@ public sealed class HudPresence : MonoBehaviour
     private static Canvas FindMainCanvas()
     {
         Canvas[] canvases = Object.FindObjectsByType<Canvas>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < canvases.Length; i++)
         {
             Canvas canvas = canvases[i];
@@ -166,7 +336,7 @@ public sealed class HudPresence : MonoBehaviour
     {
         RegisterLateGroups();
         PruneGroups();
-        if (groups.Count == 0) return;
+        if (groups.Count == 0 && !replayHidden) return;
 
         float dt = Time.unscaledDeltaTime;
         bool stasis = PlayerInput.StasisLocked;
@@ -178,6 +348,8 @@ public sealed class HudPresence : MonoBehaviour
             revealPending = true;
             lastActivity = Time.unscaledTime;
             Apply();
+            RefreshReplayCanvasHiding(false);
+            EnforceReplayCanvasHiding();
             return;
         }
 

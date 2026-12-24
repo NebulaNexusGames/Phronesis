@@ -278,8 +278,16 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     private bool grabbedRbUseGravity;
     private bool grabbedRbGravityCached;
 
-    private bool needsCollisionRestore;
-    private Collider pendingRestoreCollider;
+    private struct CollisionIgnorePair
+    {
+        public Collider Frog;
+        public Collider Victim;
+    }
+
+    private readonly List<CollisionIgnorePair> grabbedIgnorePairs = new List<CollisionIgnorePair>();
+    private readonly List<CollisionIgnorePair> pendingRestorePairs = new List<CollisionIgnorePair>();
+    private readonly List<Collider> frogColliderBuffer = new List<Collider>();
+    private readonly List<Collider> victimColliderBuffer = new List<Collider>();
 
     private bool mouthOpen;
     private float releaseCooldown;
@@ -658,13 +666,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         ClearPending();
         channeling = false;
         tongueState = TongueState.Ready;
-        // No FixedUpdate will run after deactivation, so restore the ignored
-        // collision here instead of deferring it to the pending-restore check.
-        if (selfCollider != null && grabbedCollider != null)
-            Physics.IgnoreCollision(selfCollider, grabbedCollider, false);
-        needsCollisionRestore = false;
-        pendingRestoreCollider = null;
         ReleaseGrab(GrabbedVictimHasDied());
+        // No FixedUpdate will run after deactivation, so restore every ignored
+        // collision pair here instead of deferring it to the pending-restore check.
+        RestoreAllCollisionIgnoresImmediate();
         if (tongueLine != null) tongueLine.enabled = false;
     }
 
@@ -972,20 +977,9 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
             tongueLine.enabled = false;
         }
 
-        if (needsCollisionRestore && pendingRestoreCollider != null)
-        {
-            if (!selfCollider.bounds.Intersects(pendingRestoreCollider.bounds))
-            {
-                Physics.IgnoreCollision(selfCollider, pendingRestoreCollider, false);
-                needsCollisionRestore = false;
-                pendingRestoreCollider = null;
-            }
-        }
-        else if (needsCollisionRestore)
-        {
-            needsCollisionRestore = false;
-            pendingRestoreCollider = null;
-        }
+        if (tongueState == TongueState.Pulling)
+            RefreshGrabbedCollisionIgnores();
+        RestorePendingCollisionIgnores();
 
         if (isMother)
         {
@@ -1425,14 +1419,12 @@ public void OnMouthOpened()
         bool wasInsideMouth = victimInsideMouth;
         CharacterBody oldBody = grabbedBody;
         Rigidbody oldRb = grabbedRb;
-        Collider oldCollider = grabbedCollider;
 
         RestoreGrabBody();
         if (oldBody != null) oldBody.tongueFrozen = false;
         if (grabbedModelObject != null)
             grabbedModelObject.SetActive(grabbedModelWasActive);
-        if (selfCollider != null && oldCollider != null)
-            Physics.IgnoreCollision(selfCollider, oldCollider, false);
+        RestoreGrabbedCollisionIgnores(true);
 
         // ForceSplit already placed the living half beside the old Love body.
         // Keep that split spot, but make sure it is the tongue's current grab
@@ -1475,7 +1467,7 @@ public void OnMouthOpened()
         survivor.tongueFrozen = true;
 
         PlayerController controller = survivor.GetComponentInParent<PlayerController>();
-        if (controller == null) controller = FindObjectOfType<PlayerController>();
+        if (controller == null) controller = FindAnyObjectByType<PlayerController>();
         grabbedLayout = controller != null ? controller.GetLayoutFor(survivor) : ControlLayout.Player1Standard;
         Transform model = FindVictimModel(survivor.transform);
         grabbedModelObject = model != null ? model.gameObject : null;
@@ -1484,8 +1476,7 @@ public void OnMouthOpened()
         victimInsideMouth = wasInsideMouth;
         grabbedDeadCharacter = null;
         grabbedVictimDead = false;
-        if (selfCollider != null && grabbedCollider != null)
-            Physics.IgnoreCollision(selfCollider, grabbedCollider, true);
+        RefreshGrabbedCollisionIgnores();
 
         PlayerAnimator animator = survivor.GetComponent<PlayerAnimator>();
         if (animator == null) animator = survivor.GetComponentInChildren<PlayerAnimator>(true);
@@ -2599,7 +2590,7 @@ public void OnMouthOpened()
         grabbedDeadCharacter = hp != null ? hp.DeadCharacter : null;
         grabbedVictimDead = cb != null && hp != null && hp.IsCharacterDead(cb);
         PlayerController playerController = cb != null ? cb.GetComponentInParent<PlayerController>() : null;
-        if (playerController == null) playerController = FindObjectOfType<PlayerController>();
+        if (playerController == null) playerController = FindAnyObjectByType<PlayerController>();
         grabbedLayout = playerController != null ? playerController.GetLayoutFor(cb) : ControlLayout.Player1Standard;
         PlayerAnimator caughtAnimator = cb != null ? cb.GetComponentInParent<PlayerAnimator>() : null;
         if (caughtAnimator == null && cb != null) caughtAnimator = cb.GetComponentInChildren<PlayerAnimator>(true);
@@ -2614,10 +2605,8 @@ public void OnMouthOpened()
         pullStuckTimer = 0f;
         FreezeGrabBody();
 
-        if (selfCollider != null && grabbedCollider != null)
-            Physics.IgnoreCollision(selfCollider, grabbedCollider, true);
-
         tongueState = TongueState.Pulling;
+        RefreshGrabbedCollisionIgnores();
         grabStartTime = Time.time;
         UnregisterParry();
 
@@ -2702,10 +2691,8 @@ public void OnMouthOpened()
         pullStuckTimer = 0f;
         FreezeGrabBody();
 
-        if (selfCollider != null && grabbedCollider != null)
-            Physics.IgnoreCollision(selfCollider, grabbedCollider, true);
-
         tongueState = TongueState.Pulling;
+        RefreshGrabbedCollisionIgnores();
         grabStartTime = Time.time;
         UnregisterParry();
     }
@@ -2767,6 +2754,8 @@ public void OnMouthOpened()
             StartRetract();
             return;
         }
+
+        RefreshGrabbedCollisionIgnores();
 
         Vector3 mouthPos = MouthWorld();
         tongueRoot = mouthPos;
@@ -2839,6 +2828,186 @@ public void OnMouthOpened()
         grabbedRbGravityCached = false;
     }
 
+    private Transform GetGrabbedVictimRoot()
+    {
+        if (grabbedIsPlayer)
+        {
+            if (grabbedBody != null) return grabbedBody.transform;
+            if (grabbedCollider != null)
+            {
+                CharacterBody body = grabbedCollider.GetComponentInParent<CharacterBody>();
+                if (body != null) return body.transform;
+            }
+            if (grabbedHp != null) return grabbedHp.transform;
+        }
+        else
+        {
+            if (grabbedRoller != null) return grabbedRoller.transform;
+        }
+        return grabbedCollider != null ? grabbedCollider.transform : null;
+    }
+
+    private void CollectFrogSolidColliders(List<Collider> results)
+    {
+        results.Clear();
+        transform.GetComponentsInChildren(true, results);
+        if (selfCollider != null && selfCollider.enabled && !selfCollider.isTrigger &&
+            !results.Contains(selfCollider))
+            results.Add(selfCollider);
+        if (grabGhostCollider != null && grabGhostCollider.enabled && !grabGhostCollider.isTrigger &&
+            !results.Contains(grabGhostCollider))
+            results.Add(grabGhostCollider);
+        for (int i = results.Count - 1; i >= 0; i--)
+        {
+            Collider c = results[i];
+            if (c == null || !c.enabled || c.isTrigger)
+                results.RemoveAt(i);
+        }
+    }
+
+    private void CollectGrabbedVictimColliders(List<Collider> results)
+    {
+        results.Clear();
+        Transform root = GetGrabbedVictimRoot();
+        if (root != null)
+            root.GetComponentsInChildren(true, results);
+        for (int i = results.Count - 1; i >= 0; i--)
+        {
+            Collider c = results[i];
+            if (c == null || !c.enabled || c.isTrigger ||
+                c.transform == transform || c.transform.IsChildOf(transform))
+                results.RemoveAt(i);
+        }
+        if (grabbedCollider != null && grabbedCollider.enabled && !grabbedCollider.isTrigger &&
+            grabbedCollider.transform != transform && !grabbedCollider.transform.IsChildOf(transform) &&
+            !results.Contains(grabbedCollider))
+            results.Add(grabbedCollider);
+    }
+
+    /// <summary>
+    /// Keeps every solid collider of the grabbed victim intangible to this
+    /// frog's solid colliders for the whole grab, including collider swaps
+    /// (crouch/stand) and rebinding to a split survivor.
+    /// </summary>
+    private void RefreshGrabbedCollisionIgnores()
+    {
+        CollectFrogSolidColliders(frogColliderBuffer);
+        CollectGrabbedVictimColliders(victimColliderBuffer);
+
+        if (victimColliderBuffer.Count > 0 &&
+            (grabbedCollider == null || !grabbedCollider.enabled || grabbedCollider.isTrigger ||
+             !victimColliderBuffer.Contains(grabbedCollider)))
+            grabbedCollider = victimColliderBuffer[0];
+
+        for (int i = grabbedIgnorePairs.Count - 1; i >= 0; i--)
+        {
+            CollisionIgnorePair pair = grabbedIgnorePairs[i];
+            bool stillWanted = pair.Frog != null && pair.Victim != null &&
+                pair.Frog.enabled && !pair.Frog.isTrigger &&
+                pair.Victim.enabled && !pair.Victim.isTrigger &&
+                frogColliderBuffer.Contains(pair.Frog) &&
+                victimColliderBuffer.Contains(pair.Victim);
+            if (stillWanted) continue;
+            grabbedIgnorePairs.RemoveAt(i);
+            if (pair.Frog != null && pair.Victim != null)
+                Physics.IgnoreCollision(pair.Frog, pair.Victim, false);
+        }
+
+        if (frogColliderBuffer.Count == 0 || victimColliderBuffer.Count == 0) return;
+        for (int f = 0; f < frogColliderBuffer.Count; f++)
+        {
+            Collider frog = frogColliderBuffer[f];
+            if (frog == null) continue;
+            for (int v = 0; v < victimColliderBuffer.Count; v++)
+            {
+                Collider victim = victimColliderBuffer[v];
+                if (victim == null || frog == victim) continue;
+                if (ContainsIgnorePair(grabbedIgnorePairs, frog, victim)) continue;
+                RemovePendingIgnorePair(frog, victim);
+                Physics.IgnoreCollision(frog, victim, true);
+                grabbedIgnorePairs.Add(new CollisionIgnorePair { Frog = frog, Victim = victim });
+            }
+        }
+    }
+
+    private static bool ContainsIgnorePair(List<CollisionIgnorePair> pairs, Collider frog, Collider victim)
+    {
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            if (pairs[i].Frog == frog && pairs[i].Victim == victim) return true;
+        }
+        return false;
+    }
+
+    private void RemovePendingIgnorePair(Collider frog, Collider victim)
+    {
+        for (int i = pendingRestorePairs.Count - 1; i >= 0; i--)
+        {
+            if (pendingRestorePairs[i].Frog == frog && pendingRestorePairs[i].Victim == victim)
+                pendingRestorePairs.RemoveAt(i);
+        }
+    }
+
+    private void RestoreGrabbedCollisionIgnores(bool deferOverlapping)
+    {
+        if (grabbedIgnorePairs.Count == 0) return;
+        for (int i = 0; i < grabbedIgnorePairs.Count; i++)
+        {
+            CollisionIgnorePair pair = grabbedIgnorePairs[i];
+            if (pair.Frog == null || pair.Victim == null) continue;
+            bool defer = deferOverlapping &&
+                pair.Frog.enabled && pair.Victim.enabled &&
+                pair.Frog.bounds.Intersects(pair.Victim.bounds);
+            if (defer)
+            {
+                if (!ContainsIgnorePair(pendingRestorePairs, pair.Frog, pair.Victim))
+                    pendingRestorePairs.Add(pair);
+            }
+            else
+            {
+                RemovePendingIgnorePair(pair.Frog, pair.Victim);
+                Physics.IgnoreCollision(pair.Frog, pair.Victim, false);
+            }
+        }
+        grabbedIgnorePairs.Clear();
+    }
+
+    private void RestorePendingCollisionIgnores()
+    {
+        for (int i = pendingRestorePairs.Count - 1; i >= 0; i--)
+        {
+            CollisionIgnorePair pair = pendingRestorePairs[i];
+            if (pair.Frog == null || pair.Victim == null)
+            {
+                pendingRestorePairs.RemoveAt(i);
+                continue;
+            }
+            bool overlapping = pair.Frog.enabled && pair.Victim.enabled &&
+                pair.Frog.bounds.Intersects(pair.Victim.bounds);
+            if (overlapping) continue;
+            Physics.IgnoreCollision(pair.Frog, pair.Victim, false);
+            pendingRestorePairs.RemoveAt(i);
+        }
+    }
+
+    private void RestoreAllCollisionIgnoresImmediate()
+    {
+        for (int i = 0; i < grabbedIgnorePairs.Count; i++)
+        {
+            CollisionIgnorePair pair = grabbedIgnorePairs[i];
+            if (pair.Frog != null && pair.Victim != null)
+                Physics.IgnoreCollision(pair.Frog, pair.Victim, false);
+        }
+        grabbedIgnorePairs.Clear();
+        for (int i = 0; i < pendingRestorePairs.Count; i++)
+        {
+            CollisionIgnorePair pair = pendingRestorePairs[i];
+            if (pair.Frog != null && pair.Victim != null)
+                Physics.IgnoreCollision(pair.Frog, pair.Victim, false);
+        }
+        pendingRestorePairs.Clear();
+    }
+
     private bool GrabbedAlive()
     {
         if (grabbedIsPlayer)
@@ -2891,18 +3060,7 @@ public void OnMouthOpened()
         if (grabbedRoller != null)
             grabbedRoller.tongueGrabbed = false;
 
-        if (selfCollider != null && grabbedCollider != null)
-        {
-            if (selfCollider.bounds.Intersects(grabbedCollider.bounds))
-            {
-                needsCollisionRestore = true;
-                pendingRestoreCollider = grabbedCollider;
-            }
-            else
-            {
-                Physics.IgnoreCollision(selfCollider, grabbedCollider, false);
-            }
-        }
+        RestoreGrabbedCollisionIgnores(true);
 
         grabbedIsPlayer = false;
         grabbedVictimDead = false;
@@ -3457,6 +3615,7 @@ public void OnMouthOpened()
             CrystalFrog childFrog = child.GetComponent<CrystalFrog>();
             if (childFrog != null) childFrog.MakeChild(childScale);
             IgnoreChildCollisions(child);
+            ReplayManager.RegisterCommandReplayActor(child.transform);
             ReplayManager.RecordActorActionAtTarget(this, "SpawnChild", child.name,
                 child.transform.position, child.transform.localScale.x);
         }

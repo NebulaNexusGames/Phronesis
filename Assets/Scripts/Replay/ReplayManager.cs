@@ -23,6 +23,15 @@ public static class ReplayManager
     // carry the removed save/browser implementation or change their behavior.
     public static void RecordEvent(string eventName, string detail = "") { }
 
+    /// <summary>Forwards a transient visual FX spawn to the active ACE archive capture.</summary>
+    public static void RecordFxEvent(string spriteName, Vector3 position, Color color,
+        float startScale, float endScale, float duration, float spin, float angle,
+        int sortingOrder)
+    {
+        ACEReplayIntegration.RecordFxEvent(spriteName, position, color, startScale,
+            endScale, duration, spin, angle, sortingOrder);
+    }
+
     /// <summary>Forwards a one-shot SFX to the active ACE archive capture.</summary>
     public static void RecordAudioEvent(string clipName, Vector3 position, float volume,
         float pitch, float spatialBlend, float maxDistance)

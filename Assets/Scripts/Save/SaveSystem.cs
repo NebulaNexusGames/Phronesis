@@ -507,7 +507,7 @@ public static class SaveSystem
     private static void ApplyStartTrigger(MergeController merge)
     {
         SavePointTrigger[] triggers = UnityEngine.Object.FindObjectsByType<SavePointTrigger>(
-            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            FindObjectsInactive.Exclude);
 
         for (int i = 0; i < triggers.Length; i++)
         {

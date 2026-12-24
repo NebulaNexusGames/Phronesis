@@ -27,6 +27,20 @@ public sealed class AlphaIntro : MonoBehaviour
     {
         readyAt = Time.unscaledTime + inputDelay;
         if (continueButton != null) continueButton.onClick.AddListener(Continue);
+
+        // Keep the authored layout, but fill its black backdrop with the same
+        // dark lava field every other menu/loading screen uses.
+        GameObject canvas = GameObject.Find("Canvas");
+        if (canvas != null)
+        {
+            Transform background = canvas.transform.Find("Background");
+            Image image = background != null ? background.GetComponent<Image>() : null;
+            if (image != null)
+            {
+                LavaLampMaterial.TryApplyBackground(image);
+                image.color = Color.white;
+            }
+        }
     }
 
     private void OnDestroy()

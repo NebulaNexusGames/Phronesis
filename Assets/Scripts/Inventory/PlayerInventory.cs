@@ -18,11 +18,48 @@ public class PlayerInventory : MonoBehaviour
         [SerializeField] private Component label;
         [SerializeField] private Image frame;
 
+        private bool roundedStyle;
+
         public RawImage Preview => preview;
         public Image Frame => frame;
 
+        private static readonly Color BorderColor = new Color(0.56f, 0.46f, 0.82f, 0.55f);
+        private static readonly Color SelectedFallbackColor = new Color(0.96f, 0.35f, 0.94f, 1f);
+
+        /// <summary>
+        /// Switches an inventory slot from the old flat black frame to the
+        /// shared rounded dark-lava card. HUD quick slots stay untouched.
+        /// </summary>
+        public void ApplyRoundedStyle()
+        {
+            if (roundedStyle || frame == null) return;
+            roundedStyle = true;
+
+            RectTransform root = frame.rectTransform;
+            frame.sprite = RuntimeUI.RoundedRectSprite;
+            frame.type = Image.Type.Simple;
+            frame.color = Color.white;
+            frame.raycastTarget = true;
+
+            Transform existing = root.Find("Surface");
+            RectTransform surfaceRect = existing as RectTransform;
+            if (surfaceRect == null)
+            {
+                surfaceRect = RuntimeUI.Rect(root, "Surface");
+                surfaceRect.SetAsFirstSibling();
+            }
+            RuntimeUI.Stretch(surfaceRect, 4f, 4f, 4f, 4f);
+            Image surface = surfaceRect.GetComponent<Image>();
+            if (surface == null) surface = RuntimeUI.AddImage(surfaceRect, Color.white);
+            surface.sprite = RuntimeUI.RoundedRectSprite;
+            surface.type = Image.Type.Simple;
+            surface.color = new Color(0.045f, 0.05f, 0.10f, 0.88f);
+            surface.raycastTarget = false;
+            LavaLampMaterial.TryApplyBackground(surface);
+        }
+
         public void Set(string text, Sprite frameSprite, Color fallbackColor,
-            Texture texture, Rect uv, bool hasRender)
+            Texture texture, Rect uv, bool hasRender, bool selected = false)
         {
             if (preview != null)
             {
@@ -43,10 +80,35 @@ public class PlayerInventory : MonoBehaviour
 
             if (frame != null)
             {
+                if (roundedStyle)
+                {
+                    if (selected)
+                    {
+                        Material pink = LavaLampMaterial.PinkBlue;
+                        if (pink == null)
+                        {
+                            if (frame.material != null || frame.color != SelectedFallbackColor)
+                            {
+                                frame.material = null;
+                                frame.color = SelectedFallbackColor;
+                            }
+                        }
+                        else if (frame.material != pink || frame.color != Color.white)
+                        {
+                            frame.color = Color.white;
+                            LavaLampMaterial.TryApplyPinkBlue(frame);
+                        }
+                    }
+                    else if (frame.material != null || frame.color != BorderColor)
+                    {
+                        frame.material = null;
+                        frame.color = BorderColor;
+                    }
+                }
                 // The authored slot art is used as-is: never tint it, or its
                 // colours would be lost. The colour is only a fallback for a
                 // scene that has not been given the sprites yet.
-                if (frameSprite != null)
+                else if (frameSprite != null)
                 {
                     frame.sprite = frameSprite;
                     frame.type = Image.Type.Simple;
@@ -269,7 +331,18 @@ public class PlayerInventory : MonoBehaviour
                 rect.offsetMax = Vector2.zero;
                 rect.pivot = new Vector2(0.5f, 0.5f);
             }
+
+            // Rounded dark-lava backdrop matching the other windows.
+            Image panelImage = inventoryPanel.GetComponent<Image>();
+            if (panelImage != null)
+            {
+                RuntimeUI.ApplyRoundedPanel(panelImage);
+                LavaLampMaterial.TryApplyBackground(panelImage);
+            }
         }
+
+        StyleInventorySlots(cells);
+        StyleInventorySlots(inventoryQuickSlots);
 
         if (cells != null)
         {
@@ -280,7 +353,11 @@ public class PlayerInventory : MonoBehaviour
 
                 // Cells are equipped by dragging, not by the old click binding.
                 Button button = root.GetComponent<Button>();
-                if (button != null) button.onClick.RemoveAllListeners();
+                if (button != null)
+                {
+                    button.onClick.RemoveAllListeners();
+                    button.transition = Selectable.Transition.None;
+                }
 
                 InventoryDragSource source = root.GetComponent<InventoryDragSource>();
                 if (source == null) source = root.AddComponent<InventoryDragSource>();
@@ -291,6 +368,25 @@ public class PlayerInventory : MonoBehaviour
         AddDropTargets(quickSlots);
         AddDropTargets(inventoryQuickSlots);
         ConfigureWeaponTooltips();
+    }
+
+    /// <summary>
+    /// Applies the rounded lava card look only to the inventory's own cells
+    /// and quick slots. The HUD quick slots and HP cells stay in the gameplay
+    /// HUD style.
+    /// </summary>
+    private static void StyleInventorySlots(SlotView[] views)
+    {
+        if (views == null) return;
+        for (int i = 0; i < views.Length; i++)
+        {
+            SlotView view = views[i];
+            if (view == null) continue;
+            view.ApplyRoundedStyle();
+            GameObject root = SlotRoot(view);
+            Button button = root != null ? root.GetComponent<Button>() : null;
+            if (button != null) button.transition = Selectable.Transition.None;
+        }
     }
 
     /// <summary>Hover cards with name, description and spec stats for weapons.</summary>
@@ -600,7 +696,7 @@ public class PlayerInventory : MonoBehaviour
                 weapon != null ? FilledColor : EmptyColor,
                 texture,
                 hasRender ? previewRig.GetUVRect(previewIndex) : default(Rect),
-                hasRender);
+                hasRender, false);
         }
     }
 
@@ -624,7 +720,7 @@ public class PlayerInventory : MonoBehaviour
                 Localization.T(weapon != null ? weapon.weaponName : "Empty"),
                 selected && selectedSlotFrame != null ? selectedSlotFrame : slotFrame,
                 selected ? ActiveColor : (weapon != null ? FilledColor : EmptyColor),
-                texture, uv, hasRender);
+                texture, uv, hasRender, selected);
         }
     }
 }

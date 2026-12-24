@@ -43,6 +43,17 @@ public sealed class PauseMenu : MonoBehaviour
         public System.Func<string> Describe;
     }
 
+    private sealed class ToggleRow
+    {
+        public TMP_Text StateText;
+        public Image Track;
+        public RectTransform Knob;
+        public System.Func<int> Get;
+        public System.Func<string> Describe;
+        public float Amount;
+        public float Target;
+    }
+
     public static PauseMenu Instance { get; private set; }
 
     private const int CanvasOrder = 900;
@@ -61,6 +72,8 @@ public sealed class PauseMenu : MonoBehaviour
     private static readonly Color SettingsRowColor = new Color(0f, 0f, 0f, 0.39f);
     private static readonly Color SettingsButtonColor = new Color(0.21f, 0.21f, 0.21f, 0.96f);
     private static readonly Color SettingsButtonAccent = new Color(0.52f, 0.30f, 0.56f, 0.98f);
+    private static readonly Color ToggleOffColor = new Color(0.08f, 0.09f, 0.14f, 1f);
+    private static readonly Color ToggleOnColor = new Color(0.62f, 0.32f, 0.88f, 1f);
 
     private MenuState state = MenuState.Closed;
 
@@ -80,6 +93,11 @@ public sealed class PauseMenu : MonoBehaviour
 
     private GameObject mainPanel;
     private GameObject settingsPanel;
+    private RectTransform settingsPanelRect;
+    private Vector2 settingsPanelBasePosition;
+    private CanvasGroup settingsPanelGroup;
+    private Coroutine externalSettingsAnimRoutine;
+    private bool closingExternalSettings;
     private RectTransform settingsContent;
     private Button resumeButton;
     private Button aceReplayButton;
@@ -90,6 +108,7 @@ public sealed class PauseMenu : MonoBehaviour
     private readonly List<LocalizedLabel> localized = new List<LocalizedLabel>();
     private readonly List<BindRow> bindRows = new List<BindRow>();
     private readonly List<ChoiceRow> choiceRows = new List<ChoiceRow>();
+    private readonly List<ToggleRow> toggleRows = new List<ToggleRow>();
     private Slider renderScaleSlider;
     private TextMeshProUGUI renderScaleLabel;
 
@@ -109,6 +128,9 @@ public sealed class PauseMenu : MonoBehaviour
     /// <summary>True while the pause/settings UI is on screen.</summary>
     public bool IsOpen => state != MenuState.Closed;
 
+    /// <summary>True while the external (main-menu) settings close animation runs.</summary>
+    public bool ClosingExternalSettings => closingExternalSettings;
+
     /// <summary>
     /// Opens the very same settings panel the pause menu uses, but from the main
     /// menu: no time freeze and Back returns to the caller instead of the pause
@@ -116,7 +138,7 @@ public sealed class PauseMenu : MonoBehaviour
     /// </summary>
     public void OpenSettingsFromMenu(System.Action onBack)
     {
-        if (state != MenuState.Closed) return;
+        if (state != MenuState.Closed || closingExternalSettings) return;
 
         externalBack = onBack;
         externalPreviousInputBlocked = GameFlow.InputBlocked;
@@ -143,6 +165,7 @@ public sealed class PauseMenu : MonoBehaviour
         if (canvas != null) canvas.enabled = true;
 
         FocusSettingsPanel();
+        PlayExternalSettingsEntrance();
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -188,7 +211,8 @@ public sealed class PauseMenu : MonoBehaviour
     {
         GameAudio.Tick(Time.unscaledTime);
         UpdateAceReplayButtonState();
-        if (ReplayManager.IsPlaying) return;
+        UpdateToggleAnimations(Time.unscaledDeltaTime);
+        if (ReplayManager.IsPlaying || LoadingProgressUI.IsVisible) return;
 
         // Safety net for scenes without a running FollowCamera/BuildingArea: the
         // shared zoom must always be able to return to its authored baseline.
@@ -196,9 +220,9 @@ public sealed class PauseMenu : MonoBehaviour
 
         if (photoMode != null && photoMode.Active) return;
 
-        // The cheat panel and the inventory are modal: the first Escape must
-        // close them, never open the pause screen. CheatMenu records the frame
-        // when it consumed Escape so this Update does not act on the same press.
+        // The cheat panel is modal: the pause key must never open the pause
+        // screen over it. The EscapeConsumedFrame guard is kept for the
+        // legacy Escape flow in CheatMenu.
         if (CheatMenu.IsOpen || CheatMenu.EscapeConsumedFrame == Time.frameCount) return;
 
         if (suppressEscapeFrame == Time.frameCount) return;
@@ -209,7 +233,7 @@ public sealed class PauseMenu : MonoBehaviour
             return;
         }
 
-        if (!EscapePressed()) return;
+        if (!PauseKeyPressed()) return;
 
         switch (state)
         {
@@ -220,8 +244,8 @@ public sealed class PauseMenu : MonoBehaviour
                 Resume();
                 break;
             case MenuState.Closed:
-                // With the inventory open the first Escape only closes it; a
-                // second Escape then opens the pause menu.
+                // With the inventory open the first pause-key press only
+                // closes it; a second press then opens the pause menu.
                 if (PlayerInventory.CloseAnyOpen()) break;
                 if (CanPause()) Pause();
                 break;
@@ -311,6 +335,7 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void ShowMainMenu()
     {
+        if (closingExternalSettings) return;
         if (externalBack != null)
         {
             System.Action callback = externalBack;
@@ -336,6 +361,113 @@ public sealed class PauseMenu : MonoBehaviour
             captureRoutine = null;
         }
 
+        bool canAnimate = settingsPanelRect != null && settingsPanelRect.gameObject.activeInHierarchy &&
+                          root != null && root.activeInHierarchy;
+        if (canAnimate)
+        {
+            closingExternalSettings = true;
+            if (externalSettingsAnimRoutine != null)
+            {
+                StopCoroutine(externalSettingsAnimRoutine);
+                externalSettingsAnimRoutine = null;
+            }
+            if (settingsPanelGroup != null)
+            {
+                settingsPanelGroup.blocksRaycasts = false;
+                settingsPanelGroup.interactable = false;
+            }
+            externalSettingsAnimRoutine = StartCoroutine(CloseExternalSettingsRoutine(callback));
+            return;
+        }
+
+        FinishCloseExternalSettings(callback);
+    }
+
+    private void PlayExternalSettingsEntrance()
+    {
+        if (settingsPanelRect == null) return;
+        if (externalSettingsAnimRoutine != null)
+        {
+            StopCoroutine(externalSettingsAnimRoutine);
+            externalSettingsAnimRoutine = null;
+        }
+
+        Vector2 offset = new Vector2(90f, 0f);
+        settingsPanelRect.anchoredPosition = settingsPanelBasePosition + offset;
+        if (settingsPanelGroup != null)
+        {
+            settingsPanelGroup.alpha = 0f;
+            settingsPanelGroup.blocksRaycasts = false;
+            settingsPanelGroup.interactable = false;
+        }
+        externalSettingsAnimRoutine = StartCoroutine(OpenExternalSettingsRoutine());
+    }
+
+    private IEnumerator OpenExternalSettingsRoutine()
+    {
+        const float duration = 0.30f;
+        Vector2 start = settingsPanelBasePosition + new Vector2(90f, 0f);
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float eased = 1f - Mathf.Pow(1f - t, 3f);
+            if (settingsPanelRect != null)
+                settingsPanelRect.anchoredPosition = Vector2.LerpUnclamped(start, settingsPanelBasePosition, eased);
+            if (settingsPanelGroup != null)
+            {
+                settingsPanelGroup.alpha = Mathf.SmoothStep(0f, 1f, t);
+                bool ready = t >= 0.65f;
+                settingsPanelGroup.blocksRaycasts = ready;
+                settingsPanelGroup.interactable = ready;
+            }
+            yield return null;
+        }
+
+        if (settingsPanelRect != null) settingsPanelRect.anchoredPosition = settingsPanelBasePosition;
+        if (settingsPanelGroup != null)
+        {
+            settingsPanelGroup.alpha = 1f;
+            settingsPanelGroup.blocksRaycasts = true;
+            settingsPanelGroup.interactable = true;
+        }
+        externalSettingsAnimRoutine = null;
+    }
+
+    private IEnumerator CloseExternalSettingsRoutine(System.Action callback)
+    {
+        const float duration = 0.18f;
+        Vector2 start = settingsPanelRect != null ? settingsPanelRect.anchoredPosition : settingsPanelBasePosition;
+        Vector2 end = settingsPanelBasePosition + new Vector2(90f, 0f);
+        float startAlpha = settingsPanelGroup != null ? settingsPanelGroup.alpha : 1f;
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float eased = t * t;
+            if (settingsPanelRect != null)
+                settingsPanelRect.anchoredPosition = Vector2.LerpUnclamped(start, end, eased);
+            if (settingsPanelGroup != null)
+                settingsPanelGroup.alpha = Mathf.Lerp(startAlpha, 0f, eased);
+            yield return null;
+        }
+
+        externalSettingsAnimRoutine = null;
+        FinishCloseExternalSettings(callback);
+    }
+
+    private void FinishCloseExternalSettings(System.Action callback)
+    {
+        closingExternalSettings = false;
+        if (settingsPanelRect != null) settingsPanelRect.anchoredPosition = settingsPanelBasePosition;
+        if (settingsPanelGroup != null)
+        {
+            settingsPanelGroup.alpha = 1f;
+            settingsPanelGroup.blocksRaycasts = true;
+            settingsPanelGroup.interactable = true;
+        }
         if (root != null) root.SetActive(false);
         if (canvas != null) canvas.enabled = true;
         SetGameCanvasVisible(true);
@@ -467,7 +599,7 @@ public sealed class PauseMenu : MonoBehaviour
     {
         if (gameCanvas != null) return;
 
-        Canvas[] canvases = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        Canvas[] canvases = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include);
         for (int i = 0; i < canvases.Length; i++)
         {
             Canvas candidate = canvases[i];
@@ -662,6 +794,8 @@ public sealed class PauseMenu : MonoBehaviour
         RuntimeUI.Place(panel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1500f, 1000f));
         Image mainPanelImage = RuntimeUI.AddImage(panel, PanelColor, true);
+        mainPanelImage.sprite = RuntimeUI.RoundedPanelSprite;
+        mainPanelImage.type = Image.Type.Sliced;
         LavaLampMaterial.TryApplyBackground(mainPanelImage);
         mainPanel = panel.gameObject;
 
@@ -686,26 +820,31 @@ public sealed class PauseMenu : MonoBehaviour
 
         TextMeshProUGUI label;
         Button resume = MakeMenuButton(buttons, "Продолжить", 52f, ButtonAccent, out label);
+        MenuButtonHover.Ensure(resume, "play");
         resumeButton = resume;
         Bind(label, () => Localization.T("Продолжить"));
         resume.onClick.AddListener(Resume);
 
         Button settings = MakeMenuButton(buttons, "Настройки", 52f, ButtonColor, out label);
+        MenuButtonHover.Ensure(settings, "settings");
         Bind(label, () => Localization.T("Настройки"));
         settings.onClick.AddListener(ShowSettings);
 
         Button photo = MakeMenuButton(buttons, "Фото режим", 52f, ButtonColor, out label);
+        MenuButtonHover.Ensure(photo, "photo");
         Bind(label, () => Localization.T("Фото режим"));
         photo.onClick.AddListener(EnterPhotoMode);
 
         aceReplayButton = MakeMenuButton(buttons, "Начать запись (F5)", 42f,
             ButtonColor, out label, 100f);
+        MenuButtonHover.Ensure(aceReplayButton, "record");
         Bind(label, () => Localization.T(ACEReplayIntegration.IsRecording
             ? "Остановить и сохранить (F5)" : "Начать запись (F5)"));
         aceReplayButton.onClick.AddListener(StartAceReplayFromPauseMenu);
         aceReplayButton.gameObject.SetActive(false);
 
         Button exit = MakeMenuButton(buttons, "Выход в главное меню", 46f, ButtonColor, out label);
+        MenuButtonHover.Ensure(exit, "exit");
         Bind(label, () => Localization.T("Выход в главное меню"));
         exit.onClick.AddListener(ExitToMainMenu);
     }
@@ -772,22 +911,26 @@ public sealed class PauseMenu : MonoBehaviour
         RuntimeUI.Place(panel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1500f, 1000f));
         Image settingsPanelImage = RuntimeUI.AddImage(panel, SettingsPanelColor, true);
+        settingsPanelImage.sprite = RuntimeUI.RoundedPanelSprite;
+        settingsPanelImage.type = Image.Type.Sliced;
         LavaLampMaterial.TryApplyBackground(settingsPanelImage);
         settingsPanel = panel.gameObject;
+        settingsPanelRect = panel;
+        settingsPanelBasePosition = panel.anchoredPosition;
+        settingsPanelGroup = panel.gameObject.AddComponent<CanvasGroup>();
 
         RectTransform titleRect = RuntimeUI.Rect(panel, "Title");
         RuntimeUI.Place(titleRect, new Vector2(0f, 1f), new Vector2(0f, 1f),
-            new Vector2(0f, 1f), new Vector2(40f, -26f), new Vector2(800f, 92f));
+            new Vector2(0f, 1f), new Vector2(154f, -26f), new Vector2(780f, 96f));
         TMP_Text title = RuntimeUI.AddText(titleRect, string.Empty, 76f, TextAlignmentOptions.Left, TextColor);
         title.margin = new Vector4(8f, 0f, 0f, 0f);
         Bind(title, () => Localization.T("Настройки"));
 
         RectTransform backRect = RuntimeUI.Rect(panel, "Back");
-        RuntimeUI.Place(backRect, new Vector2(1f, 1f), new Vector2(1f, 1f),
-            new Vector2(1f, 1f), new Vector2(-32f, -26f), new Vector2(250f, 74f));
-        TextMeshProUGUI backLabel;
-        Button back = RuntimeUI.AddButton(backRect, string.Empty, 36f, SettingsButtonColor, out backLabel);
-        Bind(backLabel, () => Localization.T("Назад"));
+        RuntimeUI.Place(backRect, new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(0f, 1f), new Vector2(30f, -24f), new Vector2(98f, 98f));
+        Button back = RuntimeUI.AddButton(backRect, string.Empty, 34f, SettingsButtonColor, out _);
+        MenuButtonHover.Ensure(back, "back", true, 64f);
         back.onClick.AddListener(ShowMainMenu);
 
         RectTransform scrollArea = RuntimeUI.Rect(panel, "ScrollArea");
@@ -831,7 +974,7 @@ public sealed class PauseMenu : MonoBehaviour
         ScrollSelectionIntoView follower = scrollArea.gameObject.AddComponent<ScrollSelectionIntoView>();
         follower.Configure(scroll, viewport, settingsContent);
 
-        AddHeader("Управление", 58f);
+        AddHeader("Управление", 58f, "controls");
         AddHeader("Игрок 1 (Blu/Love)", 42f);
         AddBindRow(ControlLayout.Player1Standard, PlayerAction.Right);
         AddBindRow(ControlLayout.Player1Standard, PlayerAction.Left);
@@ -854,15 +997,15 @@ public sealed class PauseMenu : MonoBehaviour
         AddBindRow(ControlLayout.Player2Arrows, PlayerAction.Interact);
         AddBindRow(ControlLayout.Player2Arrows, PlayerAction.Run);
 
-        AddHeader("Язык", 58f);
+        AddHeader("Язык", 58f, "language");
         AddLanguageRow();
 
-        AddHeader("Звук", 58f);
+        AddHeader("Звук", 58f, "sound");
         AddVolumeRow("Общая громкость", GameSettings.MasterVolume, GameSettings.SetMasterVolume);
         AddVolumeRow("Громкость музыки", GameSettings.MusicVolume, GameSettings.SetMusicVolume);
         AddVolumeRow("Громкость эффектов", GameSettings.SfxVolume, GameSettings.SetSfxVolume);
 
-        AddHeader("Графика", 58f);
+        AddHeader("Графика", 58f, "graphics");
         AddChoiceRow("Качество графики", new[] { "Низкое", "Среднее", "Высокое", "Ультра" },
             () => (int)GameSettings.Quality,
             value => GameSettings.SetQuality((GraphicsQuality)value));
@@ -870,13 +1013,13 @@ public sealed class PauseMenu : MonoBehaviour
         AddChoiceRow("Сглаживание", new[] { "Выкл", "2x", "4x", "8x" },
             () => AntiAliasingIndex(GameSettings.AntiAliasing),
             value => GameSettings.SetAntiAliasing(AntiAliasingSamples(value)));
-        AddChoiceRow("Тени", new[] { "Выкл", "Вкл" },
+        AddToggleRow("Тени",
             () => GameSettings.Shadows ? 1 : 0,
             value => GameSettings.SetShadows(value == 1));
-        AddChoiceRow("Вертикальная синхронизация", new[] { "Выкл", "Вкл" },
+        AddToggleRow("Вертикальная синхронизация",
             () => GameSettings.VSync ? 1 : 0,
             value => GameSettings.SetVSync(value == 1));
-        AddChoiceRow("Полноэкранный режим", new[] { "Оконный", "Полный" },
+        AddToggleRow("Полноэкранный режим",
             () => GameSettings.Fullscreen ? 1 : 0,
             value => GameSettings.SetFullscreen(value == 1));
         AddChoiceRow("Ограничение FPS", new[] { "30", "60", "120", "144", "Без ограничения" },
@@ -894,15 +1037,32 @@ public sealed class PauseMenu : MonoBehaviour
         scroll.StopMovement();
     }
 
-    private void AddHeader(string source, float size)
+    private void AddHeader(string source, float size, string iconName = null)
     {
         RectTransform rect = RuntimeUI.Rect(settingsContent, "Header");
         LayoutElement element = rect.gameObject.AddComponent<LayoutElement>();
         element.preferredHeight = size + 26f;
         element.minHeight = size + 26f;
         element.flexibleHeight = 0f;
+
+        float leftMargin = 12f;
+        Sprite icon = string.IsNullOrEmpty(iconName) ? null : MenuButtonHover.LoadIconSprite(iconName);
+        if (icon != null)
+        {
+            float iconSize = Mathf.Clamp(size * 0.86f, 34f, 52f);
+            RectTransform iconRect = RuntimeUI.Rect(rect, "Icon");
+            RuntimeUI.Place(iconRect, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(0.5f, 0.5f), new Vector2(12f + iconSize * 0.5f, 0f),
+                new Vector2(iconSize, iconSize));
+            Image iconImage = RuntimeUI.AddImage(iconRect, Color.white);
+            iconImage.sprite = icon;
+            iconImage.preserveAspect = true;
+            iconImage.raycastTarget = false;
+            leftMargin = 12f + iconSize + 14f;
+        }
+
         TMP_Text text = RuntimeUI.AddText(rect, string.Empty, size, TextAlignmentOptions.Left, HeaderColor);
-        text.margin = new Vector4(12f, 0f, 0f, 0f);
+        text.margin = new Vector4(leftMargin, 0f, 0f, 0f);
         Bind(text, () => Localization.T(source));
     }
 
@@ -914,8 +1074,8 @@ public sealed class PauseMenu : MonoBehaviour
         element.minHeight = height;
         element.flexibleHeight = 0f;
 
-        // Same translucent black strip as a row of the Saves window.
-        RuntimeUI.AddImage(row, SettingsRowColor, false);
+        // Translucent dark rounded row matching the updated windows.
+        RuntimeUI.AddRoundedPanel(row, SettingsRowColor, false);
 
         HorizontalLayoutGroup layout = row.gameObject.AddComponent<HorizontalLayoutGroup>();
         layout.spacing = 20f;
@@ -954,6 +1114,7 @@ public sealed class PauseMenu : MonoBehaviour
 
         TextMeshProUGUI keyLabel;
         Button button = RuntimeUI.AddButton(keyRect, string.Empty, 38f, SettingsButtonColor, out keyLabel);
+        MenuButtonHover.Ensure(button);
 
         BindRow bindRow = new BindRow
         {
@@ -981,6 +1142,7 @@ public sealed class PauseMenu : MonoBehaviour
         ruElement.flexibleHeight = 0f;
         TextMeshProUGUI ruLabel;
         Button ruButton = RuntimeUI.AddButton(ruRect, string.Empty, 42f, SettingsButtonColor, out ruLabel);
+        MenuButtonHover.Ensure(ruButton);
         Bind(ruLabel, () => Localization.T("Русский"));
         ruButton.onClick.AddListener(() => SetLanguage(GameLanguage.Russian));
         languageRuImage = ruRect.GetComponent<Image>();
@@ -995,6 +1157,7 @@ public sealed class PauseMenu : MonoBehaviour
         enElement.flexibleHeight = 0f;
         TextMeshProUGUI enLabel;
         Button enButton = RuntimeUI.AddButton(enRect, string.Empty, 42f, SettingsButtonColor, out enLabel);
+        MenuButtonHover.Ensure(enButton);
         Bind(enLabel, () => Localization.T("Английский"));
         enButton.onClick.AddListener(() => SetLanguage(GameLanguage.English));
         languageEnImage = enRect.GetComponent<Image>();
@@ -1061,6 +1224,7 @@ public sealed class PauseMenu : MonoBehaviour
 
         TextMeshProUGUI valueLabel;
         Button button = RuntimeUI.AddButton(valueRect, string.Empty, 38f, SettingsButtonColor, out valueLabel);
+        MenuButtonHover.Ensure(button, "chevron_right");
         button.onClick.AddListener(() =>
         {
             int current = Mathf.Clamp(getIndex(), 0, options.Length - 1);
@@ -1075,6 +1239,125 @@ public sealed class PauseMenu : MonoBehaviour
         };
         choiceRows.Add(choiceRow);
         valueLabel.text = choiceRow.Describe();
+    }
+
+    private void AddToggleRow(string source, System.Func<int> getIndex, System.Action<int> setIndex)
+    {
+        RectTransform row = AddRow(110f);
+
+        RectTransform labelRect = RuntimeUI.Rect(row, "Label");
+        LayoutElement labelElement = labelRect.gameObject.AddComponent<LayoutElement>();
+        labelElement.preferredWidth = 760f;
+        labelElement.minWidth = 420f;
+        labelElement.flexibleWidth = 0f;
+        labelElement.preferredHeight = 88f;
+        labelElement.minHeight = 88f;
+        labelElement.flexibleHeight = 0f;
+        TMP_Text label = RuntimeUI.AddText(labelRect, string.Empty, 42f, TextAlignmentOptions.Left, TextColor);
+        label.margin = new Vector4(14f, 0f, 0f, 0f);
+        Bind(label, () => Localization.T(source));
+
+        RectTransform controlRect = RuntimeUI.Rect(row, "Toggle");
+        LayoutElement controlElement = controlRect.gameObject.AddComponent<LayoutElement>();
+        controlElement.flexibleWidth = 1f;
+        controlElement.minWidth = 280f;
+        controlElement.preferredWidth = 300f;
+        controlElement.preferredHeight = 68f;
+        controlElement.minHeight = 68f;
+        controlElement.flexibleHeight = 0f;
+
+        RectTransform stateRect = RuntimeUI.Rect(controlRect, "State");
+        RuntimeUI.Place(stateRect, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+            new Vector2(1f, 0.5f), new Vector2(-(176f + 18f), 0f), new Vector2(190f, 60f));
+        TMP_Text stateLabel = RuntimeUI.AddText(stateRect, string.Empty, 36f,
+            TextAlignmentOptions.MidlineRight, new Color(0.86f, 0.88f, 1f, 0.92f));
+
+        RectTransform trackRect = RuntimeUI.Rect(controlRect, "Track");
+        RuntimeUI.Place(trackRect, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+            new Vector2(1f, 0.5f), Vector2.zero, new Vector2(176f, 68f));
+        Image trackImage = RuntimeUI.AddImage(trackRect, ToggleOffColor, true);
+        trackImage.sprite = RuntimeUI.PillSprite;
+
+        Button button = trackRect.gameObject.AddComponent<Button>();
+        button.targetGraphic = trackImage;
+        ColorBlock colors = button.colors;
+        colors.normalColor = Color.white;
+        colors.highlightedColor = new Color(1.12f, 1.12f, 1.12f, 1f);
+        colors.pressedColor = new Color(0.85f, 0.85f, 0.9f, 1f);
+        colors.selectedColor = new Color(1.06f, 1.06f, 1.06f, 1f);
+        colors.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.6f);
+        colors.fadeDuration = 0.08f;
+        button.colors = colors;
+
+        RectTransform knob = RuntimeUI.Rect(trackRect, "Knob");
+        RuntimeUI.Place(knob, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+            new Vector2(0.5f, 0.5f), new Vector2(-54f, 0f), new Vector2(52f, 52f));
+        Image knobImage = RuntimeUI.AddImage(knob, Color.white);
+        knobImage.sprite = RuntimeUI.CircleSprite;
+        knobImage.raycastTarget = false;
+
+        // Hovering the pill gets the same PinkBlue lava mask as every other
+        // menu button; the knob stays visible above it.
+        MenuButtonHover.Ensure(button);
+
+        int initial = getIndex() != 0 ? 1 : 0;
+        ToggleRow toggleRow = new ToggleRow
+        {
+            StateText = stateLabel,
+            Track = trackImage,
+            Knob = knob,
+            Get = getIndex,
+            Describe = () => Localization.T(getIndex() != 0 ? "Вкл" : "Выкл"),
+            Amount = initial,
+            Target = initial
+        };
+        toggleRows.Add(toggleRow);
+        stateLabel.text = toggleRow.Describe();
+
+        button.onClick.AddListener(() =>
+        {
+            int current = Mathf.Clamp(getIndex(), 0, 1);
+            setIndex(current == 0 ? 1 : 0);
+            RefreshGraphicsRows();
+        });
+        RefreshToggleVisual(toggleRow, toggleRow.Amount);
+    }
+
+    private void UpdateToggleAnimations(float deltaTime)
+    {
+        if (toggleRows.Count == 0) return;
+        float step = Mathf.Max(0.0001f, deltaTime) * 9f;
+        for (int i = 0; i < toggleRows.Count; i++)
+        {
+            ToggleRow row = toggleRows[i];
+            if (row == null || row.Track == null || row.Get == null) continue;
+            float target = row.Get() != 0 ? 1f : 0f;
+            row.Target = target;
+            row.Amount = Mathf.MoveTowards(row.Amount, target, step);
+            RefreshToggleVisual(row, row.Amount);
+        }
+    }
+
+    private static void RefreshToggleVisual(ToggleRow row, float amount)
+    {
+        if (row == null) return;
+        float eased = amount * amount * (3f - 2f * amount);
+        if (row.Track != null)
+        {
+            Color track = Color.Lerp(ToggleOffColor, ToggleOnColor, eased);
+            track.a = 1f;
+            row.Track.color = track;
+        }
+        if (row.Knob != null)
+        {
+            row.Knob.anchoredPosition = new Vector2(Mathf.Lerp(-54f, 54f, eased), 0f);
+            Image knobImage = row.Knob.GetComponent<Image>();
+            if (knobImage != null)
+            {
+                float tone = Mathf.Lerp(0.82f, 1f, eased);
+                knobImage.color = new Color(tone, tone, tone, 1f);
+            }
+        }
     }
 
     private void AddRenderScaleRow()
@@ -1124,6 +1407,13 @@ public sealed class PauseMenu : MonoBehaviour
             ChoiceRow row = choiceRows[i];
             if (row.ValueText != null && row.Describe != null)
                 row.ValueText.text = row.Describe();
+        }
+
+        for (int i = 0; i < toggleRows.Count; i++)
+        {
+            ToggleRow row = toggleRows[i];
+            if (row != null && row.StateText != null && row.Describe != null)
+                row.StateText.text = row.Describe();
         }
 
         if (renderScaleSlider != null)
@@ -1253,9 +1543,20 @@ public sealed class PauseMenu : MonoBehaviour
 
     // --------------------------------------------------------------- input ---
 
+    private static bool PauseKeyPressed()
+    {
+        // F1 toggles the pause menu. Escape remains the cancel/back key for
+        // modal panels (key capture, photo mode, cheat menu, main menu).
+#if ENABLE_INPUT_SYSTEM
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard != null && keyboard.f1Key.wasPressedThisFrame) return true;
+#endif
+        try { return Input.GetKeyDown(KeyCode.F1); }
+        catch (System.InvalidOperationException) { return false; }
+    }
+
     private static bool EscapePressed()
     {
-        // Escape is the only pause/back key now that gamepad support is gone.
 #if ENABLE_INPUT_SYSTEM
         Keyboard keyboard = Keyboard.current;
         if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame) return true;

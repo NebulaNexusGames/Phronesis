@@ -61,8 +61,7 @@ public class LightShafts : MonoBehaviour
         // Drawn light shafts are retired: the bright neon/crystal surfaces now
         // bloom through the global post-processing volume instead. Remove any
         // authored host from a scene that still carries one.
-        LightShafts[] existing = FindObjectsByType<LightShafts>(FindObjectsInactive.Include,
-            FindObjectsSortMode.None);
+        LightShafts[] existing = FindObjectsByType<LightShafts>(FindObjectsInactive.Include);
         for (int i = 0; i < existing.Length; i++)
         {
             if (existing[i] != null) Destroy(existing[i].gameObject);

@@ -210,7 +210,7 @@ public sealed class PhotoMode : MonoBehaviour
         cameraComponent = Camera.main;
         if (cameraComponent == null)
         {
-            Camera[] cameras = Object.FindObjectsByType<Camera>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            Camera[] cameras = Object.FindObjectsByType<Camera>(FindObjectsInactive.Exclude);
             for (int i = 0; i < cameras.Length; i++)
             {
                 if (cameras[i] == null || !cameras[i].enabled) continue;
@@ -245,7 +245,7 @@ public sealed class PhotoMode : MonoBehaviour
     {
         followCameras.Clear();
         followCameraStates.Clear();
-        FollowCamera[] cameras = Object.FindObjectsByType<FollowCamera>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        FollowCamera[] cameras = Object.FindObjectsByType<FollowCamera>(FindObjectsInactive.Include);
         for (int i = 0; i < cameras.Length; i++)
         {
             FollowCamera follow = cameras[i];
@@ -266,7 +266,7 @@ public sealed class PhotoMode : MonoBehaviour
             FreezeBody(merge.Rose);
         }
 
-        CharacterBody[] bodies = Object.FindObjectsByType<CharacterBody>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        CharacterBody[] bodies = Object.FindObjectsByType<CharacterBody>(FindObjectsInactive.Include);
         for (int i = 0; i < bodies.Length; i++) FreezeBody(bodies[i]);
     }
 
@@ -426,9 +426,9 @@ public sealed class PhotoMode : MonoBehaviour
         RectTransform caption = RuntimeUI.Rect(rootRect, "Caption");
         RuntimeUI.Place(caption, new Vector2(0f, 1f), new Vector2(0f, 1f),
             new Vector2(0f, 1f), new Vector2(30f, -26f), new Vector2(780f, 246f));
-        // Same opaque window as Saves/Settings; a touch of transparency keeps
-        // the photograph readable behind the caption.
-        RuntimeUI.AddImage(caption, new Color(0.15f, 0.15f, 0.15f, 0.94f));
+        // Rounded dark-lava window matching Saves/Settings; a touch of
+        // transparency keeps the photograph readable behind the caption.
+        RuntimeUI.AddLavaPanel(caption, new Color(0.05f, 0.06f, 0.11f, 0.94f), false);
 
         RectTransform titleRect = RuntimeUI.Rect(caption, "Title");
         RuntimeUI.Place(titleRect, new Vector2(0f, 1f), new Vector2(0f, 1f),
@@ -457,7 +457,7 @@ public sealed class PhotoMode : MonoBehaviour
         RectTransform toastRect = RuntimeUI.Rect(rootRect, "Toast");
         RuntimeUI.Place(toastRect, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
             new Vector2(0.5f, 0f), new Vector2(0f, 52f), new Vector2(900f, 72f));
-        RuntimeUI.AddImage(toastRect, new Color(0f, 0f, 0f, 0.55f));
+        RuntimeUI.AddLavaPanel(toastRect, new Color(0.05f, 0.06f, 0.11f, 0.86f), false);
         toastRoot = toastRect.gameObject;
 
         RectTransform toastTextRect = RuntimeUI.Rect(toastRect, "Label");

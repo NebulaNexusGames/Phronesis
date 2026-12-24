@@ -87,7 +87,7 @@ internal static class WeaponBehaviorSetup
         // stay clean so animations and prefabs do not gain a runtime script.
         int mounts = 0;
         Transform[] transforms = UnityEngine.Object.FindObjectsByType<Transform>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < transforms.Length; i++)
         {
             if (transforms[i] == null || transforms[i].name != "WeaponMount") continue;

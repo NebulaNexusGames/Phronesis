@@ -244,7 +244,7 @@ public static class SceneStateSave
     private static T[] Find<T>(Scene scene) where T : Component
     {
         T[] all = UnityEngine.Object.FindObjectsByType<T>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         List<T> result = new List<T>(all.Length);
         for (int i = 0; i < all.Length; i++)
         {

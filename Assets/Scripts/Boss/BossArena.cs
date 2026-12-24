@@ -563,7 +563,7 @@ public class BossArena : MonoBehaviour
             savedFov = cam.fieldOfView;
         }
 
-        followCameras = FindObjectsByType<FollowCamera>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        followCameras = FindObjectsByType<FollowCamera>(FindObjectsInactive.Include);
         followCameraStates = new bool[followCameras.Length];
         for (int i = 0; i < followCameras.Length; i++)
         {
