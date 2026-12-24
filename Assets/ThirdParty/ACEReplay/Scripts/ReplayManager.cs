@@ -28,6 +28,15 @@ public class ReplayManager : MonoBehaviour
     public event System.Action ReplayFinished;
 
     private bool captureEnabled;
+    private readonly List<Record> captureRecords = new List<Record>();
+    // Destroyed actors keep their managed frames alive for export, but their
+    // timeline offsets still slide when the capture ring wraps around.
+    private readonly List<Record> destroyedCaptureRecords = new List<Record>();
+    private int captureLength;
+    private int cachedReplayLength;
+    private bool replayLengthDirty = true;
+    private bool externalTimeline;
+    private bool reachedReplayEnd;
     private Camera[] sceneCameras = System.Array.Empty<Camera>();
     private bool[] originalSceneCameraStates = System.Array.Empty<bool>();
     private Camera replayCameraComponent;
@@ -53,6 +62,10 @@ public class ReplayManager : MonoBehaviour
     public float ReplaySampleInterval => replaySampleInterval;
     public bool IsAtEnd => isReplayMode && state == ReplayState.PAUSE &&
         GetReplayLength() > 0 && frameIndex >= GetReplayLength() - 1;
+    /// <summary>True once playback reached the last sample while playing.</summary>
+    public bool ReachedReplayEnd => reachedReplayEnd;
+    public int SpeedIndex => speedIndex;
+    public bool ExternalTimeline => externalTimeline;
     public int RecordCapacity => recordMaxLength;
     public Camera ReplayCamera => replayCameraComponent;
     public int SceneCameraCount => sceneCameras != null ? sceneCameras.Length : 0;
@@ -114,6 +127,9 @@ public class ReplayManager : MonoBehaviour
     {
         if (isReplayMode) return false;
 
+        captureLength = 0;
+        captureRecords.Clear();
+        destroyedCaptureRecords.Clear();
         for (int i = records.Count - 1; i >= 0; i--)
         {
             Record record = records[i];
@@ -125,37 +141,100 @@ public class ReplayManager : MonoBehaviour
                 continue;
             }
             record.PrepareForCapture();
+            captureRecords.Add(record);
         }
 
         replayTimer = 0f;
         recordTimer = 0f;
         captureEnabled = true;
+        replayLengthDirty = true;
 
         // A clip starts at the user's F5 press, not one sample interval later.
         // This also gives newly-started sessions an exact, shared frame zero.
-        for (int i = 0; i < records.Count; i++)
+        for (int i = 0; i < captureRecords.Count; i++)
         {
-            Record record = records[i];
-            if (record != null)
-                record.RecordFrame();
+            Record record = captureRecords[i];
+            if (record != null) record.RecordFrame();
         }
+        captureLength = 1;
         return true;
     }
 
     /// <summary>Stops capture but keeps its ACE frame lists available for export.</summary>
     public void EndCapture()
     {
+        bool wasCapturing = captureEnabled;
         captureEnabled = false;
+        captureRecords.Clear();
+        destroyedCaptureRecords.Clear();
         for (int i = 0; i < records.Count; i++)
         {
             Record record = records[i];
             if (record != null) record.StopAnimatorRecorder();
+        }
+        if (wasCapturing)
+        {
+            cachedReplayLength = captureLength;
+            replayLengthDirty = false;
+        }
+        else
+        {
+            replayLengthDirty = true;
         }
     }
 
     public void SetCaptureEnabled(bool enabled)
     {
         captureEnabled = enabled && !isReplayMode;
+        if (!captureEnabled)
+        {
+            captureRecords.Clear();
+            destroyedCaptureRecords.Clear();
+        }
+    }
+
+    /// <summary>Marks the cached replay timeline length as stale.</summary>
+    public void InvalidateReplayLength()
+    {
+        replayLengthDirty = true;
+    }
+
+    /// <summary>
+    /// Notification from <see cref="Record.OnDestroy"/>: destroyed actors with
+    /// captured frames stay in <see cref="records"/> for export, while empty or
+    /// non-captured records are dropped immediately instead of being rescanned.
+    /// </summary>
+    public void OnRecordDestroyed(Record record)
+    {
+        if (ReferenceEquals(record, null)) return;
+
+        if (captureRecords.Count > 0)
+        {
+            for (int i = captureRecords.Count - 1; i >= 0; i--)
+                if (ReferenceEquals(captureRecords[i], record)) captureRecords.RemoveAt(i);
+        }
+
+        if (!captureEnabled || record.GetLength() <= 0)
+        {
+            for (int i = destroyedCaptureRecords.Count - 1; i >= 0; i--)
+                if (ReferenceEquals(destroyedCaptureRecords[i], record))
+                    destroyedCaptureRecords.RemoveAt(i);
+            for (int i = records.Count - 1; i >= 0; i--)
+                if (ReferenceEquals(records[i], record)) records.RemoveAt(i);
+            if (!captureEnabled) replayLengthDirty = true;
+        }
+        else
+        {
+            // Keep the destroyed track's managed frames for archive export.
+            // It no longer records new samples, but its offsets must slide
+            // with the ring while this capture keeps rolling.
+            if (record.GetRecordDeletedFrame() == -1)
+                record.SetRecordDeletedFrame(
+                    record.GetFirstFrameIndex() + record.GetLength());
+            if (!destroyedCaptureRecords.Contains(record))
+                destroyedCaptureRecords.Add(record);
+            replayLengthDirty = true;
+        }
     }
 
     private void FreezeWorldForReplay()
@@ -255,7 +334,6 @@ public class ReplayManager : MonoBehaviour
     // Update is called once per frame.
     private void Update()
     {
-        RemoveDestroyedRecords();
         if (isReplayMode)
         {
             if (state == ReplayState.PLAYING && !usingSlider)
@@ -284,18 +362,43 @@ public class ReplayManager : MonoBehaviour
         int samples = Mathf.Min(due, 4);
         recordTimer -= due * interval;
 
+        int maxLength = Mathf.Max(2, recordMaxLength);
         for (int sample = 0; sample < samples; sample++)
         {
-            for (int i = records.Count - 1; i >= 0; i--)
+            bool rolling = captureLength >= maxLength;
+            for (int i = captureRecords.Count - 1; i >= 0; i--)
             {
-                Record record = records[i];
-                if (record == null) continue;
-                CheckDeletedObjects(record);
-                if (record == null || !records.Contains(record)) continue;
-
-                record.UpdateFramesNum();
+                Record record = captureRecords[i];
+                if (ReferenceEquals(record, null) || record == null) continue;
+                record.UpdateFramesNum(rolling);
                 record.RecordFrame();
             }
+
+            // Destroyed tracks keep their frames for export. Once the ring
+            // wraps, slide them like live tracks (without touching Unity
+            // properties on the destroyed component) and drop expired ones.
+            if (rolling)
+            {
+                for (int i = destroyedCaptureRecords.Count - 1; i >= 0; i--)
+                {
+                    Record record = destroyedCaptureRecords[i];
+                    if (ReferenceEquals(record, null))
+                    {
+                        destroyedCaptureRecords.RemoveAt(i);
+                        continue;
+                    }
+                    record.SlideDestroyedFrame();
+                    if (record.GetLength() > 0 && record.GetRecordDeletedFrame() > 0)
+                        continue;
+                    destroyedCaptureRecords.RemoveAt(i);
+                    for (int r = records.Count - 1; r >= 0; r--)
+                        if (ReferenceEquals(records[r], record)) records.RemoveAt(r);
+                }
+            }
+
+            // Capture duration follows the real sampling clock even while no
+            // actors are alive, so later spawns stay aligned on the timeline.
+            if (captureLength < maxLength) captureLength++;
         }
     }
 
@@ -317,15 +420,17 @@ public class ReplayManager : MonoBehaviour
                 frameIndex = lastFrame;
                 replayTimer = 0f;
                 state = ReplayState.PAUSE;
+                reachedReplayEnd = true;
             }
         }
         else
         {
             replayTimer = 0f;
             state = ReplayState.PAUSE;
+            reachedReplayEnd = true;
         }
 
-        if (timeLine != null)
+        if (!externalTimeline && timeLine != null)
             timeLine.SetValueWithoutNotify(frameIndex);
         PlayReplayAudioEvents(frameIndex);
         ApplyReplayFrame();
@@ -371,13 +476,16 @@ public class ReplayManager : MonoBehaviour
                 SetTransforms(record, localIndex);
 
             AudioSource source = record.GetAudioSource();
-            AudioData audio = frame.GetAudioData();
-            if (source != null && audio != null)
+            if (source != null && frame.HasAudioData)
             {
-                if (audio.Playing())
+                if (frame.AudioPlaying)
                 {
                     if (!source.isPlaying) source.Play();
-                    SetAudioProperties(source, audio);
+                    source.pitch = frame.AudioPitch;
+                    source.volume = frame.AudioVolume;
+                    source.panStereo = frame.AudioPanStereo;
+                    source.spatialBlend = frame.AudioSpatialBlend;
+                    source.reverbZoneMix = frame.AudioReverbZoneMix;
                 }
                 else if (source.isPlaying)
                 {
@@ -453,42 +561,6 @@ public class ReplayManager : MonoBehaviour
                 target.position = actual.GetPosition();
                 target.rotation = actual.GetRotation();
                 target.localScale = actual.GetScale();
-            }
-        }
-    }
-
-    private void RemoveDestroyedRecords()
-    {
-        for (int i = records.Count - 1; i >= 0; i--)
-        {
-            Record record = records[i];
-            if (ReferenceEquals(record, null))
-            {
-                records.RemoveAt(i);
-                continue;
-            }
-
-            // Unity's overloaded == reports a destroyed component as null.
-            // Never call gameObject/transform on it: those properties throw
-            // MissingReferenceException and would abort capture mid-tick as
-            // soon as any mob or pickup is destroyed.
-            if (record == null)
-            {
-                // Destroyed during capture (mobs, projectiles, picked-up
-                // shards): keep the record for the whole capture so its
-                // managed frames can be exported at the end. Removing it on
-                // the next tick was why killed mobs and drops disappeared
-                // from saved replays.
-                if (captureEnabled && record.GetLength() > 0)
-                {
-                    if (record.GetRecordDeletedFrame() == -1)
-                    {
-                        record.SetRecordDeletedFrame(
-                            record.GetFirstFrameIndex() + record.GetLength());
-                    }
-                    continue;
-                }
-                records.RemoveAt(i);
             }
         }
     }
@@ -680,12 +752,21 @@ public class ReplayManager : MonoBehaviour
     //Add record to records list
     public void AddRecord(Record r)
     {
-        if (r == null || records.Contains(r)) return;
+        if (ReferenceEquals(r, null) || r == null) return;
+        if (records.Contains(r))
+        {
+            // Imported tracks populate their frames after Initialize; refresh
+            // the cached timeline length when that happens.
+            replayLengthDirty = true;
+            return;
+        }
         // Playback records are imported explicitly before replay starts. A late
         // Start/Initialize on a runtime-spawned clone must not add an empty
         // phantom track in the middle of a replay.
         if (isReplayMode) return;
         records.Add(r);
+        if (captureEnabled) captureRecords.Add(r);
+        replayLengthDirty = true;
         playbackOrderDirty = true;
     }
 
@@ -765,14 +846,19 @@ public class ReplayManager : MonoBehaviour
     //Actual replay length.
     public int GetReplayLength()
     {
+        if (captureEnabled) return captureLength;
+        if (!replayLengthDirty) return cachedReplayLength;
+
         int value = 0;
         for (int i = 0; i < records.Count; i++)
         {
             Record record = records[i];
-            if (record == null) continue;
+            if (ReferenceEquals(record, null) || record == null) continue;
             int recordEnd = record.GetFirstFrameIndex() + record.GetLength();
             if (recordEnd > value) value = recordEnd;
         }
+        cachedReplayLength = value;
+        replayLengthDirty = false;
         return value;
     }
 
@@ -876,7 +962,7 @@ public class ReplayManager : MonoBehaviour
             nextReplayAudioEvent++;
     }
 
-    //set audio source parameters from audio data
+    //Set audio source parameters from audio data
     void SetAudioProperties(AudioSource source, AudioData data)
     {
         source.pitch = data.GetPitch();
@@ -1019,25 +1105,38 @@ public class ReplayManager : MonoBehaviour
     {
         // Discard one-shots from the previous position before applying a seek.
         GameSfx.StopTransientAudioForReplay();
-        if (timeLine != null)
+        if (!externalTimeline && timeLine != null)
             frameIndex = Mathf.Clamp(Mathf.RoundToInt(timeLine.value), 0,
                 Mathf.Max(0, GetReplayLength() - 1));
+        reachedReplayEnd = false;
         replayTimer = 0f;
         ResetReplayAudioCursor(frameIndex);
         ApplyReplayFrame();
         usingSlider = false;
     }
 
+    /// <summary>
+    /// Enables a project-owned timeline whose slider value is expressed in
+    /// global clip seconds instead of frame indices. The manager then never
+    /// reads or writes the slider itself; the UI maps requests to SeekToFrame.
+    /// </summary>
+    public void SetExternalTimeline(bool enabled)
+    {
+        externalTimeline = enabled;
+    }
+
     /// <summary>Seek to an ACE frame using the project-owned timeline.</summary>
     public void SeekToFrame(int targetFrame)
     {
-        if (!isReplayMode || timeLine == null || GetReplayLength() < 1) return;
+        if (!isReplayMode || GetReplayLength() < 1) return;
 
         state = ReplayState.PAUSE;
+        reachedReplayEnd = false;
         SetReplayAudioPaused(true);
         frameIndex = Mathf.Clamp(targetFrame, 0, GetReplayLength() - 1);
         replayTimer = 0f;
-        timeLine.SetValueWithoutNotify(frameIndex);
+        if (!externalTimeline && timeLine != null)
+            timeLine.SetValueWithoutNotify(frameIndex);
         SliderClick();
         SliderRelease();
     }
@@ -1048,6 +1147,7 @@ public class ReplayManager : MonoBehaviour
     public void EnterReplayMode()
     {
         if (isReplayMode) return;
+        replayLengthDirty = true;
         if (timeLine == null || replayBoxUI == null || GetReplayLength() < 2)
         {
             Debug.LogWarning("ACE Replay needs a UI timeline and at least two recorded frames.");
@@ -1066,9 +1166,13 @@ public class ReplayManager : MonoBehaviour
         playbackOrderDirty = true;
         frameIndex = 0;
         replayTimer = 0f;
+        reachedReplayEnd = false;
         ResetReplayAudioCursor(0);
-        timeLine.maxValue = Mathf.Max(0, GetReplayLength() - 1);
-        timeLine.SetValueWithoutNotify(frameIndex);
+        if (!externalTimeline)
+        {
+            timeLine.maxValue = Mathf.Max(0, GetReplayLength() - 1);
+            timeLine.SetValueWithoutNotify(frameIndex);
+        }
         UIvisibility(true);
         state = ReplayState.PAUSE;
         speedIndex = 2;
@@ -1152,6 +1256,14 @@ public class ReplayManager : MonoBehaviour
         originalSceneCameraStates = System.Array.Empty<bool>();
         current = null;
         selectedSceneCamera = -1;
+        usingSlider = false;
+        externalTimeline = false;
+        reachedReplayEnd = false;
+        captureEnabled = false;
+        captureRecords.Clear();
+        destroyedCaptureRecords.Clear();
+        captureLength = 0;
+        replayLengthDirty = true;
         isReplayMode = false;
         RestoreWorldTimeScale();
         ReplayFinished?.Invoke();
@@ -1170,11 +1282,13 @@ public class ReplayManager : MonoBehaviour
         if (!isReplayMode) return;
         if (state == ReplayState.PAUSE)
         {
+            reachedReplayEnd = false;
             state = ReplayState.PLAYING;
             SetReplayAudioPaused(false);
         }
         else if (state == ReplayState.PLAYING)
         {
+            reachedReplayEnd = false;
             state = ReplayState.PAUSE;
             SetReplayAudioPaused(true);
         }
@@ -1200,6 +1314,12 @@ public class ReplayManager : MonoBehaviour
     public void SpeedDown()
     {
         if (speedIndex > 0) speedIndex--;
+    }
+
+    /// <summary>Restores a preserved playback speed across scene segments.</summary>
+    public void SetSpeedIndex(int index)
+    {
+        speedIndex = Mathf.Clamp(index, 0, speeds.Length - 1);
     }
 
     // Compatibility entry points for the upstream prefab buttons.

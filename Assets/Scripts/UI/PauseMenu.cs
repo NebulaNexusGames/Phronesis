@@ -212,7 +212,9 @@ public sealed class PauseMenu : MonoBehaviour
         GameAudio.Tick(Time.unscaledTime);
         UpdateAceReplayButtonState();
         UpdateToggleAnimations(Time.unscaledDeltaTime);
-        if (ReplayManager.IsPlaying || LoadingProgressUI.IsVisible) return;
+        if (ReplayManager.IsPlaying || LoadingProgressUI.IsVisible ||
+            ACEReplayIntegration.BlocksPauseMenu ||
+            ACEReplayIntegration.EscapeConsumedFrame == Time.frameCount) return;
 
         // Safety net for scenes without a running FollowCamera/BuildingArea: the
         // shared zoom must always be able to return to its authored baseline.
@@ -1545,13 +1547,14 @@ public sealed class PauseMenu : MonoBehaviour
 
     private static bool PauseKeyPressed()
     {
-        // F1 toggles the pause menu. Escape remains the cancel/back key for
-        // modal panels (key capture, photo mode, cheat menu, main menu).
+        // Escape toggles the pause menu in gameplay. Modal panels (key capture,
+        // photo mode, cheat menu, replay viewer, main menu) consume Escape in
+        // their own Update before the pause screen sees it.
 #if ENABLE_INPUT_SYSTEM
         Keyboard keyboard = Keyboard.current;
-        if (keyboard != null && keyboard.f1Key.wasPressedThisFrame) return true;
+        if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame) return true;
 #endif
-        try { return Input.GetKeyDown(KeyCode.F1); }
+        try { return Input.GetKeyDown(KeyCode.Escape); }
         catch (System.InvalidOperationException) { return false; }
     }
 

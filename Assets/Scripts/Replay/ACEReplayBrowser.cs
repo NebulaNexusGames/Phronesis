@@ -8,7 +8,7 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
-/// <summary>Project-owned replay list shown by R on the main menu.</summary>
+/// <summary>Project-owned replay list shown by F5 on the main menu.</summary>
 [DisallowMultipleComponent]
 public sealed class ACEReplayBrowser : MonoBehaviour
 {
