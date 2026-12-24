@@ -152,8 +152,15 @@ public class Frame
     /// </summary>
     public void ApplyAnimator(Animator animator, Frame next, float alpha)
     {
-        if (animator == null || !animator.isActiveAndEnabled || !animator.isInitialized)
+        if (animator == null || !animator.isInitialized || !animator.gameObject.activeInHierarchy)
             return;
+
+        // A gameplay wrapper may have left the Animator disabled or culled
+        // (its MonoBehaviour is frozen during playback); snapshot playback
+        // must still pose the rig every applied frame.
+        if (!animator.enabled) animator.enabled = true;
+        if (animator.cullingMode != AnimatorCullingMode.AlwaysAnimate)
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
 
         alpha = next != null ? Mathf.Clamp01(alpha) : 0f;
         try

@@ -173,7 +173,7 @@ public sealed class PlayerMap : MonoBehaviour
         }
         if (!changed) return;
 
-        PlayerMap[] maps = Object.FindObjectsByType<PlayerMap>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        PlayerMap[] maps = Object.FindObjectsByType<PlayerMap>(FindObjectsInactive.Include);
         for (int i = 0; i < maps.Length; i++) maps[i].RefreshOwnership();
     }
 
@@ -327,7 +327,7 @@ public sealed class PlayerMap : MonoBehaviour
         RectTransform frame = RuntimeUI.Rect(sectionRect, "Frame");
         RuntimeUI.Place(frame, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), new Vector2(0f, -32f), new Vector2(1710f, 870f));
-        RuntimeUI.AddImage(frame, FrameColor, true);
+        RuntimeUI.AddLavaPanel(frame, FrameColor, true);
 
         RectTransform map = RuntimeUI.Rect(frame, "Map");
         RuntimeUI.Stretch(map, 18f, 18f, 18f, 18f);
@@ -418,7 +418,7 @@ public sealed class PlayerMap : MonoBehaviour
             if (label == null)
             {
                 label = RuntimeUI.Rect(mapRect, "ZoneLabel_" + i);
-                Image pill = RuntimeUI.AddImage(label, ZonePillColor);
+                Image pill = RuntimeUI.AddRoundedPanel(label, ZonePillColor);
                 pill.raycastTarget = false;
 
                 RectTransform textRect = RuntimeUI.Rect(label, "Text");
@@ -578,6 +578,7 @@ public sealed class PlayerMap : MonoBehaviour
             Vector2.zero, new Vector2(260f, 64f));
         inventoryTab = RuntimeUI.AddButton(inventoryRect, Localization.T("Инвентарь"), 34f,
             TabAccentColor, out _);
+        MenuButtonHover.Ensure(inventoryTab, "inventory");
         inventoryTabImage = inventoryRect.GetComponent<Image>();
         inventoryTab.onClick.AddListener(() => { if (inventory != null) inventory.ShowSection(0); });
 
@@ -586,6 +587,7 @@ public sealed class PlayerMap : MonoBehaviour
             new Vector2(280f, 0f), new Vector2(260f, 64f));
         mapTab = RuntimeUI.AddButton(mapRectTab, Localization.T("Карта"), 34f,
             TabButtonColor, out _);
+        MenuButtonHover.Ensure(mapTab, "map");
         mapTabImage = mapRectTab.GetComponent<Image>();
         mapTab.onClick.AddListener(() => { if (inventory != null) inventory.ShowSection(1); });
 
@@ -858,7 +860,7 @@ public sealed class PlayerMap : MonoBehaviour
     {
         landmarks.Clear();
         ZoneTitleTrigger[] triggers = FindObjectsByType<ZoneTitleTrigger>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < triggers.Length; i++)
         {
             ZoneTitleTrigger trigger = triggers[i];
@@ -886,8 +888,7 @@ public sealed class PlayerMap : MonoBehaviour
         Bounds bounds = new Bounds();
         bool hasBounds = false;
 
-        Collider[] colliders = FindObjectsByType<Collider>(FindObjectsInactive.Exclude,
-            FindObjectsSortMode.None);
+        Collider[] colliders = FindObjectsByType<Collider>(FindObjectsInactive.Exclude);
         for (int i = 0; i < colliders.Length; i++)
         {
             Collider collider = colliders[i];
@@ -1559,7 +1560,7 @@ public sealed class PlayerMap : MonoBehaviour
 
     private void FindHudRect()
     {
-        Canvas[] canvases = FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        Canvas[] canvases = FindObjectsByType<Canvas>(FindObjectsInactive.Include);
         // Prefer the main gameplay canvas named "Canvas" (its child is HUD).
         for (int i = 0; i < canvases.Length; i++)
         {

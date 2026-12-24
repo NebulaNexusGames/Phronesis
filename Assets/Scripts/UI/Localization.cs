@@ -29,7 +29,7 @@ public static class Localization
         Pair("Настройки", "Settings");
         Pair("Загрузка", "Loading");
         Pair("Фото режим", "Photo Mode");
-        Pair("Повтор ACE (F5)", "ACE Replay (F5)");
+        Pair("Повтор ACE (R)", "ACE Replay (R)");
         Pair("Начать запись (F5)", "Start recording (F5)");
         Pair("Остановить и сохранить (F5)", "Stop and save (F5)");
         Pair("Запись реплея началась — F5 для сохранения", "Replay recording started — press F5 to save");
@@ -42,6 +42,7 @@ public static class Localization
         Pair("В меню", "To Menu");
         Pair("Сначала", "Restart");
         Pair("Свободная камера", "Free Camera");
+        Pair("Камера игрока", "Player Camera");
         Pair("Камера сцены", "Scene Camera");
         Pair("След. камера", "Next Camera");
         Pair("Скрыть (Tab)", "Hide UI (Tab)");

@@ -59,7 +59,11 @@ public sealed class ShockwaveVisual : MonoBehaviour
 
     private void Update()
     {
-        float dt = Time.deltaTime;
+        // Gameplay time is frozen during replay playback; advance the wave
+        // on the replay clock instead so it still grows and fades there.
+        float dt = ReplayManager.IsPlaying
+            ? Time.unscaledDeltaTime * ACEReplayIntegration.PlaybackSpeed
+            : Time.deltaTime;
         age += dt;
 
         float growT = Mathf.Clamp01(age / growDuration);

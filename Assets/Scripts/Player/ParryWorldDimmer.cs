@@ -27,7 +27,7 @@ public static class ParryWorldDimmer
         Entries.Clear();
 
         Renderer[] renderers = Object.FindObjectsByType<Renderer>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
 
         for (int i = 0; i < renderers.Length; i++)
         {

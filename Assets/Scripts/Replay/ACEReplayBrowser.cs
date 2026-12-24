@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -7,7 +8,7 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
-/// <summary>Project-owned replay list shown by F5 on the main menu.</summary>
+/// <summary>Project-owned replay list shown by R on the main menu.</summary>
 [DisallowMultipleComponent]
 public sealed class ACEReplayBrowser : MonoBehaviour
 {
@@ -21,6 +22,7 @@ public sealed class ACEReplayBrowser : MonoBehaviour
     private ScrollRect scrollRect;
     private TMP_Text statusText;
     private bool built;
+    private bool enteringReplay;
 
     public static bool IsOpen => instance != null &&
         instance.panelRoot != null && instance.panelRoot.activeSelf;
@@ -61,7 +63,7 @@ public sealed class ACEReplayBrowser : MonoBehaviour
 
     public static void Toggle()
     {
-        if (instance == null) return;
+        if (instance == null || LoadingProgressUI.IsVisible) return;
         if (IsOpen) instance.Close();
         else instance.Open();
     }
@@ -73,6 +75,7 @@ public sealed class ACEReplayBrowser : MonoBehaviour
 
     private void Open()
     {
+        if (LoadingProgressUI.IsVisible) return;
         if (SceneManager.GetActiveScene().name != "Menu") return;
         EnsureUi();
         Refresh();
@@ -113,29 +116,32 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         RectTransform panel = RuntimeUI.Rect(backdrop, "Panel");
         RuntimeUI.Place(panel, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1320f, 850f));
-        RuntimeUI.AddImage(panel, new Color(0.08f, 0.10f, 0.17f, 0.98f), true);
+        RuntimeUI.AddLavaPanel(panel, new Color(0.05f, 0.06f, 0.11f, 0.98f), true);
 
         RectTransform titleRect = RuntimeUI.Rect(panel, "Title");
         RuntimeUI.Place(titleRect, new Vector2(0f, 1f), new Vector2(1f, 1f),
-            new Vector2(0f, 1f), new Vector2(34f, -22f), new Vector2(-68f, 76f));
+            new Vector2(0f, 1f), new Vector2(34f, -22f), new Vector2(-300f, 76f));
         RuntimeUI.AddText(titleRect, Localization.T("Реплеи ACE"), 54f,
             TextAlignmentOptions.MidlineLeft, new Color(1f, 0.42f, 1f, 1f));
 
-        RectTransform closeRect = RuntimeUI.Rect(panel, "Close");
-        RuntimeUI.Place(closeRect, new Vector2(1f, 1f), new Vector2(1f, 1f),
-            new Vector2(1f, 1f), new Vector2(-28f, -24f), new Vector2(190f, 58f));
-        TextMeshProUGUI closeLabel;
-        Button close = RuntimeUI.AddButton(closeRect, Localization.T("Назад"), 28f,
-            new Color(0.28f, 0.27f, 0.44f, 1f), out closeLabel);
-        AddHover(close);
-        close.onClick.AddListener(Close);
+        // Big icon-only Back button on the left edge, matching the Saves and
+        // Settings windows: no label, just the arrow icon.
+        RectTransform backRect = RuntimeUI.Rect(backdrop, "Back");
+        RuntimeUI.Place(backRect, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+            new Vector2(0f, 0.5f), new Vector2(34f, 0f), new Vector2(116f, 116f));
+        Button back = RuntimeUI.AddButton(backRect, string.Empty, 34f,
+            new Color(0.28f, 0.27f, 0.44f, 1f), out _);
+        MenuButtonHover.Ensure(back, "back", true, 76f);
+        back.onClick.AddListener(Close);
+        // Keep keyboard/controller focus starting on Back, like before.
+        backRect.SetAsFirstSibling();
 
         RectTransform refreshRect = RuntimeUI.Rect(panel, "Refresh");
         RuntimeUI.Place(refreshRect, new Vector2(1f, 1f), new Vector2(1f, 1f),
-            new Vector2(1f, 1f), new Vector2(-234f, -24f), new Vector2(190f, 58f));
+            new Vector2(1f, 1f), new Vector2(-28f, -30f), new Vector2(190f, 58f));
         Button refresh = RuntimeUI.AddButton(refreshRect, Localization.T("Обновить"), 25f,
-            new Color(0.28f, 0.27f, 0.44f, 1f), out closeLabel);
-        AddHover(refresh);
+            new Color(0.28f, 0.27f, 0.44f, 1f), out _);
+        MenuButtonHover.Ensure(refresh, "refresh");
         refresh.onClick.AddListener(Refresh);
 
         RectTransform scrollRectTransform = RuntimeUI.Rect(panel, "ReplayList");
@@ -149,7 +155,8 @@ public sealed class ACEReplayBrowser : MonoBehaviour
 
         RectTransform viewport = RuntimeUI.Rect(scrollRectTransform, "Viewport");
         RuntimeUI.Stretch(viewport, 0f, 0f, 18f, 0f);
-        Image viewportImage = RuntimeUI.AddImage(viewport, new Color(0f, 0f, 0f, 0.16f), true);
+        Image viewportImage = RuntimeUI.AddRoundedPanel(viewport,
+            new Color(0f, 0f, 0f, 0.22f), true);
         viewport.gameObject.AddComponent<RectMask2D>();
 
         listContent = RuntimeUI.Rect(viewport, "Content");
@@ -204,7 +211,8 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         LayoutElement rowSize = row.gameObject.AddComponent<LayoutElement>();
         rowSize.preferredHeight = 96f;
         rowSize.minHeight = 96f;
-        Image rowImage = RuntimeUI.AddImage(row, new Color(0.15f, 0.18f, 0.30f, 0.98f), true);
+        Image rowImage = RuntimeUI.AddRoundedPanel(row,
+            new Color(0.04f, 0.05f, 0.10f, 0.62f), true);
 
         RectTransform titleRect = RuntimeUI.Rect(row, "Name");
         RuntimeUI.Place(titleRect, new Vector2(0f, 1f), new Vector2(1f, 1f),
@@ -227,32 +235,56 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         TextMeshProUGUI label;
         Button play = RuntimeUI.AddButton(playRect, Localization.T("Открыть"), 23f,
             new Color(0.36f, 0.25f, 0.58f, 1f), out label);
-        AddHover(play);
+        MenuButtonHover.Ensure(play, "play");
         play.onClick.AddListener(() => PlayClip(clip));
 
         RectTransform deleteRect = RuntimeUI.Rect(row, "Delete");
         RuntimeUI.Place(deleteRect, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
             new Vector2(1f, 0.5f), new Vector2(-18f, 0f), new Vector2(84f, 58f));
-        Button delete = RuntimeUI.AddButton(deleteRect, "×", 30f,
+        Button delete = RuntimeUI.AddButton(deleteRect, string.Empty, 30f,
             new Color(0.45f, 0.15f, 0.22f, 1f), out label);
-        AddHover(delete);
+        MenuButtonHover.Ensure(delete, "trash");
         delete.onClick.AddListener(() => DeleteClip(clip));
         rowImage.raycastTarget = true;
     }
 
     private void PlayClip(ACEReplayClipSummary summary)
     {
+        if (enteringReplay || summary == null) return;
+        StartCoroutine(PlayClipRoutine(summary));
+    }
+
+    private IEnumerator PlayClipRoutine(ACEReplayClipSummary summary)
+    {
+        enteringReplay = true;
+        LoadingProgressUI.Show(Localization.T("Загрузка реплея"), 0.04f);
+        // Let the bottom-left spinner appear before file I/O.
+        yield return null;
+
+        LoadingProgressUI.SetProgress(0.12f, Localization.T("Чтение реплея"));
+        yield return null;
+
         ACEReplayClipData clip = null;
         string error = null;
-        if (summary == null || !ACEReplayArchive.TryLoad(summary.filePath, out clip, out error))
+        if (!ACEReplayArchive.TryLoad(summary.filePath, out clip, out error) || clip == null)
         {
-            statusText.text = Localization.T("Не удалось прочитать реплей") +
-                              (string.IsNullOrEmpty(error) ? "." : ": " + error);
-            return;
+            if (statusText != null)
+                statusText.text = Localization.T("Не удалось прочитать реплей") +
+                                  (string.IsNullOrEmpty(error) ? "." : ": " + error);
+            yield return new WaitForSecondsRealtime(0.35f);
+            LoadingProgressUI.Hide();
+            enteringReplay = false;
+            yield break;
         }
+
+        LoadingProgressUI.SetProgress(0.24f, Localization.T("Загрузка сцены"));
+        yield return null;
 
         ACEReplayArchive.SetPendingReplay(clip);
         Close();
+        enteringReplay = false;
+        // The progress widget stays up across the scene load and the replay
+        // import; ACEReplayIntegration finishes it once playback starts.
         SceneFade.LoadScene(clip.sceneName);
     }
 
@@ -269,12 +301,6 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         if (listContent == null) return;
         for (int i = listContent.childCount - 1; i >= 0; i--)
             Destroy(listContent.GetChild(i).gameObject);
-    }
-
-    private static void AddHover(Button button)
-    {
-        if (button != null && button.GetComponent<MenuButtonHover>() == null)
-            button.gameObject.AddComponent<MenuButtonHover>();
     }
 
     private static string FormatDate(string createdUtc)

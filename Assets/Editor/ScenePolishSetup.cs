@@ -71,8 +71,7 @@ internal static class ScenePolishSetup
                 RenderSettings.skybox.GetFloat("_Exposure") <= 0.3f,
             "The skybox exposure is too high.");
 
-        Light[] lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include,
-            FindObjectsSortMode.None);
+        Light[] lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include);
         bool directionalOff = true;
         for (int i = 0; i < lights.Length; i++)
         {
@@ -149,8 +148,7 @@ internal static class ScenePolishSetup
         GameObject firstCell = ReferenceAt(cells, 0);
         GameObject secondCell = ReferenceAt(cells, 1);
 
-        GameObject[] all = UnityEngine.Object.FindObjectsByType<GameObject>(FindObjectsInactive.Include,
-            FindObjectsSortMode.None);
+        GameObject[] all = UnityEngine.Object.FindObjectsByType<GameObject>(FindObjectsInactive.Include);
         for (int i = 0; i < all.Length; i++)
         {
             GameObject candidate = all[i];
@@ -215,8 +213,7 @@ internal static class ScenePolishSetup
         RenderSettings.ambientIntensity = 0.3f;
         RenderSettings.fog = false;
 
-        Light[] lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include,
-            FindObjectsSortMode.None);
+        Light[] lights = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include);
         for (int i = 0; i < lights.Length; i++)
         {
             if (lights[i].type != UnityEngine.LightType.Directional) continue;
@@ -313,8 +310,7 @@ internal static class ScenePolishSetup
 
     private static Material FindSceneMaterial(string name, Scene? scene = null)
     {
-        Renderer[] renderers = UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Include,
-            FindObjectsSortMode.None);
+        Renderer[] renderers = UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Include);
         for (int i = 0; i < renderers.Length; i++)
         {
             Material[] materials = renderers[i].sharedMaterials;

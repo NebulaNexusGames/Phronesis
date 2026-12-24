@@ -73,6 +73,7 @@ public sealed class ACEReplaySceneSegmentData
     public float duration;
     public ACEReplayActorTrack[] actors = Array.Empty<ACEReplayActorTrack>();
     public ACEReplayAudioEvent[] audioEvents = Array.Empty<ACEReplayAudioEvent>();
+    public ACEReplayFxEvent[] fxEvents = Array.Empty<ACEReplayFxEvent>();
 }
 
 [Serializable]
@@ -85,6 +86,36 @@ public sealed class ACEReplayAudioEvent
     public float pitch = 1f;
     public float spatialBlend;
     public float maxDistance = 32f;
+}
+
+[Serializable]
+public sealed class ACEReplayFxEvent
+{
+    public int frameIndex;
+    public string spriteName = "";
+    public Vector3 position;
+    public Color color = Color.white;
+    public float startScale;
+    public float endScale;
+    public float duration;
+    public float spin;
+    public float angle;
+    public int sortingOrder;
+}
+
+/// <summary>Transient visual FX spawn collected during the current capture.</summary>
+public sealed class ACEReplayFxCapture
+{
+    public float elapsedTime;
+    public string spriteName = "";
+    public Vector3 position;
+    public Color color = Color.white;
+    public float startScale;
+    public float endScale;
+    public float duration;
+    public float spin;
+    public float angle;
+    public int sortingOrder;
 }
 
 /// <summary>Transient sound event collected during the current capture.</summary>
@@ -159,7 +190,7 @@ public static class ACEReplayArchive
         out ACEReplayClipSummary summary, out string error)
     {
         summary = null;
-        if (!TryCreateSegment(manager, sceneName, audioCaptures, captureElapsedTime,
+        if (!TryCreateSegment(manager, sceneName, audioCaptures, null, captureElapsedTime,
                 out ACEReplaySceneSegmentData segment, out error))
             return false;
         return SaveSegments(new[] { segment }, out summary, out error);
@@ -167,7 +198,8 @@ public static class ACEReplayArchive
 
     /// <summary>Builds one immutable scene segment without writing it to disk.</summary>
     public static bool TryCreateSegment(ACEReplay.ReplayManager manager, string sceneName,
-        IList<ACEReplayAudioCapture> audioCaptures, float captureElapsedTime,
+        IList<ACEReplayAudioCapture> audioCaptures, IList<ACEReplayFxCapture> fxCaptures,
+        float captureElapsedTime,
         out ACEReplaySceneSegmentData segment, out string error)
     {
         segment = null;
@@ -194,25 +226,43 @@ public static class ACEReplayArchive
         HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < manager.records.Count; i++)
         {
+          try
+          {
             ACEReplay.Record record = manager.records[i];
-            if (record == null || record.GetGameObject() == null || record.GetLength() < 2)
+            // Destroyed records still expose managed frames, but must never
+            // have Unity properties (gameObject/transform) touched on them.
+            if (ReferenceEquals(record, null) || record.GetLength() < 2)
                 continue;
 
-            string actorId = StableActorId(record.transform);
+            bool alive = record != null;
+            string actorId = !string.IsNullOrEmpty(record.cachedActorId)
+                ? record.cachedActorId
+                : alive ? StableActorId(record.transform) : string.Empty;
             if (string.IsNullOrEmpty(actorId) || !ids.Add(actorId)) continue;
 
             ACEReplay.FrameData[] frames = record.ExportFrameData();
             if (frames == null || frames.Length < 2) continue;
 
+            string actorName = !string.IsNullOrEmpty(record.cachedActorName)
+                ? record.cachedActorName
+                : alive ? record.gameObject.name : string.Empty;
+
             tracks.Add(new ACEReplayActorTrack
             {
                 actorId = actorId,
-                actorName = record.gameObject.name,
+                actorName = actorName,
                 firstFrameIndex = record.GetFirstFrameIndex(),
                 instantiated = record.IsInstantiated(),
                 deletedFrame = record.GetRecordDeletedFrame(),
                 frames = frames
             });
+          }
+          catch (Exception exception)
+          {
+              // One broken/destroyed record must not wedge the whole save.
+              Debug.LogWarning("[ACE Replay] Skipping record during export: " +
+                               exception.Message);
+          }
         }
 
         if (tracks.Count == 0)
@@ -230,6 +280,8 @@ public static class ACEReplayArchive
             duration = duration,
             actors = tracks.ToArray(),
             audioEvents = BuildAudioEvents(audioCaptures, captureElapsedTime,
+                duration, sampleInterval, frameCount),
+            fxEvents = BuildFxEvents(fxCaptures, captureElapsedTime,
                 duration, sampleInterval, frameCount)
         };
         return true;
@@ -271,7 +323,7 @@ public static class ACEReplayArchive
         ACEReplayClipData clip = new ACEReplayClipData
         {
             version = CurrentVersion,
-            title = "ACE Replay " + created.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+            title = "ACE Replay " + created.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff"),
             createdUtc = created.ToString("o"),
             sceneName = firstSegment.sceneName,
             sampleInterval = firstSegment.sampleInterval,
@@ -341,6 +393,44 @@ public static class ACEReplayArchive
                 pitch = capture.pitch,
                 spatialBlend = capture.spatialBlend,
                 maxDistance = capture.maxDistance
+            });
+        }
+
+        events.Sort((a, b) => a.frameIndex.CompareTo(b.frameIndex));
+        return events.ToArray();
+    }
+
+    private static ACEReplayFxEvent[] BuildFxEvents(
+        IList<ACEReplayFxCapture> captures, float captureElapsedTime,
+        float duration, float sampleInterval, int frameCount)
+    {
+        if (captures == null || captures.Count == 0 || frameCount < 1)
+            return Array.Empty<ACEReplayFxEvent>();
+
+        float clipStart = captureElapsedTime > duration + sampleInterval
+            ? captureElapsedTime - duration : 0f;
+        List<ACEReplayFxEvent> events = new List<ACEReplayFxEvent>(captures.Count);
+        for (int i = 0; i < captures.Count; i++)
+        {
+            ACEReplayFxCapture capture = captures[i];
+            if (capture == null || string.IsNullOrEmpty(capture.spriteName) ||
+                capture.elapsedTime < clipStart || capture.elapsedTime > captureElapsedTime + sampleInterval)
+                continue;
+
+            events.Add(new ACEReplayFxEvent
+            {
+                frameIndex = Mathf.Clamp(
+                    Mathf.RoundToInt((capture.elapsedTime - clipStart) / sampleInterval),
+                    0, frameCount - 1),
+                spriteName = capture.spriteName,
+                position = capture.position,
+                color = capture.color,
+                startScale = capture.startScale,
+                endScale = capture.endScale,
+                duration = capture.duration,
+                spin = capture.spin,
+                angle = capture.angle,
+                sortingOrder = capture.sortingOrder
             });
         }
 
@@ -507,7 +597,7 @@ public static class ACEReplayArchive
         Dictionary<string, ACEReplay.Record> recordsById =
             new Dictionary<string, ACEReplay.Record>(StringComparer.Ordinal);
         ACEReplay.Record[] sceneRecords = UnityEngine.Object.FindObjectsByType<ACEReplay.Record>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < sceneRecords.Length; i++)
         {
             ACEReplay.Record record = sceneRecords[i];
@@ -516,8 +606,12 @@ public static class ACEReplayArchive
             if (!string.IsNullOrEmpty(actorId) && !recordsById.ContainsKey(actorId))
                 recordsById.Add(actorId, record);
 
-            // Older archives included the root's runtime hierarchy index. Keep
-            // that identity as an import alias so existing .ace files still load.
+            // Older archives used raw sibling indices (or the root's index in
+            // the scene); keep both as aliases so existing .ace files load.
+            string previousActorId = PreviousStableActorId(record.transform);
+            if (!string.IsNullOrEmpty(previousActorId) && !recordsById.ContainsKey(previousActorId))
+                recordsById.Add(previousActorId, record);
+
             string legacyActorId = LegacyStableActorId(record.transform);
             if (!string.IsNullOrEmpty(legacyActorId) && !recordsById.ContainsKey(legacyActorId))
                 recordsById.Add(legacyActorId, record);
@@ -526,30 +620,539 @@ public static class ACEReplayArchive
         manager.EndCapture();
         manager.records.Clear();
         int imported = 0;
+        HashSet<ACEReplay.Record> importedRecords =
+            new HashSet<ACEReplay.Record>();
+        List<ACEReplayActorTrack> unmatchedTracks = new List<ACEReplayActorTrack>();
         ACEReplayActorTrack[] tracks = segment.actors ?? Array.Empty<ACEReplayActorTrack>();
         for (int i = 0; i < tracks.Length; i++)
         {
             ACEReplayActorTrack track = tracks[i];
-            if (track == null || string.IsNullOrEmpty(track.actorId) ||
-                track.frames == null || track.frames.Length < 2)
-                continue;
-            if (!recordsById.TryGetValue(track.actorId, out ACEReplay.Record record) || record == null)
+            if (!IsUsableTrack(track)) continue;
+
+            if (TryFindSceneRecord(track.actorId, recordsById, out ACEReplay.Record record))
             {
-                string stableLegacyId = RemoveLegacyRootIndex(track.actorId);
-                if (!recordsById.TryGetValue(stableLegacyId, out record) || record == null)
-                    continue;
+                if (!importedRecords.Add(record)) continue;
+                if (ImportTrack(record, track, manager)) imported++;
+                continue;
             }
 
-            record.Initialize();
-            record.ImportFrameData(track.frames, track.firstFrameIndex,
-                track.instantiated, track.deletedFrame);
-            manager.AddRecord(record);
-            imported++;
+            unmatchedTracks.Add(track);
+        }
+
+        if (unmatchedTracks.Count == 0) return PruneEmptyRecords(manager, imported);
+
+        // Runtime-spawned actors that do not exist in a fresh scene arrive as
+        // a root track plus child tracks (for example CrystalFrog roots and
+        // their Model/Animator children). Group them by their root hierarchy
+        // id, recreate the root prefab once, then bind every child track by
+        // its relative hierarchy path. Previously child tracks were treated as
+        // independent actors, failed the Resources lookup and vanished.
+        Dictionary<string, List<ACEReplayActorTrack>> groups =
+            new Dictionary<string, List<ACEReplayActorTrack>>(StringComparer.Ordinal);
+        List<string> groupOrder = new List<string>();
+        for (int i = 0; i < unmatchedTracks.Count; i++)
+        {
+            ACEReplayActorTrack track = unmatchedTracks[i];
+            SplitActorHierarchyId(track.actorId, out string rootId, out _);
+            if (string.IsNullOrEmpty(rootId)) rootId = track.actorId;
+            if (!groups.TryGetValue(rootId, out List<ACEReplayActorTrack> group))
+            {
+                group = new List<ACEReplayActorTrack>();
+                groups.Add(rootId, group);
+                groupOrder.Add(rootId);
+            }
+            group.Add(track);
+        }
+
+        for (int i = 0; i < groupOrder.Count; i++)
+        {
+            string rootId = groupOrder[i];
+            List<ACEReplayActorTrack> group = groups[rootId];
+            Transform rootTransform = null;
+            if (TryFindSceneRecord(rootId, recordsById, out ACEReplay.Record rootRecord) &&
+                rootRecord != null)
+                rootTransform = rootRecord.transform;
+
+            if (rootTransform == null)
+            {
+                ACEReplayActorTrack rootTrack = FindRootTrack(group);
+                GameObject actor = InstantiateRuntimeActor(rootTrack, rootId, manager);
+                if (actor == null) continue;
+                rootTransform = actor.transform;
+            }
+
+            Dictionary<string, Transform> paths =
+                CollectHierarchyRelativePaths(rootTransform);
+            for (int j = 0; j < group.Count; j++)
+            {
+                ACEReplayActorTrack track = group[j];
+                SplitActorHierarchyId(track.actorId, out _, out string relativePath);
+                Transform target = null;
+                if (string.IsNullOrEmpty(relativePath))
+                {
+                    target = rootTransform;
+                }
+                else if (!paths.TryGetValue(relativePath, out target) || target == null)
+                {
+                    target = FindByLegacyRelativePath(rootTransform, relativePath);
+                }
+                if (target == null) continue;
+
+                ACEReplay.Record record = EnsurePlaybackRecord(target, manager);
+                if (record == null || !importedRecords.Add(record)) continue;
+                if (ImportTrack(record, track, manager)) imported++;
+            }
+        }
+        return PruneEmptyRecords(manager, imported);
+    }
+
+    /// <summary>
+    /// Drops records that were auto-created while instantiating playback actors
+    /// but have no archived frames. They must never linger in manager.records
+    /// or act as phantom spawn hierarchies during replay.
+    /// </summary>
+    private static int PruneEmptyRecords(ACEReplay.ReplayManager manager, int imported)
+    {
+        if (manager == null) return imported;
+        for (int i = manager.records.Count - 1; i >= 0; i--)
+        {
+            ACEReplay.Record record = manager.records[i];
+            if (ReferenceEquals(record, null) || record == null ||
+                record.GetLength() < 2)
+                manager.records.RemoveAt(i);
         }
         return imported;
     }
 
+    private static bool IsUsableTrack(ACEReplayActorTrack track)
+    {
+        return track != null && !string.IsNullOrEmpty(track.actorId) &&
+               track.frames != null && track.frames.Length >= 2;
+    }
+
+    private static bool TryFindSceneRecord(string actorId,
+        Dictionary<string, ACEReplay.Record> recordsById,
+        out ACEReplay.Record record)
+    {
+        record = null;
+        if (string.IsNullOrEmpty(actorId)) return false;
+        if (recordsById.TryGetValue(actorId, out record) && record != null) return true;
+        string stableLegacyId = RemoveLegacyRootIndex(actorId);
+        if (!string.Equals(stableLegacyId, actorId, StringComparison.Ordinal) &&
+            recordsById.TryGetValue(stableLegacyId, out record) && record != null)
+            return true;
+        record = null;
+        return false;
+    }
+
+    private static ACEReplay.Record EnsurePlaybackRecord(Transform target,
+        ACEReplay.ReplayManager manager)
+    {
+        if (target == null) return null;
+        ACEReplay.Record record = target.GetComponent<ACEReplay.Record>();
+        if (record == null) record = target.gameObject.AddComponent<ACEReplay.Record>();
+        record.replay = manager;
+        return record;
+    }
+
+    private static bool ImportTrack(ACEReplay.Record record, ACEReplayActorTrack track,
+        ACEReplay.ReplayManager manager)
+    {
+        if (record == null || !IsUsableTrack(track)) return false;
+        record.replay = manager;
+        record.Initialize();
+        record.ImportFrameData(track.frames, track.firstFrameIndex,
+            track.instantiated, track.deletedFrame);
+        manager.AddRecord(record);
+        return true;
+    }
+
+    private static ACEReplayActorTrack FindRootTrack(List<ACEReplayActorTrack> group)
+    {
+        if (group == null) return null;
+        for (int i = 0; i < group.Count; i++)
+        {
+            SplitActorHierarchyId(group[i].actorId, out _, out string relativePath);
+            if (string.IsNullOrEmpty(relativePath)) return group[i];
+        }
+        return null;
+    }
+
+    private static void SplitActorHierarchyId(string actorId, out string rootId,
+        out string relativePath)
+    {
+        rootId = actorId ?? string.Empty;
+        relativePath = string.Empty;
+        if (string.IsNullOrEmpty(actorId)) return;
+
+        int sceneSeparator = actorId.IndexOf("::", StringComparison.Ordinal);
+        int searchStart = sceneSeparator >= 0 ? sceneSeparator + 2 : 0;
+        int slash = actorId.IndexOf('/', searchStart);
+        if (slash < 0) return;
+        rootId = actorId.Substring(0, slash);
+        relativePath = actorId.Substring(slash);
+    }
+
+    private static Dictionary<string, Transform> CollectHierarchyRelativePaths(
+        Transform root)
+    {
+        Dictionary<string, Transform> result =
+            new Dictionary<string, Transform>(StringComparer.Ordinal);
+        if (root == null) return result;
+        result[""] = root;
+        Transform[] children = root.GetComponentsInChildren<Transform>(true);
+        for (int i = 0; i < children.Length; i++)
+        {
+            Transform child = children[i];
+            if (child == null || child == root) continue;
+            string path = RelativePathFromRoot(child, root);
+            if (!string.IsNullOrEmpty(path) && !result.ContainsKey(path))
+                result.Add(path, child);
+        }
+        return result;
+    }
+
+    private static string RelativePathFromRoot(Transform target, Transform root)
+    {
+        if (target == null || root == null || target == root) return string.Empty;
+        List<Transform> chain = new List<Transform>();
+        Transform cursor = target;
+        while (cursor != null && cursor != root)
+        {
+            chain.Add(cursor);
+            cursor = cursor.parent;
+        }
+        if (cursor != root) return string.Empty;
+
+        StringBuilder builder = new StringBuilder(96);
+        for (int i = chain.Count - 1; i >= 0; i--)
+        {
+            Transform part = chain[i];
+            builder.Append('/').Append(Sanitize(part.name)).Append('#')
+                .Append(SameNameOrdinal(part));
+        }
+        return builder.ToString();
+    }
+
+    private static Transform FindByLegacyRelativePath(Transform root, string relativePath)
+    {
+        if (root == null || string.IsNullOrEmpty(relativePath)) return null;
+        string[] parts = relativePath.Split(new[] { '/' },
+            StringSplitOptions.RemoveEmptyEntries);
+        Transform cursor = root;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string part = parts[i];
+            int colon = part.IndexOf(':');
+            if (colon <= 0) return null;
+            if (!int.TryParse(part.Substring(0, colon), out int childIndex)) return null;
+            if (childIndex < 0 || childIndex >= cursor.childCount) return null;
+            Transform child = cursor.GetChild(childIndex);
+            string expectedName = part.Substring(colon + 1);
+            if (Sanitize(child.name) != expectedName)
+            {
+                Transform named = null;
+                for (int c = 0; c < cursor.childCount; c++)
+                {
+                    Transform candidate = cursor.GetChild(c);
+                    if (Sanitize(candidate.name) == expectedName)
+                    {
+                        named = candidate;
+                        break;
+                    }
+                }
+                if (named == null) return null;
+                child = named;
+            }
+            cursor = child;
+        }
+        return cursor;
+    }
+
+    private static GameObject InstantiateRuntimeActor(ACEReplayActorTrack rootTrack,
+        string rootId, ACEReplay.ReplayManager manager)
+    {
+        string cleanName = rootTrack != null ? CleanActorName(rootTrack.actorName) : string.Empty;
+        if (string.IsNullOrEmpty(cleanName))
+            cleanName = CleanActorName(RootActorNameFromId(rootId));
+        if (string.IsNullOrEmpty(cleanName)) return null;
+
+        GameObject actor = null;
+        if (cleanName == "LoveShardDrop")
+        {
+            GameObject template = LoveShardPickup.Template;
+            if (template == null) return null;
+            actor = UnityEngine.Object.Instantiate(template);
+            actor.name = cleanName;
+            if (template.transform.parent != null)
+                actor.transform.SetParent(template.transform.parent, false);
+            actor.SetActive(true);
+        }
+        else
+        {
+            GameObject prefab = Resources.Load<GameObject>("ReplayActors/" + cleanName);
+            if (prefab == null) return null;
+            actor = UnityEngine.Object.Instantiate(prefab);
+            actor.name = cleanName;
+            if (cleanName == "Shockwave" && rootTrack != null)
+                SetupPlaybackShockwaveVisual(actor, rootTrack);
+        }
+
+        EnsurePlaybackActorVisibility(actor, cleanName);
+        EnsurePlaybackRecord(actor.transform, manager);
+        return actor;
+    }
+
+    private static readonly HashSet<string> PlaybackProjectileNames =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "AcidProjectile",
+            "FrisbeeProjectile",
+            "HammerProjectile",
+            "KnifeProjectile",
+            "ScytheProjectile",
+            "SwordProjectile"
+        };
+
+    /// <summary>
+    /// Runtime-spawned thrown weapons are recreated from Resources/ReplayActors
+    /// prefabs and only driven by transform frames. Make sure their authored
+    /// meshes really render on the replay camera (renderers enabled, no stale
+    /// culling flag, supported material) and add a small visible fallback if a
+    /// prefab has no usable renderer at all, so a flying bottle/knife can never
+    /// be invisible while its FX/cloud still appear.
+    /// </summary>
+    private static void EnsurePlaybackActorVisibility(GameObject actor, string cleanName)
+    {
+        if (actor == null || string.IsNullOrEmpty(cleanName)) return;
+        if (!PlaybackProjectileNames.Contains(cleanName) &&
+            !cleanName.EndsWith("Projectile", StringComparison.Ordinal))
+            return;
+
+        if (!actor.activeSelf) actor.SetActive(true);
+
+        Renderer[] renderers = actor.GetComponentsInChildren<Renderer>(true);
+        bool hasRenderable = false;
+        Bounds combined = new Bounds(actor.transform.position, Vector3.zero);
+        Material fallbackMaterial = null;
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            Renderer renderer = renderers[i];
+            if (renderer == null) continue;
+            if (renderer is ParticleSystemRenderer || renderer is TrailRenderer ||
+                renderer is LineRenderer)
+                continue;
+
+            renderer.forceRenderingOff = false;
+            renderer.enabled = true;
+
+            MeshRenderer meshRenderer = renderer as MeshRenderer;
+            if (meshRenderer != null)
+            {
+                Material[] materials = meshRenderer.sharedMaterials;
+                bool needsMaterial = materials == null || materials.Length == 0;
+                if (!needsMaterial)
+                {
+                    for (int m = 0; m < materials.Length; m++)
+                    {
+                        Material material = materials[m];
+                        if (material == null || material.shader == null ||
+                            !material.shader.isSupported)
+                        {
+                            needsMaterial = true;
+                            break;
+                        }
+                    }
+                }
+                if (needsMaterial)
+                {
+                    if (fallbackMaterial == null)
+                        fallbackMaterial = CreatePlaybackFallbackMaterial(cleanName);
+                    meshRenderer.sharedMaterial = fallbackMaterial;
+                }
+            }
+
+            Bounds bounds = renderer.bounds;
+            if (!hasRenderable)
+            {
+                combined = bounds;
+                hasRenderable = true;
+            }
+            else
+            {
+                combined.Encapsulate(bounds);
+            }
+        }
+
+        Vector3 size = combined.size;
+        float maxDimension = Mathf.Max(Mathf.Abs(size.x),
+            Mathf.Max(Mathf.Abs(size.y), Mathf.Abs(size.z)));
+        if (hasRenderable && maxDimension >= 0.05f) return;
+
+        // Last-resort visible marker so the projectile trajectory still reads
+        // even if a model prefab is missing/broken on this machine.
+        GameObject fallback = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        fallback.name = "PlaybackFallbackVisual";
+        Collider fallbackCollider = fallback.GetComponent<Collider>();
+        if (fallbackCollider != null)
+            UnityEngine.Object.Destroy(fallbackCollider);
+        fallback.transform.SetParent(actor.transform, false);
+        fallback.transform.localPosition = new Vector3(0f, 0.65f, 0f);
+        fallback.transform.localScale = new Vector3(0.45f, 0.6f, 0.45f);
+        MeshRenderer fallbackRenderer = fallback.GetComponent<MeshRenderer>();
+        if (fallbackRenderer != null)
+        {
+            if (fallbackMaterial == null)
+                fallbackMaterial = CreatePlaybackFallbackMaterial(cleanName);
+            fallbackRenderer.sharedMaterial = fallbackMaterial;
+            fallbackRenderer.forceRenderingOff = false;
+            fallbackRenderer.enabled = true;
+        }
+    }
+
+    private static Material CreatePlaybackFallbackMaterial(string actorName)
+    {
+        Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null) shader = Shader.Find("Universal Render Pipeline/Unlit");
+        if (shader == null) shader = Shader.Find("Sprites/Default");
+        if (shader == null) shader = Shader.Find("Standard");
+        if (shader == null) return null;
+        Material material = new Material(shader);
+        material.name = "ReplayFallback_" + actorName;
+        Color tint = string.Equals(actorName, "AcidProjectile", StringComparison.Ordinal)
+            ? new Color(0.55f, 1f, 0.35f, 1f)
+            : new Color(0.9f, 0.92f, 1f, 1f);
+        if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", tint);
+        if (material.HasProperty("_Color")) material.SetColor("_Color", tint);
+        material.color = tint;
+        return material;
+    }
+
+    private static string RootActorNameFromId(string rootId)
+    {
+        if (string.IsNullOrEmpty(rootId)) return string.Empty;
+        int sceneSeparator = rootId.IndexOf("::", StringComparison.Ordinal);
+        string segment = sceneSeparator >= 0
+            ? rootId.Substring(sceneSeparator + 2) : rootId;
+        int slash = segment.IndexOf('/');
+        if (slash >= 0) segment = segment.Substring(0, slash);
+        int suffix = segment.IndexOf('|');
+        if (suffix >= 0) segment = segment.Substring(0, suffix);
+        int hash = segment.LastIndexOf('#');
+        if (hash > 0) segment = segment.Substring(0, hash);
+        int colon = segment.IndexOf(':');
+        if (colon > 0)
+        {
+            bool onlyDigits = true;
+            for (int i = 0; i < colon; i++)
+                if (!char.IsDigit(segment[i])) { onlyDigits = false; break; }
+            if (onlyDigits) segment = segment.Substring(colon + 1);
+        }
+        return CleanActorName(segment);
+    }
+
+    private static string CleanActorName(string actorName)
+    {
+        if (string.IsNullOrEmpty(actorName)) return string.Empty;
+        string cleaned = actorName.Trim();
+        const string cloneSuffix = "(Clone)";
+        while (cleaned.EndsWith(cloneSuffix, StringComparison.Ordinal))
+            cleaned = cleaned.Substring(0, cleaned.Length - cloneSuffix.Length).Trim();
+        return cleaned;
+    }
+
+    /// <summary>Mirrors Shockwave.Initialize's visual swap for playback: hide
+    /// the authored quad and attach the slash sprite that grows/fades with
+    /// unscaled replay time.</summary>
+    private static void SetupPlaybackShockwaveVisual(GameObject root, ACEReplayActorTrack track)
+    {
+        MeshFilter[] filters = root.GetComponentsInChildren<MeshFilter>(true);
+        for (int i = 0; i < filters.Length; i++) filters[i].sharedMesh = null;
+        MeshRenderer[] meshes = root.GetComponentsInChildren<MeshRenderer>(true);
+        for (int i = 0; i < meshes.Length; i++) meshes[i].enabled = false;
+
+        ShockwaveVisual visual = root.GetComponentInChildren<ShockwaveVisual>(true);
+        if (visual == null)
+        {
+            GameObject visualObject = new GameObject("SlashVisual");
+            visualObject.transform.SetParent(root.transform, false);
+            visualObject.AddComponent<SpriteRenderer>();
+            visual = visualObject.AddComponent<ShockwaveVisual>();
+        }
+
+        Vector3 direction = Vector3.right;
+        if (track.frames != null && track.frames.Length > 1)
+        {
+            Vector3 delta = track.frames[1].position - track.frames[0].position;
+            delta.z = 0f;
+            if (delta.sqrMagnitude > 0.0001f) direction = delta.normalized;
+        }
+        visual.Initialize(direction, Color.white, 0f);
+    }
+
     public static string StableActorId(Transform target)
+    {
+        if (target == null) return string.Empty;
+        Scene scene = target.gameObject.scene;
+        if (!scene.IsValid()) return string.Empty;
+
+        List<Transform> chain = new List<Transform>();
+        Transform cursor = target;
+        while (cursor != null)
+        {
+            chain.Add(cursor);
+            cursor = cursor.parent;
+        }
+
+        // Index each node by its position among same-named siblings instead of
+        // the raw sibling index. Runtime weapons, effects and corpses added
+        // under a player/mob must not shift the identity of existing records;
+        // same-named siblings (shards, duplicate mobs) still stay distinct.
+        StringBuilder builder = new StringBuilder(128);
+        builder.Append(scene.name).Append("::");
+        Transform root = chain[chain.Count - 1];
+        builder.Append(Sanitize(root.name)).Append('#').Append(SameNameOrdinal(root));
+        for (int i = chain.Count - 2; i >= 0; i--)
+        {
+            Transform part = chain[i];
+            builder.Append('/').Append(Sanitize(part.name)).Append('#')
+                .Append(SameNameOrdinal(part));
+        }
+        return builder.ToString();
+    }
+
+    private static int SameNameOrdinal(Transform part)
+    {
+        if (part == null) return 0;
+        Transform parent = part.parent;
+        if (parent != null)
+        {
+            int index = part.GetSiblingIndex();
+            int ordinal = 0;
+            for (int i = 0; i < index; i++)
+            {
+                if (parent.GetChild(i).name == part.name) ordinal++;
+            }
+            return ordinal;
+        }
+
+        // Scene roots have no parent; count same-named roots in scene order so
+        // two root objects with the same name (for example both MechaLove
+        // instances) still get distinct, sibling-order-independent ids.
+        Scene scene = part.gameObject.scene;
+        if (!scene.IsValid()) return part.GetSiblingIndex();
+        GameObject[] roots = scene.GetRootGameObjects();
+        int rootOrdinal = 0;
+        for (int i = 0; i < roots.Length; i++)
+        {
+            if (roots[i] == part.gameObject) break;
+            if (roots[i].name == part.name) rootOrdinal++;
+        }
+        return rootOrdinal;
+    }
+
+    /// <summary>Previous ID format (root name, raw sibling indices below it).</summary>
+    private static string PreviousStableActorId(Transform target)
     {
         if (target == null) return string.Empty;
         Scene scene = target.gameObject.scene;

@@ -87,6 +87,7 @@ public sealed class DeathSceneController : MonoBehaviour
     private bool ready;
     private bool pulling;
     private bool replayPlayback;
+    private int lastReplayFrame = -1;
 
     private float darkTurnTimer;
 
@@ -808,11 +809,16 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private void Update()
     {
-        if (!ready || replayPlayback) return;
+        if (!ready) return;
+        if (replayPlayback)
+        {
+            UpdateReplayWorld();
+            return;
+        }
 
         UpdateTimeScale();
-        AnimatePlatforms();
-        RevealGallery();
+        AnimatePlatforms(Time.deltaTime);
+        RevealGallery(Time.deltaTime);
         FollowDarkness();
 
         if (introRunning)
@@ -840,9 +846,33 @@ public sealed class DeathSceneController : MonoBehaviour
         }
     }
 
-    private void AnimatePlatforms()
+    /// <summary>
+    /// The death walk is driven by replay frames instead of live gameplay, but
+    /// its platforms are generated at runtime and are not part of the archive.
+    /// Keep animating them on replay time so the walkway still rises under the
+    /// recorded player; otherwise every platform stays hidden under the void.
+    /// </summary>
+    private void UpdateReplayWorld()
     {
-        float playerX = love.Position.x;
+        if (!ACEReplayIntegration.IsPlaying) return;
+
+        int frame = ACEReplayIntegration.CurrentPlaybackFrameIndex;
+        float dt = Time.unscaledDeltaTime * ACEReplayIntegration.PlaybackSpeed;
+        float interval = Mathf.Max(0.01f, ACEReplayIntegration.PlaybackSampleInterval);
+        int expectedAdvance = Mathf.CeilToInt(dt / interval) + 2;
+        bool seeked = lastReplayFrame >= 0 &&
+            (frame < lastReplayFrame || frame > lastReplayFrame + expectedAdvance);
+        float step = seeked ? 100f : dt;
+
+        AnimatePlatforms(step);
+        RevealGallery(step);
+        FollowDarkness();
+        lastReplayFrame = frame;
+    }
+
+    private void AnimatePlatforms(float dt)
+    {
+        float playerX = love != null ? love.transform.position.x : 0f;
         float riseSeconds = HideDepth / PlatformRiseSpeed;
         float lookAhead = DeathRunMode.WalkSpeed * riseSeconds + PlatformSpacing;
         for (int i = 0; i < platforms.Count; i++)
@@ -855,7 +885,7 @@ public sealed class DeathSceneController : MonoBehaviour
                 playerX <= x + PlatformWidth * 0.5f +
                     (love.ActiveCollider != null ? love.ActiveCollider.bounds.extents.x : 0.5f) + 0.15f;
             float targetTop = shouldRise ? state.BaseTop : -HideDepth;
-            state.CurrentTop = Mathf.MoveTowards(state.CurrentTop, targetTop, PlatformRiseSpeed * Time.deltaTime);
+            state.CurrentTop = Mathf.MoveTowards(state.CurrentTop, targetTop, PlatformRiseSpeed * dt);
 
             Vector3 position = state.Transform.position;
             position.y = state.CurrentTop - PlatformHeight * 0.5f;
@@ -867,12 +897,11 @@ public sealed class DeathSceneController : MonoBehaviour
     /// Brings the death-painting gallery in as the player advances: every piece
     /// waits under the void until its x is close, then rises and scales in.
     /// </summary>
-    private void RevealGallery()
+    private void RevealGallery(float dt)
     {
         if (gallery.Count == 0) return;
 
-        float dt = Time.deltaTime;
-        float playerX = love.Position.x;
+        float playerX = love != null ? love.transform.position.x : 0f;
         for (int i = 0; i < gallery.Count; i++)
         {
             GalleryPiece piece = gallery[i];
@@ -894,7 +923,7 @@ public sealed class DeathSceneController : MonoBehaviour
         // The camera looks along +Z from z = -15. Keep the wall in front of it
         // and just behind the player in depth; the previous x - 47 offset put
         // the whole quad outside the camera frustum.
-        Vector3 player = love.Position;
+        Vector3 player = love != null ? love.transform.position : Vector3.zero;
         darkness.position = new Vector3(player.x - 1.5f, player.y + 2f, player.z + 2f);
     }
 

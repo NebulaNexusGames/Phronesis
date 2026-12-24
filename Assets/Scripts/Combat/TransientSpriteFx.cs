@@ -47,7 +47,11 @@ public class TransientSpriteFx : MonoBehaviour
 
     private void Update()
     {
-        float dt = Time.deltaTime;
+        // Gameplay time is frozen during replay playback; advance FX on the
+        // replay clock instead so recorded bursts still play out.
+        float dt = ReplayManager.IsPlaying
+            ? Time.unscaledDeltaTime * ACEReplayIntegration.PlaybackSpeed
+            : Time.deltaTime;
         age += dt;
         float t = Mathf.Clamp01(age / duration);
 

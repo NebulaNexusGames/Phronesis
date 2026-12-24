@@ -160,7 +160,7 @@ public static class GameAudio
 
     private static void Rescan()
     {
-        AudioSource[] all = Object.FindObjectsByType<AudioSource>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        AudioSource[] all = Object.FindObjectsByType<AudioSource>(FindObjectsInactive.Include);
 
         stale.Clear();
         foreach (KeyValuePair<AudioSource, SourceInfo> pair in sources)

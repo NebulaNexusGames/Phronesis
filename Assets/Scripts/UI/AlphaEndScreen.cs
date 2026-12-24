@@ -126,7 +126,7 @@ public class AlphaEndScreen : MonoBehaviour
 
     private static Canvas FindTitleCanvas()
     {
-        Canvas[] all = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        Canvas[] all = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include);
         for (int i = 0; i < all.Length; i++)
         {
             if (all[i] != null && all[i].name == "Canvas") return all[i];

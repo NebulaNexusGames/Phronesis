@@ -170,7 +170,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
         RenderSettings.reflectionIntensity = 0f;
 
         ReflectionProbe[] existing = FindObjectsByType<ReflectionProbe>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < existing.Length; i++)
         {
             if (existing[i] != null) existing[i].enabled = false;
@@ -178,7 +178,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
         HashSet<Material> seen = new HashSet<Material>();
         Renderer[] renderers = FindObjectsByType<Renderer>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < renderers.Length; i++)
         {
             Renderer renderer = renderers[i];
@@ -218,7 +218,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
     private void CollectOrCreateProbes()
     {
-        probes = FindObjectsByType<ReflectionProbe>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        probes = FindObjectsByType<ReflectionProbe>(FindObjectsInactive.Exclude);
         if (probes != null && probes.Length > 0) return;
 
         List<ReflectionProbe> created = new List<ReflectionProbe>();
@@ -301,7 +301,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
         Renderer[] renderers = root != null
             ? root.GetComponentsInChildren<Renderer>(true)
-            : FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            : FindObjectsByType<Renderer>(FindObjectsInactive.Include);
 
         for (int i = 0; i < renderers.Length; i++)
         {
@@ -392,7 +392,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
         if (cachedRenderers == null || Time.unscaledTime >= nextRendererRefresh)
         {
             cachedRenderers = FindObjectsByType<Renderer>(
-                FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+                FindObjectsInactive.Exclude);
             nextRendererRefresh = Time.unscaledTime + 3f;
         }
 

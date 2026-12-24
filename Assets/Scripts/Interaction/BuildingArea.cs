@@ -76,7 +76,7 @@ public class BuildingArea : MonoBehaviour
     internal static void PrepareReplayScene()
     {
         BuildingArea[] areas = Object.FindObjectsByType<BuildingArea>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
         for (int i = 0; i < areas.Length; i++)
         {
             BuildingArea area = areas[i];
@@ -458,7 +458,7 @@ internal static class BuildingDarkness
         Entries.Clear();
 
         Renderer[] renderers = Object.FindObjectsByType<Renderer>(
-            FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            FindObjectsInactive.Exclude);
 
         for (int i = 0; i < renderers.Length; i++)
         {

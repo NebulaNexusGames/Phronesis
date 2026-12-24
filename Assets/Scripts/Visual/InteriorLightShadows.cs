@@ -27,7 +27,7 @@ public static class InteriorLightShadows
     private static void Apply()
     {
         Light[] lights = Object.FindObjectsByType<Light>(
-            FindObjectsInactive.Include, FindObjectsSortMode.None);
+            FindObjectsInactive.Include);
 
         for (int i = 0; i < lights.Length; i++)
         {
