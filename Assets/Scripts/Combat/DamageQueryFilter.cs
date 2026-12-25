@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -36,5 +37,65 @@ public static class DamageQueryFilter
         halfExtents.z = SideViewHalfDepth;
         return Physics.OverlapBox(center, halfExtents, Quaternion.identity, ~0,
             QueryTriggerInteraction.Collide);
+    }
+
+    /// <summary>
+    /// Allocation-free variant of <see cref="OverlapSideView(Vector3,float)"/>.
+    /// The buffer is owned by the caller so nested queries cannot overwrite it.
+    /// Returns the number of valid entries written to <paramref name="buffer"/>.
+    /// </summary>
+    public static int OverlapSideView(Vector3 center, float radius, ref Collider[] buffer)
+    {
+        return OverlapSideView(center, new Vector3(radius, radius, SideViewHalfDepth), ref buffer);
+    }
+
+    /// <summary>Allocation-free variant of <see cref="OverlapSideView(Vector3,Vector3)"/>.</summary>
+    public static int OverlapSideView(Vector3 center, Vector3 halfExtents, ref Collider[] buffer)
+    {
+        halfExtents.z = SideViewHalfDepth;
+        return OverlapBoxNonAlloc(center, halfExtents, Quaternion.identity, ~0,
+            QueryTriggerInteraction.Collide, ref buffer);
+    }
+
+    /// <summary>
+    /// Reusable overlap query. Grows the caller-owned buffer when the scene has
+    /// more colliders than the current capacity, so no hits are ever truncated.
+    /// </summary>
+    public static int OverlapBoxNonAlloc(Vector3 center, Vector3 halfExtents,
+        Quaternion orientation, int layerMask, QueryTriggerInteraction query,
+        ref Collider[] buffer)
+    {
+        if (buffer == null || buffer.Length == 0) buffer = new Collider[16];
+        while (true)
+        {
+            int count = Physics.OverlapBoxNonAlloc(center, halfExtents, buffer,
+                orientation, layerMask, query);
+            if (count < buffer.Length) return count;
+            buffer = new Collider[buffer.Length * 2];
+        }
+    }
+
+    /// <summary>Reusable sphere overlap query with buffer growth on overflow.</summary>
+    public static int OverlapSphereNonAlloc(Vector3 position, float radius, int layerMask,
+        QueryTriggerInteraction query, ref Collider[] buffer)
+    {
+        if (buffer == null || buffer.Length == 0) buffer = new Collider[16];
+        while (true)
+        {
+            int count = Physics.OverlapSphereNonAlloc(position, radius, buffer,
+                layerMask, query);
+            if (count < buffer.Length) return count;
+            buffer = new Collider[buffer.Length * 2];
+        }
+    }
+
+    /// <summary>
+    /// Fills <paramref name="results"/> with the behaviours on the collider and
+    /// its parents. Avoids the per-call array allocation of GetComponentsInParent.
+    /// </summary>
+    public static void GetBehaviours(Collider collider, List<MonoBehaviour> results)
+    {
+        results.Clear();
+        if (collider != null) collider.GetComponentsInParent(false, results);
     }
 }

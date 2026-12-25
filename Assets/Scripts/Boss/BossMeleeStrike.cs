@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -19,6 +20,8 @@ public class BossMeleeStrike : ParryableProjectile
     private bool finished;
     private float windupTimer;
     private bool launched;
+    private Collider[] overlapBuffer;
+    private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
     /// <summary>
     /// Creates a telegraphed melee arc. The arc sits still (with its parry star
@@ -96,24 +99,24 @@ public class BossMeleeStrike : ParryableProjectile
     {
         if (finished) return;
 
-        Collider[] hits = Physics.OverlapBox(transform.position,
+        int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(transform.position,
             new Vector3(0.75f, 1.5f, 2.5f), Quaternion.identity, ~0,
-            QueryTriggerInteraction.Collide);
+            QueryTriggerInteraction.Collide, ref overlapBuffer);
 
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
+            Collider hit = overlapBuffer[i];
             if (hit == null || DamageQueryFilter.IsIgnored(hit)) continue;
             if (owner != null && (hit.gameObject == owner || hit.transform.IsChildOf(owner.transform))) continue;
 
-            MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
+            DamageQueryFilter.GetBehaviours(hit, behaviours);
 
             // A reflected arc belongs to the player now: it must pass through
             // Love on its way back to the boss instead of hurting the player.
             if (IsParried)
             {
                 bool playerCollider = false;
-                for (int b = 0; b < behaviours.Length; b++)
+                for (int b = 0; b < behaviours.Count; b++)
                 {
                     if (behaviours[b] is PlayerHealth)
                     {
@@ -124,7 +127,7 @@ public class BossMeleeStrike : ParryableProjectile
                 if (playerCollider) continue;
             }
 
-            for (int b = 0; b < behaviours.Length; b++)
+            for (int b = 0; b < behaviours.Count; b++)
             {
                 if (behaviours[b] is PlayerHealth player)
                 {

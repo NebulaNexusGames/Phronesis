@@ -25,15 +25,24 @@ public class AcidCloud : MonoBehaviour
     [SerializeField] [Range(0.2f, 1f)] private float opacityScale = 1f;
     [SerializeField] private bool playAmbientSound;
 
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    private static readonly int ColorId = Shader.PropertyToID("_Color");
+
     private float age;
     private float nextTick;
     private float planeZ;
     private Vector3 driftVelocity;
     private Vector3 initialScale;
     private MeshRenderer[] cloudRenderers;
+    private Material[] cloudMaterials;
     private Color[] baseColors;
+    private bool[] hasBaseColor;
+    private bool[] hasColor;
+    private float appliedAlpha = -1f;
+    private Collider[] overlapBuffer;
     private AudioSource ambientSource;
     private readonly HashSet<GameObject> damagedThisTick = new HashSet<GameObject>();
+    private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
     private void Awake()
     {
@@ -44,14 +53,23 @@ public class AcidCloud : MonoBehaviour
 
         // Runtime-only material instances: the prefab and its shared materials stay untouched.
         cloudRenderers = GetComponentsInChildren<MeshRenderer>(true);
+        cloudMaterials = new Material[cloudRenderers.Length];
         baseColors = new Color[cloudRenderers.Length];
+        hasBaseColor = new bool[cloudRenderers.Length];
+        hasColor = new bool[cloudRenderers.Length];
         for (int i = 0; i < cloudRenderers.Length; i++)
         {
             Material material = cloudRenderers[i].material;
-            Color color = MaterialColor(material);
+            cloudMaterials[i] = material;
+            bool baseFlag = material.HasProperty(BaseColorId);
+            bool colorFlag = material.HasProperty(ColorId);
+            hasBaseColor[i] = baseFlag;
+            hasColor[i] = colorFlag;
+            Color color = baseFlag ? material.GetColor(BaseColorId)
+                : (colorFlag ? material.GetColor(ColorId) : material.color);
             color.a *= opacityScale;
             baseColors[i] = color;
-            SetMaterialColor(material, color);
+            SetMaterialColor(i, color);
         }
 
         Vector2 direction = Random.insideUnitCircle;
@@ -105,11 +123,15 @@ public class AcidCloud : MonoBehaviour
         transform.localScale = initialScale * (1f + expansion * fade);
 
         float alpha = Mathf.Pow(1f - fade, 1.6f);
-        for (int i = 0; i < cloudRenderers.Length; i++)
+        if (alpha != appliedAlpha)
         {
-            Color color = baseColors[i];
-            color.a *= alpha;
-            SetMaterialColor(cloudRenderers[i].material, color);
+            appliedAlpha = alpha;
+            for (int i = 0; i < cloudRenderers.Length; i++)
+            {
+                Color color = baseColors[i];
+                color.a *= alpha;
+                SetMaterialColor(i, color);
+            }
         }
 
         if (Time.time >= nextTick)
@@ -128,18 +150,18 @@ public class AcidCloud : MonoBehaviour
     private void DamageOverlaps()
     {
         damagedThisTick.Clear();
-        Collider[] hits = DamageQueryFilter.OverlapSideView(transform.position, radius);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = DamageQueryFilter.OverlapSideView(transform.position, radius, ref overlapBuffer);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
-            if (DamageQueryFilter.IsIgnored(hit) || damagedThisTick.Contains(hit.gameObject)) continue;
+            Collider hit = overlapBuffer[i];
+            if (hit == null || DamageQueryFilter.IsIgnored(hit) || damagedThisTick.Contains(hit.gameObject)) continue;
 
-            MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
+            DamageQueryFilter.GetBehaviours(hit, behaviours);
 
             // Poison-immune actors (the boss) ignore the cloud completely: no tick
             // is spent on them, so the cloud can sit on its own thrower harmlessly.
             bool poisonImmune = false;
-            for (int j = 0; j < behaviours.Length; j++)
+            for (int j = 0; j < behaviours.Count; j++)
             {
                 if (behaviours[j] is IPoisonImmune)
                 {
@@ -151,7 +173,7 @@ public class AcidCloud : MonoBehaviour
 
             bool dealt = false;
 
-            for (int j = 0; j < behaviours.Length && !dealt; j++)
+            for (int j = 0; j < behaviours.Count && !dealt; j++)
             {
                 if (behaviours[j] is MobHealth mob)
                 {
@@ -159,7 +181,7 @@ public class AcidCloud : MonoBehaviour
                     dealt = true;
                 }
             }
-            for (int j = 0; j < behaviours.Length && !dealt; j++)
+            for (int j = 0; j < behaviours.Count && !dealt; j++)
             {
                 if (behaviours[j] is IDamageable damageable)
                 {
@@ -167,7 +189,7 @@ public class AcidCloud : MonoBehaviour
                     dealt = true;
                 }
             }
-            for (int j = 0; j < behaviours.Length && !dealt; j++)
+            for (int j = 0; j < behaviours.Count && !dealt; j++)
             {
                 if (behaviours[j] is PlayerHealth player)
                 {
@@ -180,16 +202,11 @@ public class AcidCloud : MonoBehaviour
         }
     }
 
-    private static Color MaterialColor(Material material)
+    private void SetMaterialColor(int index, Color color)
     {
-        if (material.HasProperty("_BaseColor")) return material.GetColor("_BaseColor");
-        if (material.HasProperty("_Color")) return material.GetColor("_Color");
-        return material.color;
-    }
-
-    private static void SetMaterialColor(Material material, Color color)
-    {
-        if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
-        if (material.HasProperty("_Color")) material.SetColor("_Color", color);
+        Material material = cloudMaterials[index];
+        if (material == null) return;
+        if (hasBaseColor[index]) material.SetColor(BaseColorId, color);
+        if (hasColor[index]) material.SetColor(ColorId, color);
     }
 }

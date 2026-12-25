@@ -55,12 +55,19 @@ public sealed class HudPresence : MonoBehaviour
 
     private PlayerInventory inventory;
     private Transform mainCanvas;
+    private Transform hudRoot;
+    private Transform loveShardRoot;
+    private Transform textRoot;
+    private float nextMainCanvasSearch;
     private float alpha;
     private float lastActivity;
     private float nextReplayCanvasScan;
     private bool revealPending = true;
     private bool cutsceneHidden;
     private bool replayHidden;
+    private float appliedAlpha = float.NaN;
+    private bool appliedInteractive;
+    private bool applyDirty = true;
 
     /// <summary>
     /// Forces the gameplay HUD to fade out for a cutscene (boss intro, bridge
@@ -143,15 +150,23 @@ public sealed class HudPresence : MonoBehaviour
         groupRoots.Clear();
         inventory = Object.FindAnyObjectByType<PlayerInventory>();
         mainCanvas = null;
+        hudRoot = null;
+        loveShardRoot = null;
+        textRoot = null;
+        nextMainCanvasSearch = 0f;
+        applyDirty = true;
 
         Canvas canvas = FindMainCanvas();
         if (canvas != null)
         {
             mainCanvas = canvas.transform;
-            AddGroup(mainCanvas.Find("HUD"));
-            AddGroup(mainCanvas.Find("LoveShardCounter"));
+            hudRoot = mainCanvas.Find("HUD");
+            loveShardRoot = mainCanvas.Find("LoveShardCounter");
             // Authored control hint placed directly on the canvas.
-            AddGroup(mainCanvas.Find("Text (TMP)"));
+            textRoot = mainCanvas.Find("Text (TMP)");
+            AddGroup(hudRoot);
+            AddGroup(loveShardRoot);
+            AddGroup(textRoot);
         }
 
         // Start hidden and reveal over the first second; when the scene has the
@@ -249,9 +264,9 @@ public sealed class HudPresence : MonoBehaviour
                 replayCanvasStates.RemoveAt(i);
                 continue;
             }
-            state.Group.alpha = 0f;
-            state.Group.blocksRaycasts = false;
-            state.Group.interactable = false;
+            if (state.Group.alpha != 0f) state.Group.alpha = 0f;
+            if (state.Group.blocksRaycasts) state.Group.blocksRaycasts = false;
+            if (state.Group.interactable) state.Group.interactable = false;
         }
 
         for (int i = replayHiddenObjects.Count - 1; i >= 0; i--)
@@ -318,6 +333,7 @@ public sealed class HudPresence : MonoBehaviour
         group.interactable = false;
         groups.Add(group);
         groupRoots.Add(root);
+        applyDirty = true;
     }
 
     private static Canvas FindMainCanvas()
@@ -396,6 +412,10 @@ public sealed class HudPresence : MonoBehaviour
     private void Apply()
     {
         bool interactive = alpha > 0.01f;
+        if (!applyDirty && alpha == appliedAlpha && interactive == appliedInteractive) return;
+        applyDirty = false;
+        appliedAlpha = alpha;
+        appliedInteractive = interactive;
         for (int i = 0; i < groups.Count; i++)
         {
             CanvasGroup group = groups[i];
@@ -415,11 +435,16 @@ public sealed class HudPresence : MonoBehaviour
             groupRoots.RemoveAt(i);
         }
 
-        if (mainCanvas == null)
-        {
-            Canvas canvas = FindMainCanvas();
-            if (canvas != null) mainCanvas = canvas.transform;
-        }
+        EnsureMainCanvas();
+    }
+
+    private void EnsureMainCanvas()
+    {
+        if (mainCanvas != null) return;
+        if (Time.unscaledTime < nextMainCanvasSearch) return;
+        nextMainCanvasSearch = Time.unscaledTime + 0.25f;
+        Canvas canvas = FindMainCanvas();
+        if (canvas != null) mainCanvas = canvas.transform;
     }
 
     /// <summary>
@@ -428,16 +453,22 @@ public sealed class HudPresence : MonoBehaviour
     /// </summary>
     private void RegisterLateGroups()
     {
-        if (mainCanvas == null)
-        {
-            Canvas canvas = FindMainCanvas();
-            if (canvas == null) return;
-            mainCanvas = canvas.transform;
-        }
+        EnsureMainCanvas();
+        if (mainCanvas == null) return;
 
-        AddGroupIfMissing(mainCanvas.Find("HUD"));
-        AddGroupIfMissing(mainCanvas.Find("LoveShardCounter"));
-        AddGroupIfMissing(mainCanvas.Find("Text (TMP)"));
+        RegisterLateGroup(ref hudRoot, "HUD");
+        RegisterLateGroup(ref loveShardRoot, "LoveShardCounter");
+        RegisterLateGroup(ref textRoot, "Text (TMP)");
+    }
+
+    private void RegisterLateGroup(ref Transform cached, string childName)
+    {
+        if (cached == null)
+        {
+            cached = mainCanvas.Find(childName);
+            if (cached == null) return;
+        }
+        AddGroupIfMissing(cached);
     }
 
     private void AddGroupIfMissing(Transform root)

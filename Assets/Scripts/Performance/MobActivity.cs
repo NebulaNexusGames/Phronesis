@@ -31,7 +31,7 @@ public static class MobActivity
     {
         public MonoBehaviour Behaviour;
         public Transform Transform;
-        public Renderer[] Renderers;
+        public readonly List<Renderer> Renderers = new List<Renderer>(16);
         public bool Hidden;
         public float VisibleUntil;
         public float NextRendererRefresh;
@@ -62,8 +62,7 @@ public static class MobActivity
             RefreshRenderers(entry, now);
             entry.Hidden = false;
             entry.VisibleUntil = now + RevealHoldSeconds;
-            if (entry.Renderers == null) continue;
-            for (int rendererIndex = 0; rendererIndex < entry.Renderers.Length; rendererIndex++)
+            for (int rendererIndex = 0; rendererIndex < entry.Renderers.Count; rendererIndex++)
             {
                 Renderer renderer = entry.Renderers[rendererIndex];
                 if (renderer != null) renderer.forceRenderingOff = false;
@@ -155,7 +154,7 @@ public static class MobActivity
 
             RefreshRenderers(entry, now);
 
-            if (entry.Renderers == null || entry.Renderers.Length == 0)
+            if (entry.Renderers.Count == 0)
             {
                 Show(entry, now);
                 continue;
@@ -183,17 +182,18 @@ public static class MobActivity
 
     private static void RefreshRenderers(Entry entry, float now)
     {
-        if (entry.Renderers != null && now < entry.NextRendererRefresh)
+        if (now < entry.NextRendererRefresh)
             return;
 
         entry.NextRendererRefresh = now + RendererRefreshInterval;
-        entry.Renderers = entry.Behaviour.GetComponentsInChildren<Renderer>(true);
+        entry.Renderers.Clear();
+        entry.Behaviour.GetComponentsInChildren(true, entry.Renderers);
 
         // A model part created at runtime (pupils, weapon) was not present when
         // the mob was hidden; carry the current visibility state over to it.
         if (entry.Hidden)
         {
-            for (int i = 0; i < entry.Renderers.Length; i++)
+            for (int i = 0; i < entry.Renderers.Count; i++)
             {
                 Renderer renderer = entry.Renderers[i];
                 if (renderer != null) renderer.forceRenderingOff = true;
@@ -206,7 +206,7 @@ public static class MobActivity
         bounds = new Bounds(entry.Transform.position, Vector3.one);
         bool found = false;
 
-        for (int i = 0; i < entry.Renderers.Length; i++)
+        for (int i = 0; i < entry.Renderers.Count; i++)
         {
             Renderer renderer = entry.Renderers[i];
             if (renderer == null) continue;
@@ -231,7 +231,7 @@ public static class MobActivity
         if (entry.Hidden == hidden) return;
         entry.Hidden = hidden;
 
-        for (int i = 0; i < entry.Renderers.Length; i++)
+        for (int i = 0; i < entry.Renderers.Count; i++)
         {
             Renderer renderer = entry.Renderers[i];
             if (renderer != null) renderer.forceRenderingOff = hidden;
@@ -241,7 +241,6 @@ public static class MobActivity
     private static void Show(Entry entry, float now)
     {
         entry.VisibleUntil = now + RevealHoldSeconds;
-        if (entry.Renderers == null) return;
         SetHidden(entry, false);
     }
 

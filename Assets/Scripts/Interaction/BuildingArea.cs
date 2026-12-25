@@ -547,6 +547,7 @@ internal static class BuildingDarkness
             if (entry.HasMetallic) Block.SetFloat("_Metallic", entry.Metallic * reflection);
             entry.Renderer.SetPropertyBlock(Block);
         }
+        if (Entries.Count > 0) LavaLampClock.NotifyExternalPropertyBlockWrite();
     }
 
     private static void RestoreAll()
@@ -563,6 +564,7 @@ internal static class BuildingDarkness
             Entry entry = Entries[i];
             if (entry.Renderer != null) entry.Renderer.SetPropertyBlock(entry.Original);
         }
+        if (Entries.Count > 0) LavaLampClock.NotifyExternalPropertyBlockWrite();
 
         Entries.Clear();
         appliedBrightness = 1f;
