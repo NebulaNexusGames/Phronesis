@@ -380,9 +380,12 @@ public class Corpse : MonoBehaviour
 
         animator.enabled = true;
         animator.speed = 1f;
+        animator.updateMode = AnimatorUpdateMode.Normal;
         // The corpse can lie outside the camera while the timer still has to run.
         animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
         animator.applyRootMotion = false;
+        AnimatorSafety.EnsureReady(animator);
+        AnimatorSafety.ResetTriggers(animator);
     }
 
     private void PlayState(string stateName)
@@ -390,8 +393,9 @@ public class Corpse : MonoBehaviour
         if (animator == null || string.IsNullOrEmpty(stateName)) return;
         if (animator.runtimeAnimatorController == null) return;
 
-        animator.Play(stateName, 0, 0f);
-        animator.Update(0f);
+        // Direct corpse states have no transitions; reset stale one-shots so an
+        // AnyState trigger cannot interrupt DeathCorpse/CorpseIdle/CorpseRevive.
+        AnimatorSafety.Play(animator, stateName);
     }
 
     private void ShowIdle()
@@ -442,9 +446,37 @@ public class Corpse : MonoBehaviour
     private void OnEnable()
     {
         ReplayManager.RegisterCommandReplayActor(transform);
-        // A scene-authored corpse can be enabled directly; a runtime-added one
-        // gets this after AddComponent. Never restart BeginFall mid-spit.
-        if (!falling && spitTimer <= 0f) BeginFall();
+        if (animator == null) animator = GetComponent<Animator>();
+        if (animator != null)
+        {
+            AnimatorSafety.EnsureReady(animator);
+            AnimatorSafety.ResetTriggers(animator);
+        }
+
+        // Re-apply the corpse's current visual state; a disabled rig must not
+        // resume from a bind pose or a stale replay clip. A scene-authored
+        // corpse enabled directly starts its drop as before.
+        if (revivePlaying)
+        {
+            PlayState(reviveState);
+            return;
+        }
+        if (corpseIdle)
+        {
+            PlayState(idleState);
+            return;
+        }
+        if (spitTimer > 0f || falling)
+        {
+            if (animator != null) PlayState(deathState);
+            return;
+        }
+        BeginFall();
+    }
+
+    private void OnDisable()
+    {
+        resnapTimer = 0f;
     }
 
     private void Update()

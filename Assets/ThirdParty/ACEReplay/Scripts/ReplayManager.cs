@@ -280,8 +280,34 @@ public class ReplayManager : MonoBehaviour
         // callback. Never let an interrupted replay leave the entire game frozen.
         if (!isReplayMode) return;
         isReplayMode = false;
+        RestoreManagedRuntimeStateOnDestroy();
         RestoreWorldTimeScale();
         ReplayFinished?.Invoke();
+    }
+
+    private void RestoreManagedRuntimeStateOnDestroy()
+    {
+        for (int i = 0; i < records.Count; i++)
+            RestoreRecordOnDestroy(records[i]);
+        for (int i = 0; i < DeletedPool.Count; i++)
+        {
+            GameObject go = DeletedPool[i];
+            if (go == null) continue;
+            RestoreRecordOnDestroy(go.GetComponent<Record>());
+        }
+    }
+
+    private static void RestoreRecordOnDestroy(Record record)
+    {
+        if (ReferenceEquals(record, null) || record == null) return;
+        try
+        {
+            record.RestoreRuntimeState();
+        }
+        catch (System.Exception)
+        {
+            // Scene objects may already be torn down with the manager.
+        }
     }
 
     /// <summary>Connects a project-owned timeline and panel to ACE playback.</summary>
@@ -1185,6 +1211,7 @@ public class ReplayManager : MonoBehaviour
 
             record.SetKinematic(true);
             record.ManageScripts(false);
+            record.BeginReplayAnimator();
             AudioSource recordedAudio = record.GetAudioSource();
             if (recordedAudio != null) recordedAudio.Stop();
             ParticleSystem particle = record.GetParticle();
@@ -1217,20 +1244,16 @@ public class ReplayManager : MonoBehaviour
             if (record == null) continue;
 
             int lastIndex = record.GetLength() - 1;
-            record.SetKinematic(false);
-            record.ManageScripts(true);
             AudioSource replayAudio = record.GetAudioSource();
             if (replayAudio != null) replayAudio.Stop();
+
+            // Apply the final archived pose while gameplay scripts are still
+            // disabled and the body is kinematic; then release physics, restore
+            // the scripts and hand the Animator back with its saved settings.
+            Frame lastFrame = lastIndex >= 0 ? record.GetFrameAtIndex(lastIndex) : null;
             if (lastIndex >= 0)
             {
                 SetTransforms(record, lastIndex);
-                Frame lastFrame = record.GetFrameAtIndex(lastIndex);
-                Rigidbody rb = record.GetRigidbody();
-                if (rb != null && lastFrame != null)
-                {
-                    rb.linearVelocity = lastFrame.GetRBVelocity();
-                    rb.angularVelocity = lastFrame.GetRBAngularVelocity();
-                }
 
                 ParticleSystem particle = record.GetParticle();
                 if (particle != null)
@@ -1243,6 +1266,19 @@ public class ReplayManager : MonoBehaviour
                     }
                 }
             }
+
+            record.SetKinematic(false);
+            if (lastIndex >= 0)
+            {
+                Rigidbody rb = record.GetRigidbody();
+                if (rb != null && lastFrame != null)
+                {
+                    rb.linearVelocity = lastFrame.GetRBVelocity();
+                    rb.angularVelocity = lastFrame.GetRBAngularVelocity();
+                }
+            }
+
+            record.ManageScripts(true);
             record.ClearFrameList();
         }
 
@@ -1387,6 +1423,7 @@ public class ReplayManager : MonoBehaviour
             if (record == null) continue;
             record.SetKinematic(true);
             record.ManageScripts(false);
+            record.BeginReplayAnimator();
             AudioSource source = record.GetAudioSource();
             if (source != null) source.Stop();
         }
@@ -1433,12 +1470,17 @@ public class ReplayManager : MonoBehaviour
 
             int localIndex = Mathf.Clamp(frameIndex - record.GetFirstFrameIndex(),
                 0, Mathf.Max(0, record.GetLength() - 1));
+            Frame frame = record.GetFrameAtIndex(localIndex);
+            bool activeInReplay = IsRecordActiveInReplay(record, frameIndex);
+
+            // Leave the rig on the exact timeline sample before gameplay resumes.
+            if (activeInReplay && record.GetLength() > 0 && record.GetGameObject() != null)
+                SetTransforms(record, localIndex);
+
             record.SetKinematic(false);
-            record.ManageScripts(true);
 
             Rigidbody body = record.GetRigidbody();
-            Frame frame = record.GetFrameAtIndex(localIndex);
-            if (body != null && frame != null && IsRecordActiveInReplay(record, frameIndex))
+            if (body != null && frame != null && activeInReplay)
             {
                 body.linearVelocity = frame.GetRBVelocity();
                 body.angularVelocity = frame.GetRBAngularVelocity();
@@ -1449,8 +1491,12 @@ public class ReplayManager : MonoBehaviour
                 DeletedPool.Remove(record.GetDeletedGO());
 
             if (record.IsInstantiated() && frameIndex < record.GetFirstFrameIndex())
-                DestroyRecordedGO(record.GetGameObject());
+            {
+                GameObject go = record.GetGameObject();
+                if (go != null) DestroyRecordedGO(go);
+            }
 
+            record.ManageScripts(true);
             record.ClearFrameList();
         }
 

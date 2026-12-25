@@ -3526,7 +3526,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         petTimer = petDuration;
 
         if (characterAnimator != null)
-            characterAnimator.SetTrigger(petTrigger);
+            AnimatorSafety.SetTrigger(characterAnimator, petTrigger, true);
 
         return true;
     }

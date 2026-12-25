@@ -174,8 +174,15 @@ public sealed class DeathSceneController : MonoBehaviour
         replayPlayback = true;
         introRunning = false;
         pulling = false;
+        darkTurnTimer = 0f;
+        appliedDeathTimeScale = 1f;
         StopAllCoroutines();
         if (follow != null) follow.enabled = false;
+        if (deathPlayerAnimator != null)
+        {
+            AnimatorSafety.EnsureReady(deathPlayerAnimator);
+            deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
+        }
     }
 
     private void PrepareWorld()
@@ -774,10 +781,12 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private void UpdateTimeScale()
     {
-        // Pause, photo mode and the shield's parry freeze own their time scale.
-        // Otherwise Shift speeds the world while the scripted pull stays at
-        // normal speed and cannot be skipped.
-        if (GameFlow.Paused || GameFlow.PhotoMode || PlayerShield.WorldFrozen) return;
+        // Pause, photo mode, replay and the shield's parry freeze own their time
+        // scale. Otherwise Shift speeds the world while the scripted pull stays
+        // at normal speed and cannot be skipped.
+        if (ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+            PlayerShield.WorldFrozen)
+            return;
 
         float targetScale = !pulling && ShiftHeld() ? FastTimeScale : 1f;
         SetWorldTimeScale(targetScale);
@@ -785,6 +794,7 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private void SetWorldTimeScale(float scale)
     {
+        if (ReplayManager.IsPlaying) return;
         scale = Mathf.Max(0.01f, scale);
         if (!Mathf.Approximately(appliedDeathTimeScale, scale))
         {
@@ -1070,9 +1080,14 @@ public sealed class DeathSceneController : MonoBehaviour
     private void OnDestroy()
     {
         DeathRunMode.Active = false;
-        Time.timeScale = 1f;
-        if (deathPlayerAnimator != null)
-            deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
+        // Replay owns the world clock while it is active; ACE restores that
+        // scale itself when its manager or scene is torn down.
+        if (!ReplayManager.IsPlaying)
+        {
+            Time.timeScale = 1f;
+            if (deathPlayerAnimator != null)
+                deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
+        }
         for (int i = 0; i < ownedMaterials.Count; i++)
             if (ownedMaterials[i] != null) Destroy(ownedMaterials[i]);
         if (darknessTexture != null) Destroy(darknessTexture);

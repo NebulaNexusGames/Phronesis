@@ -78,6 +78,31 @@ public class MergeController : MonoBehaviour
         ResolveReferences();
     }
 
+    private void OnEnable()
+    {
+        CancelPendingTransition();
+    }
+
+    private void OnDisable()
+    {
+        // Disabling mid-Merge/UnMerge (replay entry or scene teardown) must not
+        // leave the party locked in transition or holding a direct merge pose.
+        CancelPendingTransition();
+    }
+
+    private void CancelPendingTransition()
+    {
+        if (transition == Transition.None) return;
+        transition = Transition.None;
+        transitionTimer = 0f;
+        if (love != null)
+        {
+            EndMergeOn(love);
+            love.attackMoveLock = 0f;
+            love.attackFacingLock = 0f;
+        }
+    }
+
     private void Start()
     {
         Instance = this;
@@ -134,6 +159,8 @@ public class MergeController : MonoBehaviour
 
     private void Update()
     {
+        if (ReplayManager.IsPlaying) return;
+
         // Cache where Love stands while it is active. The moment it hides for a
         // split, the halves' own transforms are stale again, so anything that
         // activates a half without an explicit teleport (the frog's capture
@@ -410,5 +437,11 @@ public class MergeController : MonoBehaviour
         transition = Transition.None;
         transitionTimer = 0f;
         ApplyState(merged);
+        if (love != null)
+        {
+            EndMergeOn(love);
+            love.attackMoveLock = 0f;
+            love.attackFacingLock = 0f;
+        }
     }
 }
