@@ -112,6 +112,55 @@ public class WeaponBehaviour : MonoBehaviour
     {
         charging = false;
         holdTime = 0f;
+        if (definition != null && definition.kind == WeaponKind.Hammer)
+            CancelHammerSlam();
+    }
+
+    private void OnEnable()
+    {
+        ResetTransientActions(false);
+    }
+
+    private void OnDisable()
+    {
+        // Hiding the merged body (split/death) or disabling the controller must
+        // not keep a hammer chain or thrown-weapon timer alive to resume later.
+        ResetTransientActions(true);
+    }
+
+    private void ResetTransientActions(bool endHammerPose)
+    {
+        charging = false;
+        holdTime = 0f;
+        pendingThrow = false;
+        pendingThrowTimer = 0f;
+        pendingHeldModel = null;
+        pendingHeldSeen = false;
+        knifeDashActive = false;
+        knifeDashAge = 0f;
+        knifeTargets.Clear();
+        if (endHammerPose) StopKnifeTrail();
+
+        bool hadHammer = hammerSlamActive || hammerStage != HammerStage.None ||
+                         hammerStageTimer > 0f;
+        hammerSlamActive = false;
+        hammerCharge = 0f;
+        hammerStage = HammerStage.None;
+        hammerStageTimer = 0f;
+        if (hadHammer && endHammerPose && playerAnimator != null)
+            playerAnimator.EndHammerPose();
+    }
+
+    private void CancelHammerSlam()
+    {
+        if (!hammerSlamActive && hammerStage == HammerStage.None &&
+            hammerStageTimer <= 0f)
+            return;
+        hammerSlamActive = false;
+        hammerCharge = 0f;
+        hammerStage = HammerStage.None;
+        hammerStageTimer = 0f;
+        if (playerAnimator != null) playerAnimator.CancelHammerFall();
     }
 
     /// <summary>
@@ -498,23 +547,40 @@ public class WeaponBehaviour : MonoBehaviour
 
     private void BeginHammerSlam()
     {
-        hammerSlamActive = body != null;
+        if (body == null)
+        {
+            hammerSlamActive = false;
+            hammerCharge = 0f;
+            hammerStage = HammerStage.None;
+            hammerStageTimer = 0f;
+            return;
+        }
+
+        hammerSlamActive = true;
         hammerCharge = Mathf.Max(1f, definition.damage);
         hammerStage = HammerStage.Start;
         hammerStageTimer = 0f;
 
-        if (hammerSlamActive && playerAnimator != null)
+        if (playerAnimator != null)
         {
             playerAnimator.LockAnimationFor(HammerAnimationLength());
             playerAnimator.PlayHammerStart();
         }
-        if (body != null && definition.hammerJump)
+        if (definition.hammerJump)
             body.Jump(Mathf.Max(0f, definition.hammerJumpVelocity));
     }
 
     private void TickHammerSlam(float deltaTime)
     {
-        if (body == null) return;
+        if (body == null)
+        {
+            hammerSlamActive = false;
+            hammerCharge = 0f;
+            hammerStage = HammerStage.None;
+            hammerStageTimer = 0f;
+            if (playerAnimator != null) playerAnimator.EndHammerPose();
+            return;
+        }
         hammerStageTimer += deltaTime;
 
         switch (hammerStage)
@@ -545,7 +611,12 @@ public class WeaponBehaviour : MonoBehaviour
 
             case HammerStage.Attack:
                 if (hammerStageTimer >= definition.hammerAttackDuration)
+                {
                     hammerSlamActive = false;
+                    hammerStage = HammerStage.None;
+                    hammerStageTimer = 0f;
+                    if (playerAnimator != null) playerAnimator.EndHammerPose();
+                }
                 break;
         }
     }

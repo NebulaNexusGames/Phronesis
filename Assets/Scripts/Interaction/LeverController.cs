@@ -81,11 +81,22 @@ public class LeverController : MonoBehaviour, IPuzzleActivator, IInteractionProm
     private void OnEnable()
     {
         InteractionPromptManager.Register(this);
+        if (animator == null) animator = GetComponentInChildren<Animator>(true);
+        if (animator != null) AnimatorSafety.EnsureReady(animator);
+        // Re-enabling after replay or a mid-transition disable resumes on the
+        // static Idle/IdleActive pose instead of a stuck one-shot state.
+        transitionTimer = 0f;
+        idleAfterTransition = null;
+        currentState = null;
+        PlayState(IsActive ? idleActiveState : idleState);
     }
 
     private void OnDisable()
     {
         InteractionPromptManager.Unregister(this);
+        transitionTimer = 0f;
+        idleAfterTransition = null;
+        currentState = null;
     }
 
     public bool IsPromptBodyInRange(CharacterBody body)
@@ -225,27 +236,35 @@ public class LeverController : MonoBehaviour, IPuzzleActivator, IInteractionProm
             // current pose instead.
             return;
         }
+        if (!AnimatorSafety.Play(animator, resolved)) return;
         currentState = state;
-        animator.Play(resolved, 0, 0f);
     }
 
     private string ResolveState(string state)
     {
         if (animator == null || animator.runtimeAnimatorController == null) return state;
+        if (!AnimatorSafety.EnsureReady(animator)) return null;
 
         // Ask the animator for a real state, not for a clip: several levers have
         // a clip called "ActiveIdle" but the state is named "IdleActive", and
         // Animator.Play only accepts state names.
-        if (animator.HasState(0, Animator.StringToHash(state))) return state;
+        if (HasState(state)) return state;
 
         // Authored levers use either "IdleActive" or "ActiveIdle"; the castle
         // lever has the latter clip while the field default is the former state.
         if (state == "IdleActive" || state == "ActiveIdle")
         {
             string alternate = state == "IdleActive" ? "ActiveIdle" : "IdleActive";
-            if (animator.HasState(0, Animator.StringToHash(alternate))) return alternate;
+            if (HasState(alternate)) return alternate;
         }
         return null;
+    }
+
+    private bool HasState(string state)
+    {
+        if (animator == null || string.IsNullOrEmpty(state)) return false;
+        try { return animator.HasState(0, Animator.StringToHash(state)); }
+        catch (UnityException) { return false; }
     }
 
     private float ClipLength(string state)

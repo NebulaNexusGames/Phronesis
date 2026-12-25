@@ -55,6 +55,10 @@ internal sealed class AnimatorLayout
     public int paramCount;
     public int[] paramHashes = Array.Empty<int>();
     public byte[] paramTypes = Array.Empty<byte>();
+    // Triggers are not sampled values, but their hashes are kept so replay
+    // playback can clear stale one-shot triggers before forcing a state.
+    public int triggerCount;
+    public int[] triggerHashes = Array.Empty<int>();
 
     public static AnimatorLayout Build(Animator animator, out int layerCount)
     {
@@ -65,24 +69,38 @@ internal sealed class AnimatorLayout
         if (source == null || source.Length == 0) return Empty;
 
         int count = 0;
+        int triggerCount = 0;
         for (int i = 0; i < source.Length; i++)
         {
             if (source[i] == null) continue;
-            if (source[i].type == AnimatorControllerParameterType.Trigger) continue;
+            if (source[i].type == AnimatorControllerParameterType.Trigger)
+            {
+                triggerCount++;
+                continue;
+            }
             count++;
         }
-        if (count == 0) return Empty;
+        if (count == 0 && triggerCount == 0) return Empty;
 
-        AnimatorLayout layout = new AnimatorLayout { paramCount = count };
-        layout.paramHashes = new int[count];
-        layout.paramTypes = new byte[count];
+        AnimatorLayout layout = new AnimatorLayout
+        {
+            paramCount = count,
+            triggerCount = triggerCount,
+            paramHashes = count > 0 ? new int[count] : Array.Empty<int>(),
+            paramTypes = count > 0 ? new byte[count] : Array.Empty<byte>(),
+            triggerHashes = triggerCount > 0 ? new int[triggerCount] : Array.Empty<int>()
+        };
         int index = 0;
-        for (int i = 0; i < source.Length && index < count; i++)
+        int triggerIndex = 0;
+        for (int i = 0; i < source.Length; i++)
         {
             AnimatorControllerParameter parameter = source[i];
-            if (parameter == null ||
-                parameter.type == AnimatorControllerParameterType.Trigger)
+            if (parameter == null) continue;
+            if (parameter.type == AnimatorControllerParameterType.Trigger)
+            {
+                layout.triggerHashes[triggerIndex++] = parameter.nameHash;
                 continue;
+            }
             layout.paramHashes[index] = parameter.nameHash;
             layout.paramTypes[index] = (byte)parameter.type;
             index++;
@@ -214,6 +232,135 @@ public class Frame
         animatorParamCount = 0;
     }
 
+    /// <summary>True when this sample carries a usable Animator pose.</summary>
+    public bool HasAnimatorData
+    {
+        get
+        {
+            int layers = Mathf.Min(animatorLayerCount, animStateHashes.Length);
+            for (int i = 0; i < layers; i++)
+                if (animStateHashes[i] != 0) return true;
+            AnimatorLayout layout = animatorLayout;
+            return layout != null && animatorParamCount > 0 && layout.paramCount > 0;
+        }
+    }
+
+    private static float SanitizeNormalizedTime(float time)
+    {
+        if (float.IsNaN(time) || float.IsInfinity(time) || time < 0f) return 0f;
+        return time;
+    }
+
+    /// <summary>Copies a valid Animator sample into this reusable slot.</summary>
+    public void CopyAnimatorFrom(Frame source)
+    {
+        if (source == null)
+        {
+            animatorLayout = null;
+            animatorLayerCount = 0;
+            animatorParamCount = 0;
+            return;
+        }
+
+        int layers = Mathf.Min(source.animatorLayerCount, source.animStateHashes.Length);
+        if (layers > 0)
+        {
+            if (animStateHashes.Length < layers)
+            {
+                animStateHashes = new int[layers];
+                animStateTimes = new float[layers];
+            }
+            Array.Copy(source.animStateHashes, animStateHashes, layers);
+            int sourceTimes = Mathf.Min(layers, source.animStateTimes.Length);
+            for (int i = 0; i < layers; i++)
+            {
+                animStateTimes[i] = i < sourceTimes
+                    ? SanitizeNormalizedTime(source.animStateTimes[i]) : 0f;
+            }
+        }
+        animatorLayerCount = layers;
+        animatorLayout = source.animatorLayout;
+
+        int paramsCount = 0;
+        AnimatorLayout layout = source.animatorLayout;
+        if (layout != null && layout.paramCount > 0)
+        {
+            paramsCount = Mathf.Min(source.animatorParamCount, layout.paramCount);
+            paramsCount = Mathf.Min(paramsCount,
+                Mathf.Min(source.animParamFloats.Length, source.animParamInts.Length));
+        }
+        if (paramsCount > 0)
+        {
+            if (animParamFloats.Length < paramsCount)
+            {
+                animParamFloats = new float[paramsCount];
+                animParamInts = new int[paramsCount];
+            }
+            Array.Copy(source.animParamFloats, animParamFloats, paramsCount);
+            Array.Copy(source.animParamInts, animParamInts, paramsCount);
+        }
+        animatorParamCount = paramsCount;
+    }
+
+    /// <summary>
+    /// Fills only layers/parameters missing from this sample using a previous
+    /// valid sample. Used for archives whose Animator data was sparse.
+    /// </summary>
+    public void MergeMissingAnimatorFrom(Frame fallback)
+    {
+        if (fallback == null) return;
+        if (!HasAnimatorData)
+        {
+            CopyAnimatorFrom(fallback);
+            return;
+        }
+
+        int fallbackLayers = Mathf.Min(fallback.animatorLayerCount, fallback.animStateHashes.Length);
+        int currentLayers = Mathf.Min(animatorLayerCount, animStateHashes.Length);
+        int layers = Mathf.Max(currentLayers, fallbackLayers);
+        if (layers > currentLayers)
+        {
+            int[] hashes = new int[layers];
+            float[] times = new float[layers];
+            Array.Copy(animStateHashes, hashes, currentLayers);
+            Array.Copy(animStateTimes, times, Mathf.Min(currentLayers, animStateTimes.Length));
+            animStateHashes = hashes;
+            animStateTimes = times;
+        }
+        for (int i = 0; i < fallbackLayers; i++)
+        {
+            if (i < currentLayers && animStateHashes[i] != 0) continue;
+            animStateHashes[i] = fallback.animStateHashes[i];
+            animStateTimes[i] = i < fallback.animStateTimes.Length
+                ? SanitizeNormalizedTime(fallback.animStateTimes[i]) : 0f;
+        }
+        animatorLayerCount = Mathf.Max(currentLayers, fallbackLayers);
+
+        if (animatorLayout == null || animatorParamCount <= 0)
+        {
+            animatorLayout = fallback.animatorLayout;
+            AnimatorLayout layout = animatorLayout;
+            int paramsCount = 0;
+            if (layout != null && layout.paramCount > 0)
+            {
+                paramsCount = Mathf.Min(fallback.animatorParamCount, layout.paramCount);
+                paramsCount = Mathf.Min(paramsCount,
+                    Mathf.Min(fallback.animParamFloats.Length, fallback.animParamInts.Length));
+            }
+            if (paramsCount > 0)
+            {
+                if (animParamFloats.Length < paramsCount)
+                {
+                    animParamFloats = new float[paramsCount];
+                    animParamInts = new int[paramsCount];
+                }
+                Array.Copy(fallback.animParamFloats, animParamFloats, paramsCount);
+                Array.Copy(fallback.animParamInts, animParamInts, paramsCount);
+            }
+            animatorParamCount = paramsCount;
+        }
+    }
+
     public void SetRBVelocities(Vector3 velocity, Vector3 angularVelocity)
     {
         rigidBodyVelocity = velocity;
@@ -276,7 +423,7 @@ public class Frame
             {
                 AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(i);
                 animStateHashes[i] = state.fullPathHash;
-                animStateTimes[i] = state.normalizedTime;
+                animStateTimes[i] = SanitizeNormalizedTime(state.normalizedTime);
             }
             animatorLayerCount = layerCount;
 
@@ -319,7 +466,7 @@ public class Frame
 
     public void ApplyAnimator(Animator animator)
     {
-        ApplyAnimator(animator, null, 0f);
+        ApplyAnimator(animator, null, 0f, null);
     }
 
     /// <summary>
@@ -328,26 +475,50 @@ public class Frame
     /// </summary>
     public void ApplyAnimator(Animator animator, Frame next, float alpha)
     {
-        if (animator == null || !animator.isInitialized || !animator.gameObject.activeInHierarchy)
-            return;
+        ApplyAnimator(animator, next, alpha, null);
+    }
 
-        // A gameplay wrapper may have left the Animator disabled or culled
-        // (its MonoBehaviour is frozen during playback); snapshot playback
-        // must still pose the rig every applied frame.
-        if (!animator.enabled) animator.enabled = true;
-        if (animator.cullingMode != AnimatorCullingMode.AlwaysAnimate)
-            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+    internal void ApplyAnimator(Animator animator, Frame next, float alpha,
+        AnimatorLayout liveLayout)
+    {
+        if (animator == null || !animator.gameObject.activeInHierarchy) return;
 
-        alpha = next != null ? Mathf.Clamp01(alpha) : 0f;
         try
         {
+            if (!animator.isInitialized)
+            {
+                animator.Rebind();
+                if (!animator.isInitialized) return;
+            }
+
+            // A gameplay wrapper may have left the Animator disabled or culled
+            // (its MonoBehaviour is frozen during playback); snapshot playback
+            // must still pose the rig every applied frame.
+            if (!animator.enabled) animator.enabled = true;
+            if (animator.cullingMode != AnimatorCullingMode.AlwaysAnimate)
+                animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+            // One-shot triggers are not part of the sampled pose but a stale
+            // live trigger can fire an AnyState transition during Update(0f),
+            // pulling the controller out of the archived state.
+            AnimatorLayout triggerLayout = liveLayout != null ? liveLayout : animatorLayout;
+            if (triggerLayout != null)
+            {
+                int triggerCount = Mathf.Min(triggerLayout.triggerCount,
+                    triggerLayout.triggerHashes.Length);
+                for (int i = 0; i < triggerCount; i++)
+                    animator.ResetTrigger(triggerLayout.triggerHashes[i]);
+            }
+
+            bool hasNext = next != null && next.HasAnimatorData;
+            alpha = hasNext ? Mathf.Clamp01(alpha) : 0f;
             AnimatorLayout layout = animatorLayout;
             int paramCount = layout != null
                 ? Mathf.Min(Mathf.Min(animatorParamCount, layout.paramCount),
                     Mathf.Min(animParamFloats.Length, animParamInts.Length))
                 : 0;
-            AnimatorLayout nextLayout = next != null ? next.animatorLayout : null;
-            bool canBlend = next != null && nextLayout != null && nextLayout.paramCount > 0 &&
+            AnimatorLayout nextLayout = hasNext ? next.animatorLayout : null;
+            bool canBlend = hasNext && nextLayout != null && nextLayout.paramCount > 0 &&
                             next.animatorParamCount > 0;
             bool sameLayout = canBlend && ReferenceEquals(layout, nextLayout);
             int nextParamLimit = canBlend
@@ -372,9 +543,9 @@ public class Frame
                 {
                     case AnimatorControllerParameterType.Float:
                     {
-                        float value = animParamFloats[i];
+                        float value = SanitizeFloat(animParamFloats[i]);
                         float nextValue = nextIndex >= 0
-                            ? next.animParamFloats[nextIndex] : value;
+                            ? SanitizeFloat(next.animParamFloats[nextIndex]) : value;
                         animator.SetFloat(hash, Mathf.Lerp(value, nextValue, alpha));
                         break;
                     }
@@ -401,37 +572,54 @@ public class Frame
 
             int layers = Mathf.Min(Mathf.Min(animator.layerCount, animatorLayerCount),
                 animStateHashes.Length);
+            bool playedAny = false;
             for (int i = 0; i < layers; i++)
             {
                 int stateHash = animStateHashes[i];
-                float normalizedTime = i < animStateTimes.Length
-                    ? animStateTimes[i] : 0f;
+                float normalizedTime = SanitizeNormalizedTime(
+                    i < animStateTimes.Length ? animStateTimes[i] : 0f);
 
-                if (next != null && i < next.animatorLayerCount && i < next.animStateHashes.Length)
+                if (hasNext && i < next.animatorLayerCount &&
+                    i < next.animStateHashes.Length)
                 {
                     int nextState = next.animStateHashes[i];
-                    float nextTime = i < next.animStateTimes.Length
-                        ? next.animStateTimes[i] : normalizedTime;
-                    if (nextState == stateHash)
+                    float nextTime = SanitizeNormalizedTime(
+                        i < next.animStateTimes.Length ? next.animStateTimes[i] : normalizedTime);
+                    if (nextState != 0 && nextState == stateHash)
                     {
-                        normalizedTime = Mathf.Lerp(normalizedTime, nextTime, alpha);
+                        // Interpolate only forward along the clip. A wrapped
+                        // loop or a restarted state would otherwise make the
+                        // clip rewind between the two samples and visibly stall.
+                        if (nextTime + 0.0001f >= normalizedTime)
+                            normalizedTime = Mathf.Lerp(normalizedTime, nextTime, alpha);
+                        else
+                            normalizedTime = alpha < 0.5f ? normalizedTime : nextTime;
                     }
-                    else if (alpha >= 0.5f)
+                    else if (nextState != 0 && alpha >= 0.5f)
                     {
                         stateHash = nextState;
                         normalizedTime = nextTime;
                     }
                 }
 
-                if (stateHash != 0)
+                if (stateHash != 0 && i < animator.layerCount &&
+                    animator.HasState(i, stateHash))
+                {
                     animator.Play(stateHash, i, normalizedTime);
+                    playedAny = true;
+                }
             }
-            animator.Update(0f);
+            if (HasAnimatorData || playedAny) animator.Update(0f);
         }
         catch (UnityException)
         {
             // A missing/changed controller layer should not abort the replay.
         }
+    }
+
+    private static float SanitizeFloat(float value)
+    {
+        return float.IsNaN(value) || float.IsInfinity(value) ? 0f : value;
     }
 
     public FrameData Export()
@@ -541,8 +729,10 @@ public class Frame
             frame.animStateTimes = new float[layerCount];
             Array.Copy(hashes, frame.animStateHashes, layerCount);
             float[] times = data.animatorNormalizedTimes;
-            if (times != null && times.Length > 0)
-                Array.Copy(times, frame.animStateTimes, Mathf.Min(layerCount, times.Length));
+            int timeCount = times != null ? Mathf.Min(layerCount, times.Length) : 0;
+            for (int i = 0; i < layerCount; i++)
+                frame.animStateTimes[i] = i < timeCount
+                    ? SanitizeNormalizedTime(times[i]) : 0f;
             frame.animatorLayerCount = layerCount;
         }
 
@@ -566,7 +756,7 @@ public class Frame
                     switch ((AnimatorControllerParameterType)parameter.type)
                     {
                         case AnimatorControllerParameterType.Float:
-                            frame.animParamFloats[index] = parameter.floatValue;
+                            frame.animParamFloats[index] = SanitizeFloat(parameter.floatValue);
                             break;
                         case AnimatorControllerParameterType.Int:
                             frame.animParamInts[index] = parameter.intValue;

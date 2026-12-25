@@ -572,6 +572,22 @@ public class StasisSpawn : MonoBehaviour
         hintText = null;
     }
 
+    private void OnDisable()
+    {
+        // Replay owns teardown while it is active; otherwise a component
+        // disabled mid-break must not leave the party frozen and input locked.
+        if (replayManaged || (!active && !breaking)) return;
+        StopAllCoroutines();
+        active = false;
+        breaking = false;
+        PlayerInput.StasisLocked = false;
+        SetBodiesFrozen(false);
+        BuildingDarkness.Remove(this);
+        BuildingDarkness.ForceRestore();
+        RestoreCamera();
+        HideHint();
+    }
+
     private void OnDestroy()
     {
         Localization.LanguageChanged -= OnLanguageChanged;

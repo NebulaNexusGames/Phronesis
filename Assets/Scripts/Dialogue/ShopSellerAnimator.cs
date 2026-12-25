@@ -53,20 +53,7 @@ public class ShopSellerAnimator : MonoBehaviour
         AnimationClip clip = ClipFor(kind);
 
         if (animator != null && !string.IsNullOrEmpty(state))
-        {
-            bool triggered = false;
-            AnimatorControllerParameter[] parameters = animator.parameters;
-            for (int i = 0; i < parameters.Length; i++)
-            {
-                if (parameters[i].name == state && parameters[i].type == AnimatorControllerParameterType.Trigger)
-                {
-                    animator.SetTrigger(state);
-                    triggered = true;
-                    break;
-                }
-            }
-            if (!triggered) animator.Play(state, 0, 0f);
-        }
+            AnimatorSafety.PlayTriggerOrState(animator, state);
 
         if (clip != null)
         {

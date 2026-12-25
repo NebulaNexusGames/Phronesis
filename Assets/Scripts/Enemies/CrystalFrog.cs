@@ -605,6 +605,14 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         if (audioSource == null) audioSource = GetComponent<AudioSource>();
         IgnoreAllFrogCollisions();
         MobHealth.Died += OnMobDied;
+        // A disabled/re-enabled frog must pick its pose again instead of
+        // assuming the cached state is still on screen, and stale triggers
+        // from before the disable must not cut into the first Update.
+        current3DState = string.Empty;
+        stateHoldUntil = 0f;
+        if (animator == null) animator = GetComponentInChildren<Animator>(true);
+        if (animator != null && AnimatorSafety.EnsureReady(animator))
+            AnimatorSafety.ResetTriggers(animator);
     }
 
     private void OnDisable()
@@ -617,6 +625,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         EndMotherAttackJump();
         dashing = false;
         stateHoldUntil = 0f;
+        current3DState = string.Empty;
         // Dying (MobHealth deactivates this object) must not leave the player
         // frozen in CharacterBody.tongueFrozen with no frog left to release it.
         ReleaseGrabOnDisable();
@@ -1038,15 +1047,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private bool HasParam(string name)
     {
-        if (animator == null || string.IsNullOrEmpty(name))
-            return false;
-        AnimatorControllerParameter[] ps = animator.parameters;
-        for (int i = 0; i < ps.Length; i++)
-        {
-            if (ps[i].name == name)
-                return true;
-        }
-        return false;
+        return AnimatorSafety.HasParameter(animator, name);
     }
 
     // The controllers in Assets/Anims use named states with no parameters, so
@@ -1072,10 +1073,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         // state and restarted Fly at time 0 every step, so the clip looked like
         // a stuttering first frame. Track the requested state ourselves.
         if (!force && state == current3DState) return;
+        if (!AnimatorSafety.Play(animator, state)) return;
         current3DState = state;
         stateHoldUntil = Time.time + hold;
         ReplayManager.RecordActorAction(this, "AnimationState", state, hold);
-        animator.Play(state, 0, 0f);
     }
 
     private bool StateLocked(string name)
@@ -1089,7 +1090,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     {
         if (HasParam(name))
         {
-            if (animator.GetBool(name) != value) animator.SetBool(name, value);
+            AnimatorSafety.SetBool(animator, name, value);
             return;
         }
         if (!value || StateLocked(name)) return;
@@ -1128,7 +1129,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
         if (HasParam(name))
         {
-            animator.SetTrigger(name);
+            AnimatorSafety.SetTrigger(animator, name, true);
             return;
         }
         string state = StateForParam(name);
@@ -1193,7 +1194,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
                 if (animator == null || string.IsNullOrEmpty(replayEvent.detail)) return true;
                 if (HasParam(replayEvent.detail))
                 {
-                    animator.SetTrigger(replayEvent.detail);
+                    AnimatorSafety.SetTrigger(animator, replayEvent.detail, true);
                 }
                 else
                 {
@@ -1215,15 +1216,15 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     private void ApplyReplayAnimationState(string state, float hold)
     {
         if (animator == null || string.IsNullOrEmpty(state)) return;
+        if (!AnimatorSafety.Play(animator, state)) return;
         current3DState = state;
         stateHoldUntil = Time.time + Mathf.Max(0f, hold);
-        animator.Play(state, 0, 0f);
     }
 
     private void AnimFloat(string name, float value)
     {
         if (HasParam(name))
-            animator.SetFloat(name, value);
+            AnimatorSafety.SetFloat(animator, name, value);
     }
 
     private void UpdateAnimations(bool grounded, bool jumping, bool falling)

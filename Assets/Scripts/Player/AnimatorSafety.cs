@@ -1,0 +1,316 @@
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using UnityEngine;
+
+/// <summary>
+/// Shared Animator helpers for direct state playback in live gameplay.
+/// Parameter/trigger layouts are cached per Animator (and rebuilt when its
+/// controller changes), so frequent paths never allocate animator.parameters.
+/// Every direct Play resets stale triggers and evaluates the first frame
+/// immediately; this prevents an AnyState trigger from cutting in and stops a
+/// direct state from waiting a frame (or staying stuck when the Animator was
+/// disabled or uninitialized).
+/// </summary>
+public static class AnimatorSafety
+{
+    private sealed class ParameterCache
+    {
+        public RuntimeAnimatorController controller;
+        public int layerCount;
+        public int parameterCount;
+        public int[] hashes = System.Array.Empty<int>();
+        public byte[] types = System.Array.Empty<byte>();
+        public int[] triggerHashes = System.Array.Empty<int>();
+        public string[] triggerNames = System.Array.Empty<string>();
+    }
+
+    private static readonly ConditionalWeakTable<Animator, ParameterCache> Caches =
+        new ConditionalWeakTable<Animator, ParameterCache>();
+
+    private static ParameterCache GetCache(Animator animator)
+    {
+        if (!Caches.TryGetValue(animator, out ParameterCache cache))
+        {
+            cache = new ParameterCache();
+            Caches.Add(animator, cache);
+        }
+
+        RuntimeAnimatorController controller = animator.runtimeAnimatorController;
+        int layerCount = animator.layerCount;
+        int parameterCount = animator.parameterCount;
+        if (cache.controller == controller &&
+            cache.layerCount == layerCount &&
+            cache.parameterCount == parameterCount)
+            return cache;
+
+        AnimatorControllerParameter[] parameters = null;
+        try
+        {
+            parameters = animator.parameters;
+        }
+        catch (UnityException)
+        {
+            parameters = null;
+        }
+
+        int count = 0;
+        int triggerCount = 0;
+        if (parameters != null)
+        {
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                AnimatorControllerParameter parameter = parameters[i];
+                if (parameter == null) continue;
+                if (parameter.type == AnimatorControllerParameterType.Trigger)
+                    triggerCount++;
+                else
+                    count++;
+            }
+        }
+
+        int[] hashes = count > 0 ? new int[count] : System.Array.Empty<int>();
+        byte[] types = count > 0 ? new byte[count] : System.Array.Empty<byte>();
+        int[] triggerHashes = triggerCount > 0
+            ? new int[triggerCount] : System.Array.Empty<int>();
+        string[] triggerNames = triggerCount > 0
+            ? new string[triggerCount] : System.Array.Empty<string>();
+        int index = 0;
+        int triggerIndex = 0;
+        if (parameters != null)
+        {
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                AnimatorControllerParameter parameter = parameters[i];
+                if (parameter == null) continue;
+                if (parameter.type == AnimatorControllerParameterType.Trigger)
+                {
+                    triggerHashes[triggerIndex] = parameter.nameHash;
+                    triggerNames[triggerIndex] = parameter.name;
+                    triggerIndex++;
+                    continue;
+                }
+                hashes[index] = parameter.nameHash;
+                types[index] = (byte)parameter.type;
+                index++;
+            }
+        }
+
+        cache.controller = controller;
+        cache.layerCount = layerCount;
+        cache.parameterCount = parameterCount;
+        cache.hashes = hashes;
+        cache.types = types;
+        cache.triggerHashes = triggerHashes;
+        cache.triggerNames = triggerNames;
+        return cache;
+    }
+
+    /// <summary>
+    /// Makes sure the Animator is enabled and initialized. Screens out missing
+    /// controllers and inactive/broken rigs without throwing.
+    /// </summary>
+    public static bool EnsureReady(Animator animator)
+    {
+        if (animator == null) return false;
+        try
+        {
+            if (!animator.enabled) animator.enabled = true;
+            if (animator.runtimeAnimatorController == null) return false;
+            if (!animator.isInitialized) animator.Rebind();
+            return animator.isInitialized;
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Resets every trigger parameter using the cached hash list.</summary>
+    public static void ResetTriggers(Animator animator)
+    {
+        if (animator == null) return;
+        ParameterCache cache = GetCache(animator);
+        int[] hashes = cache.triggerHashes;
+        for (int i = 0; i < hashes.Length; i++)
+            animator.ResetTrigger(hashes[i]);
+    }
+
+    /// <summary>Clears triggers, bools, ints and floats before a fresh pose.</summary>
+    public static void ResetAllParameters(Animator animator)
+    {
+        if (animator == null) return;
+        if (!EnsureReady(animator)) return;
+        ParameterCache cache = GetCache(animator);
+        int[] hashes = cache.hashes;
+        byte[] types = cache.types;
+        for (int i = 0; i < hashes.Length; i++)
+        {
+            switch ((AnimatorControllerParameterType)types[i])
+            {
+                case AnimatorControllerParameterType.Bool:
+                    animator.SetBool(hashes[i], false);
+                    break;
+                case AnimatorControllerParameterType.Int:
+                    animator.SetInteger(hashes[i], 0);
+                    break;
+                case AnimatorControllerParameterType.Float:
+                    animator.SetFloat(hashes[i], 0f);
+                    break;
+            }
+        }
+        int[] triggerHashes = cache.triggerHashes;
+        for (int i = 0; i < triggerHashes.Length; i++)
+            animator.ResetTrigger(triggerHashes[i]);
+    }
+
+    /// <summary>
+    /// Forces a named state on the layer, resetting stale one-shot triggers
+    /// first and evaluating frame zero immediately. Returns false when there is
+    /// no usable controller.
+    /// </summary>
+    public static bool Play(Animator animator, string stateName, int layer = 0,
+        float normalizedTime = 0f, bool resetTriggers = true)
+    {
+        if (animator == null || string.IsNullOrEmpty(stateName)) return false;
+        if (!EnsureReady(animator)) return false;
+
+        try
+        {
+            if (resetTriggers) ResetTriggers(animator);
+            animator.Play(stateName, layer, normalizedTime);
+            animator.Update(0f);
+            return true;
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Plays a state when it is not a trigger parameter, otherwise clears old
+    /// one-shots, triggers it and evaluates once (shop seller / legacy callers).
+    /// </summary>
+    public static bool PlayTriggerOrState(Animator animator, string name)
+    {
+        if (animator == null || string.IsNullOrEmpty(name)) return false;
+        if (!EnsureReady(animator)) return false;
+
+        try
+        {
+            ParameterCache cache = GetCache(animator);
+            string[] names = cache.triggerNames;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (names[i] != name) continue;
+                ResetTriggers(animator);
+                animator.SetTrigger(cache.triggerHashes[i]);
+                animator.Update(0f);
+                return true;
+            }
+            ResetTriggers(animator);
+            animator.Play(name, 0, 0f);
+            animator.Update(0f);
+            return true;
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Resets older one-shots, sets the given trigger and (optionally) updates
+    /// immediately. Used for parameter/trigger-driven transitions.
+    /// </summary>
+    public static bool SetTrigger(Animator animator, string triggerName,
+        bool updateImmediately = false)
+    {
+        if (animator == null || string.IsNullOrEmpty(triggerName)) return false;
+        if (!EnsureReady(animator)) return false;
+
+        try
+        {
+            ResetTriggers(animator);
+            animator.SetTrigger(triggerName);
+            if (updateImmediately) animator.Update(0f);
+            return true;
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Resets a cached Animator back to the authored idle frame.</summary>
+    public static void PlayIdle(Animator animator, string idleState = "Idle")
+    {
+        Play(animator, idleState, 0, 0f, true);
+    }
+
+    /// <summary>True when the controller declares a parameter with this name.</summary>
+    public static bool HasParameter(Animator animator, string parameterName)
+    {
+        if (animator == null || string.IsNullOrEmpty(parameterName)) return false;
+        if (!EnsureReady(animator)) return false;
+        int hash = Animator.StringToHash(parameterName);
+        ParameterCache cache = GetCache(animator);
+        int[] triggers = cache.triggerHashes;
+        for (int i = 0; i < triggers.Length; i++)
+            if (triggers[i] == hash) return true;
+        int[] hashes = cache.hashes;
+        for (int i = 0; i < hashes.Length; i++)
+            if (hashes[i] == hash) return true;
+        return false;
+    }
+
+    /// <summary>True when the given layer is currently in the named state.</summary>
+    public static bool IsPlayingState(Animator animator, string stateName, int layer = 0)
+    {
+        if (animator == null || string.IsNullOrEmpty(stateName)) return false;
+        if (!EnsureReady(animator)) return false;
+        try
+        {
+            if (layer < 0 || layer >= animator.layerCount) return false;
+            return animator.GetCurrentAnimatorStateInfo(layer).IsName(stateName);
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Recovers the rig before writing a bool parameter.</summary>
+    public static bool SetBool(Animator animator, string parameterName, bool value,
+        bool resetTriggers = false)
+    {
+        if (animator == null || string.IsNullOrEmpty(parameterName)) return false;
+        if (!EnsureReady(animator)) return false;
+        try
+        {
+            if (resetTriggers) ResetTriggers(animator);
+            animator.SetBool(parameterName, value);
+            return true;
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Recovers the rig before writing a float parameter.</summary>
+    public static bool SetFloat(Animator animator, string parameterName, float value)
+    {
+        if (animator == null || string.IsNullOrEmpty(parameterName)) return false;
+        if (!EnsureReady(animator)) return false;
+        try
+        {
+            animator.SetFloat(parameterName, value);
+            return true;
+        }
+        catch (UnityException)
+        {
+            return false;
+        }
+    }
+}
