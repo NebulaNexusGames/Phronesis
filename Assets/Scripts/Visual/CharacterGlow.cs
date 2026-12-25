@@ -54,6 +54,7 @@ public class CharacterGlow : MonoBehaviour
 
     private static readonly List<CharacterGlow> Instances = new List<CharacterGlow>();
     private static Light[] sceneLights;
+    private static bool[] sceneLightSkip;
     private static float nextLightScan;
 
     // URP Forward+ ignores Light.cullingMask and culls additional lights with
@@ -63,6 +64,9 @@ public class CharacterGlow : MonoBehaviour
     private const uint CharacterRenderingLayer = 1u << 1;
 
     private Light glow;
+    private UniversalAdditionalLightData glowData;
+    private float appliedGlowIntensity;
+    private bool appliedGlowEnabled;
     private float intensity;
     private float scanTimer;
     private float lightLevel;
@@ -87,6 +91,7 @@ public class CharacterGlow : MonoBehaviour
     {
         Instances.Clear();
         sceneLights = null;
+        sceneLightSkip = null;
         nextLightScan = 0f;
     }
 
@@ -104,7 +109,11 @@ public class CharacterGlow : MonoBehaviour
         lightsDark = false;
         areaVisible = false;
         inDarkness = false;
-        if (glow != null) glow.intensity = 0f;
+        if (glow != null)
+        {
+            glow.intensity = 0f;
+            appliedGlowIntensity = 0f;
+        }
     }
 
     private void OnDisable()
@@ -115,6 +124,8 @@ public class CharacterGlow : MonoBehaviour
         {
             glow.intensity = 0f;
             glow.enabled = false;
+            appliedGlowIntensity = 0f;
+            appliedGlowEnabled = false;
         }
     }
 
@@ -143,9 +154,11 @@ public class CharacterGlow : MonoBehaviour
         // Forward+ path uses rendering layers instead, so the light is also kept
         // on the world rendering layer only.
         glow.cullingMask = ~ignoredLayers.value;
-        UniversalAdditionalLightData lightData = glow.GetUniversalAdditionalLightData();
-        if (lightData != null) lightData.renderingLayers = WorldRenderingLayer;
+        glowData = glow.GetUniversalAdditionalLightData();
+        if (glowData != null) glowData.renderingLayers = WorldRenderingLayer;
         glow.gameObject.SetActive(true);
+        appliedGlowIntensity = glow.intensity;
+        appliedGlowEnabled = glow.enabled;
 
         ApplyCharacterRenderingLayer();
     }
@@ -184,9 +197,9 @@ public class CharacterGlow : MonoBehaviour
             // light belongs to a CharacterGlow and would otherwise add the
             // character layer to it; after a merge the glow must not start
             // lighting the models.
-            UniversalAdditionalLightData ownData = glow.GetUniversalAdditionalLightData();
-            if (ownData != null && ownData.renderingLayers.value != WorldRenderingLayer)
-                ownData.renderingLayers = WorldRenderingLayer;
+            if (glowData == null) glowData = glow.GetUniversalAdditionalLightData();
+            if (glowData != null && glowData.renderingLayers.value != WorldRenderingLayer)
+                glowData.renderingLayers = WorldRenderingLayer;
 
             lightLevel = MeasureLight();
             EvaluateDarkness();
@@ -197,8 +210,17 @@ public class CharacterGlow : MonoBehaviour
         float speed = maxIntensity / Mathf.Max(0.05f, duration);
         intensity = Mathf.MoveTowards(intensity, target, speed * Time.deltaTime);
 
-        glow.intensity = intensity;
-        glow.enabled = intensity > 0.001f;
+        if (appliedGlowIntensity != intensity)
+        {
+            glow.intensity = intensity;
+            appliedGlowIntensity = intensity;
+        }
+        bool shouldEnable = intensity > 0.001f;
+        if (appliedGlowEnabled != shouldEnable)
+        {
+            glow.enabled = shouldEnable;
+            appliedGlowEnabled = shouldEnable;
+        }
     }
 
     /// <summary>
@@ -247,6 +269,7 @@ public class CharacterGlow : MonoBehaviour
         RefreshLights();
         for (int i = 0; i < sceneLights.Length; i++)
         {
+            if (sceneLightSkip[i]) continue;
             Light light = sceneLights[i];
             if (light == null || light == glow) continue;
             if (!light.isActiveAndEnabled) continue;
@@ -257,15 +280,15 @@ public class CharacterGlow : MonoBehaviour
                 continue;
             }
 
-            float distance = Vector3.Distance(point, light.transform.position);
-            float lightRange = light.range;
-            if (distance >= lightRange) continue;
-
             // Another character's glow must not count as ambient light, or two
             // characters standing together would keep switching each other off.
-            // The search includes inactive objects: a merged-out character's
-            // light sits under an inactive parent.
-            if (light.GetComponentInParent<CharacterGlow>(true) != null) continue;
+            // sceneLightSkip is refreshed with the same CharacterGlow test used
+            // by RefreshLights, so inactive merged-out glows are skipped too.
+            Vector3 delta = light.transform.position - point;
+            float lightRange = light.range;
+            float sqrDistance = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+            if (sqrDistance >= lightRange * lightRange) continue;
+            float distance = Mathf.Sqrt(sqrDistance);
 
             float falloff = 1f - distance / lightRange;
             level += light.intensity * falloff * falloff / Mathf.Max(1f, distance * distance);
@@ -287,7 +310,9 @@ public class CharacterGlow : MonoBehaviour
         {
             CharacterGlow other = Instances[i];
             if (other == null || other.glow == null) continue;
-            other.glow.enabled = !suppressed && other.intensity > 0.001f;
+            bool enabled = !suppressed && other.intensity > 0.001f;
+            other.glow.enabled = enabled;
+            other.appliedGlowEnabled = enabled;
         }
     }
 
@@ -303,6 +328,8 @@ public class CharacterGlow : MonoBehaviour
 
         nextLightScan = now + 1f;
         sceneLights = FindObjectsByType<Light>(FindObjectsInactive.Include);
+        if (sceneLightSkip == null || sceneLightSkip.Length != sceneLights.Length)
+            sceneLightSkip = new bool[sceneLights.Length];
 
         // URP Forward+ ignores Light.cullingMask and culls lights with rendering
         // layers. Every normal lamp has to opt into the player-model layer, so
@@ -311,8 +338,17 @@ public class CharacterGlow : MonoBehaviour
         for (int i = 0; i < sceneLights.Length; i++)
         {
             Light light = sceneLights[i];
-            if (light == null) continue;
-            if (light.GetComponentInParent<CharacterGlow>(true) != null) continue;
+            if (light == null)
+            {
+                sceneLightSkip[i] = true;
+                continue;
+            }
+            if (light.GetComponentInParent<CharacterGlow>(true) != null)
+            {
+                sceneLightSkip[i] = true;
+                continue;
+            }
+            sceneLightSkip[i] = false;
 
             UniversalAdditionalLightData data = light.GetUniversalAdditionalLightData();
             if (data == null) continue;

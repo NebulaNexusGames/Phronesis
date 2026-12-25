@@ -52,6 +52,8 @@ public class FollowCamera : MonoBehaviour
     [SerializeField, Min(0f)] private float focusZoomDuration = 0.35f;
 
     private Rigidbody body;
+    private CharacterBody followedBody;
+    private RaycastHit[] collisionHits = new RaycastHit[16];
     private readonly List<Collider> colliders = new List<Collider>();
     private Bounds combinedBounds;
     private bool boundsInitialized;
@@ -76,6 +78,7 @@ public class FollowCamera : MonoBehaviour
     private void Awake()
     {
         body = GetComponent<Rigidbody>();
+        followedBody = GetComponent<CharacterBody>();
         originalMode = borderMode;
         EnsureDepthBaseline();
     }
@@ -242,16 +245,15 @@ public class FollowCamera : MonoBehaviour
         // In crouch passages preserve the authored camera depth and lower the
         // framing toward the crouched body. Collision zoom here creates an
         // extreme close-up that hides the route the player needs to see.
-        CharacterBody followedBody = GetComponent<CharacterBody>();
-        if (followedBody != null && followedBody.IsCrouched)
+        bool crouched = followedBody != null && followedBody.IsCrouched;
+        if (crouched)
         {
             goal.z = baseDepth;
             goal.y = anchor.y + verticalOffset - 0.2f;
         }
         float t = followSmoothness <= 0f ? 1f : 1f - Mathf.Exp(-followSmoothness * Time.deltaTime);
         Vector3 next = Vector3.Lerp(targetCamera.transform.position, goal, t);
-        targetCamera.transform.position = followedBody != null && followedBody.IsCrouched
-            ? next : ResolveCollision(anchor, next);
+        targetCamera.transform.position = crouched ? next : ResolveCollision(anchor, next);
 
         ApplyShake();
     }
@@ -276,13 +278,20 @@ public class FollowCamera : MonoBehaviour
         float castDistance = distance - startOffset;
         if (castDistance <= 0.01f) return desired;
 
-        RaycastHit[] hits = Physics.SphereCastAll(origin, collisionRadius, direction,
-            castDistance, collisionMask, QueryTriggerInteraction.Ignore);
+        int hitCount;
+        while (true)
+        {
+            hitCount = Physics.SphereCastNonAlloc(origin, collisionRadius, direction,
+                collisionHits, castDistance, collisionMask, QueryTriggerInteraction.Ignore);
+            if (hitCount < collisionHits.Length) break;
+            collisionHits = new RaycastHit[collisionHits.Length * 2];
+        }
 
         float nearest = float.MaxValue;
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider collider = hits[i].collider;
+            RaycastHit hit = collisionHits[i];
+            Collider collider = hit.collider;
             if (collider == null || collider.isTrigger) continue;
             // Ignore the followed hierarchy itself even if a visual child has a
             // collider without CharacterBody/PlayerHealth on that child.
@@ -292,7 +301,7 @@ public class FollowCamera : MonoBehaviour
             if (collider.GetComponentInParent<PlayerHealth>() != null) continue;
             if (collider.GetComponentInParent<MobHealth>() != null) continue;
             if (collider.GetComponentInParent<BossHealth>() != null) continue;
-            if (hits[i].distance < nearest) nearest = hits[i].distance;
+            if (hit.distance < nearest) nearest = hit.distance;
         }
 
         if (nearest == float.MaxValue) return desired;

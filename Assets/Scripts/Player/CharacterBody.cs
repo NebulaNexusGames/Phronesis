@@ -4,6 +4,8 @@
 public class CharacterBody : MonoBehaviour
 {
     private static PhysicsMaterial noStickMaterial;
+    private RaycastHit[] raycastHits;
+    private Collider[] overlapColliders;
     [Header("Модель")]
     [SerializeField] private Transform model;
     [SerializeField] private bool flipModelByFacing = true;
@@ -298,22 +300,18 @@ public class CharacterBody : MonoBehaviour
         Transform support = null;
         float bestDistance = float.MaxValue;
 
-        RaycastHit[] hits = Physics.RaycastAll(
-            origin,
-            Vector3.down,
-            dist,
-            groundMask,
-            QueryTriggerInteraction.Ignore);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = CastAll(origin, Vector3.down, dist, groundMask);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider c = hits[i].collider;
+            RaycastHit hit = raycastHits[i];
+            Collider c = hit.collider;
             if (c == null) continue;
             if (c.transform.IsChildOf(transform)) continue;
             if (c.GetComponentInParent<CharacterBody>() != null) continue;
 
-            if (hits[i].distance < bestDistance)
+            if (hit.distance < bestDistance)
             {
-                bestDistance = hits[i].distance;
+                bestDistance = hit.distance;
                 support = ResolveGroundSupport(c);
             }
         }
@@ -324,10 +322,10 @@ public class CharacterBody : MonoBehaviour
             Bounds b = col.bounds;
             Vector3 center = new Vector3(b.center.x, b.min.y - 0.03f, b.center.z);
             Vector3 half = new Vector3(b.extents.x * 0.95f, 0.03f, b.extents.z * 0.95f);
-            Collider[] overlaps = Physics.OverlapBox(center, half, Quaternion.identity, groundMask, QueryTriggerInteraction.Ignore);
-            for (int i = 0; i < overlaps.Length; i++)
+            int overlapCount = OverlapBox(center, half, Quaternion.identity, groundMask, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < overlapCount; i++)
             {
-                Collider c = overlaps[i];
+                Collider c = overlapColliders[i];
                 if (c == null) continue;
                 if (c.transform.IsChildOf(transform)) continue;
                 if (c.GetComponentInParent<CharacterBody>() != null) continue;
@@ -532,15 +530,10 @@ public class CharacterBody : MonoBehaviour
     public bool HasCeilingAbove(float checkDistance, LayerMask ceilingMask)
     {
         if (roofCheck == null) return false;
-        RaycastHit[] hits = Physics.RaycastAll(
-            roofCheck.position,
-            Vector3.up,
-            checkDistance,
-            ceilingMask,
-            QueryTriggerInteraction.Ignore);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = CastAll(roofCheck.position, Vector3.up, checkDistance, ceilingMask);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider c = hits[i].collider;
+            Collider c = raycastHits[i].collider;
             if (c == null) continue;
             if (c.transform.IsChildOf(transform)) continue;
             if (c.GetComponentInParent<CharacterBody>() != null) continue;
@@ -597,11 +590,10 @@ public class CharacterBody : MonoBehaviour
     /// <summary>One upward probe; ignores the body itself and other actors.</summary>
     private bool CeilingAt(Vector3 origin, float distance, LayerMask ceilingMask)
     {
-        RaycastHit[] hits = Physics.RaycastAll(origin, Vector3.up, distance, ceilingMask,
-            QueryTriggerInteraction.Ignore);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = CastAll(origin, Vector3.up, distance, ceilingMask);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider c = hits[i].collider;
+            Collider c = raycastHits[i].collider;
             if (c == null) continue;
             if (c.transform.IsChildOf(transform)) continue;
             if (c.GetComponentInParent<CharacterBody>() != null) continue;
@@ -633,12 +625,39 @@ public class CharacterBody : MonoBehaviour
 
         Vector3 center = mine.bounds.center;
         Vector3 halfExtents = mine.bounds.extents + Vector3.one * Mathf.Max(0f, tolerance);
-        Collider[] results = Physics.OverlapBox(center, halfExtents, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
-        for (int i = 0; i < results.Length; i++)
+        int count = OverlapBox(center, halfExtents, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++)
         {
-            if (results[i] == theirs) return true;
+            if (overlapColliders[i] == theirs) return true;
         }
         return false;
+    }
+
+    private int CastAll(Vector3 origin, Vector3 direction, float distance, LayerMask mask)
+    {
+        if (raycastHits == null || raycastHits.Length == 0)
+            raycastHits = new RaycastHit[16];
+        while (true)
+        {
+            int count = Physics.RaycastNonAlloc(origin, direction, raycastHits, distance,
+                mask.value, QueryTriggerInteraction.Ignore);
+            if (count < raycastHits.Length) return count;
+            raycastHits = new RaycastHit[raycastHits.Length * 2];
+        }
+    }
+
+    private int OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion orientation,
+        LayerMask mask, QueryTriggerInteraction query)
+    {
+        if (overlapColliders == null || overlapColliders.Length == 0)
+            overlapColliders = new Collider[16];
+        while (true)
+        {
+            int count = Physics.OverlapBoxNonAlloc(center, halfExtents, overlapColliders,
+                orientation, mask.value, query);
+            if (count < overlapColliders.Length) return count;
+            overlapColliders = new Collider[overlapColliders.Length * 2];
+        }
     }
 
     private void CacheBaseModelScale()

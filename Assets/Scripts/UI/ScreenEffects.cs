@@ -11,8 +11,21 @@ public static class ScreenEffects
 {
     private static ScreenEffectsOverlay overlay;
     private static bool replaySuppressed;
+    private static int visualClearVersion;
 
     public static bool ReplaySuppressed => replaySuppressed || ReplayManager.IsPlaying;
+
+    /// <summary>
+    /// Incremented whenever the overlay zeroes its targets. Consumers that cache
+    /// their last pushed state (for example low-health) compare this to know the
+    /// overlay was cleared behind their back during replay suppression.
+    /// </summary>
+    internal static int VisualClearVersion => visualClearVersion;
+
+    internal static void NotifyVisualsCleared()
+    {
+        visualClearVersion++;
+    }
 
     public static void SetReplaySuppressed(bool suppressed)
     {
@@ -97,6 +110,12 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
     private float flashHold = 0.28f;
     private float flashOut = 0.5f;
 
+    private float appliedDamageAlpha;
+    private float appliedHealAlpha;
+    private float appliedDarknessAlpha;
+    private float appliedFlashAlpha;
+    private bool flashColorApplied;
+
     public void Build()
     {
         RectTransform root = (RectTransform)transform;
@@ -136,6 +155,7 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
 
     private void ClearVisuals()
     {
+        ScreenEffects.NotifyVisualsCleared();
         damagePulse = 0f;
         lowHealth = 0f;
         lowHealthTarget = 0f;
@@ -144,10 +164,27 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
         darknessAmount = 0f;
         darknessTarget = 0f;
         flashAge = -1f;
-        if (damageVignette != null) damageVignette.color = new Color(1f, 1f, 1f, 0f);
-        if (healVignette != null) healVignette.color = new Color(1f, 1f, 1f, 0f);
-        if (darkness != null) darkness.color = new Color(0f, 0f, 0f, 0f);
-        if (deathFlash != null) deathFlash.color = new Color(1f, 1f, 1f, 0f);
+        if (damageVignette != null && appliedDamageAlpha != 0f)
+        {
+            damageVignette.color = new Color(1f, 1f, 1f, 0f);
+            appliedDamageAlpha = 0f;
+        }
+        if (healVignette != null && appliedHealAlpha != 0f)
+        {
+            healVignette.color = new Color(1f, 1f, 1f, 0f);
+            appliedHealAlpha = 0f;
+        }
+        if (darkness != null && appliedDarknessAlpha != 0f)
+        {
+            darkness.color = new Color(0f, 0f, 0f, 0f);
+            appliedDarknessAlpha = 0f;
+        }
+        if (deathFlash != null && (!flashColorApplied || appliedFlashAlpha != 0f))
+        {
+            deathFlash.color = new Color(1f, 1f, 1f, 0f);
+            appliedFlashAlpha = 0f;
+            flashColorApplied = true;
+        }
     }
 
     public void PulseDamage()
@@ -194,17 +231,35 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
         healAmount = Mathf.MoveTowards(healAmount, healTarget, dt * 3.2f);
         darknessAmount = Mathf.MoveTowards(darknessAmount, darknessTarget, dt * 2.5f);
 
-        float heartbeat = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 5.2f);
-        float redAlpha = Mathf.Clamp01(damagePulse * 0.55f + lowHealth * (0.20f + heartbeat * 0.22f));
-        if (damageVignette != null)
+        float redAlpha = 0f;
+        if (damagePulse > 0f || lowHealth > 0f)
+        {
+            float heartbeat = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 5.2f);
+            redAlpha = Mathf.Clamp01(damagePulse * 0.55f + lowHealth * (0.20f + heartbeat * 0.22f));
+        }
+        if (damageVignette != null && appliedDamageAlpha != redAlpha)
+        {
+            appliedDamageAlpha = redAlpha;
             damageVignette.color = new Color(1f, 1f, 1f, redAlpha);
+        }
 
-        float breathe = 0.55f + 0.45f * Mathf.Sin(Time.unscaledTime * 3.4f);
-        if (healVignette != null)
-            healVignette.color = new Color(1f, 1f, 1f, healAmount * 0.42f * breathe);
+        float healAlpha = 0f;
+        if (healAmount > 0f)
+        {
+            float breathe = 0.55f + 0.45f * Mathf.Sin(Time.unscaledTime * 3.4f);
+            healAlpha = healAmount * 0.42f * breathe;
+        }
+        if (healVignette != null && appliedHealAlpha != healAlpha)
+        {
+            appliedHealAlpha = healAlpha;
+            healVignette.color = new Color(1f, 1f, 1f, healAlpha);
+        }
 
-        if (darkness != null)
+        if (darkness != null && appliedDarknessAlpha != darknessAmount)
+        {
+            appliedDarknessAlpha = darknessAmount;
             darkness.color = new Color(0f, 0f, 0f, darknessAmount);
+        }
 
         UpdateFlash(dt);
     }
@@ -233,7 +288,13 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
             flashAge = -1f;
         }
 
-        deathFlash.color = new Color(1f, 1f, 1f, Mathf.Clamp01(alpha));
+        float clamped = Mathf.Clamp01(alpha);
+        if (!flashColorApplied || appliedFlashAlpha != clamped)
+        {
+            appliedFlashAlpha = clamped;
+            flashColorApplied = true;
+            deathFlash.color = new Color(1f, 1f, 1f, clamped);
+        }
     }
 
     /// <summary>Transparent centre, coloured soft edge. Alpha grows towards the border.</summary>

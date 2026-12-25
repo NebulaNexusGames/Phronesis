@@ -25,7 +25,9 @@ public class Shockwave : ParryableProjectile
     private bool travelling;
     private float planeZ;
     private ShockwaveVisual visual;
+    private Collider[] overlapBuffer;
     private readonly HashSet<GameObject> damaged = new HashSet<GameObject>();
+    private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
     // Hostile waves hurt the player and can be parried back at their owner.
     private bool hostileToPlayer;
@@ -103,22 +105,24 @@ public class Shockwave : ParryableProjectile
         pos.z = planeZ;
         transform.position = pos;
 
-        Collider[] hits = DamageQueryFilter.OverlapSideView(pos,
-            new Vector3(radius, verticalRadius, 0f));
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = DamageQueryFilter.OverlapSideView(pos,
+            new Vector3(radius, verticalRadius, 0f), ref overlapBuffer);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
+            Collider hit = overlapBuffer[i];
             if (DamageQueryFilter.IsIgnored(hit)) continue;
             if (owner != null && (hit.gameObject == owner || hit.transform.IsChildOf(owner.transform))) continue;
+
+            DamageQueryFilter.GetBehaviours(hit, behaviours);
 
             // The player parried this wave: it now flies back at its owner and
             // bursts on the first damageable it meets there.
             if (IsParried)
             {
-                if (IsPlayer(hit)) continue;
-                if (IsMob(hit))
+                if (IsPlayer(behaviours)) continue;
+                if (IsMob(behaviours))
                 {
-                    if (damaged.Add(hit.gameObject)) ApplyDamage(hit);
+                    if (damaged.Add(hit.gameObject)) ApplyDamage(behaviours);
                     ReleaseVisual();
                     Destroy(gameObject);
                     return;
@@ -132,7 +136,7 @@ public class Shockwave : ParryableProjectile
             // Boss waves are the hostile variant: they only hurt the player.
             if (hostileToPlayer)
             {
-                PlayerHealth player = FindPlayer(hit);
+                PlayerHealth player = FindPlayer(behaviours);
                 if (player != null)
                 {
                     Vector3 source = owner != null ? owner.transform.position : transform.position - direction;
@@ -159,11 +163,11 @@ public class Shockwave : ParryableProjectile
                 }
             }
 
-            if (IsPlayer(hit)) continue;
+            if (IsPlayer(behaviours)) continue;
 
-            if (IsMob(hit))
+            if (IsMob(behaviours))
             {
-                if (damaged.Add(hit.gameObject)) ApplyDamage(hit);
+                if (damaged.Add(hit.gameObject)) ApplyDamage(behaviours);
                 // Enemies never stop the wave.
                 continue;
             }
@@ -191,10 +195,9 @@ public class Shockwave : ParryableProjectile
         visual = null;
     }
 
-    private void ApplyDamage(Collider hit)
+    private void ApplyDamage(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
         {
             if (behaviours[i] is MobHealth mob)
             {
@@ -202,7 +205,7 @@ public class Shockwave : ParryableProjectile
                 return;
             }
         }
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
         {
             if (behaviours[i] is IDamageable damageable)
             {
@@ -212,18 +215,16 @@ public class Shockwave : ParryableProjectile
         }
     }
 
-    private static bool IsMob(Collider hit)
+    private static bool IsMob(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is MobHealth || behaviours[i] is IDamageable) return true;
         return false;
     }
 
-    private static PlayerHealth FindPlayer(Collider hit)
+    private static PlayerHealth FindPlayer(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is PlayerHealth player) return player;
         return null;
     }
@@ -242,12 +243,11 @@ public class Shockwave : ParryableProjectile
         damaged.Clear();
     }
 
-    private static bool IsPlayer(Collider hit)
+    private static bool IsPlayer(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is BossHealth) return false;
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is PlayerHealth || behaviours[i] is CharacterBody) return true;
         return false;
     }
