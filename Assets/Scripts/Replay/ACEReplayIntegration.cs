@@ -578,7 +578,14 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         }
 
         Scene activeScene = SceneManager.GetActiveScene();
-        RegisterSceneActors(activeScene);
+        // ConfigureScene has already registered the scene's actors, and runtime
+        // actors register through ReplayManager.RegisterCommandReplayActor.
+        // Repeating a full FindObjectsByType/hierarchy scan on every recording
+        // start causes a large one-frame hitch. Keep the scan only as a fallback
+        // for an unexpected active-scene change without ConfigureScene.
+        if (configuredSceneHandle != activeScene.handle.GetRawData() ||
+            replayManager.records.Count == 0)
+            RegisterSceneActors(activeScene);
         if (!replayManager.BeginCapture()) return false;
 
         configuredSceneName = activeScene.name;
