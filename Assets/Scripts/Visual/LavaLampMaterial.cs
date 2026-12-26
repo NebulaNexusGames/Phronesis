@@ -497,9 +497,9 @@ internal sealed class LavaLampClock : MonoBehaviour
     private int appliedPropertyBlockVersion = -1;
 
     /// <summary>
-    /// Other systems (building darkening, parry dimmer) overwrite whole renderer
-    /// property blocks. Signal the clock so it restores the lava panel block once
-    /// after them, matching its original write-every-frame behavior.
+    /// Legacy building/parry paths can overwrite whole renderer property blocks.
+    /// Signal the clock so it restores the lava panel block once after them,
+    /// matching its original write-every-frame behavior.
     /// </summary>
     internal static void NotifyExternalPropertyBlockWrite()
     {

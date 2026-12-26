@@ -15,8 +15,8 @@ using UnityEngine.SceneManagement;
 /// the camera and lighting snap back instantly, the Crash animation plays, the
 /// crystal disappears and twenty shards fly out. Only then does control return.
 ///
-/// The darkening reuses the shared <see cref="BuildingDarkness"/> material-block
-/// dimmer (characters and the marked crystal stay lit), and the camera "approach"
+/// The darkening reuses the shared <see cref="BuildingDarkness"/> world dimmer
+/// (characters and the marked crystal stay lit), and the camera "approach"
 /// is a dolly on the main camera's Z, which <see cref="FollowCamera"/> preserves.
 /// </summary>
 [DefaultExecutionOrder(-150)]

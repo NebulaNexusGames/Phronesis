@@ -4,7 +4,8 @@ using UnityEngine;
 /// <summary>
 /// Interior volume trigger. While a player character is inside:
 /// - every visible scene renderer outside the playable characters is darkened
-///   with runtime MaterialPropertyBlocks, so no material asset is edited;
+///   with runtime material overrides/property blocks, leaving authored assets
+///   untouched; empty-block mesh renderers use SRP-compatible material instances;
 /// - renderers physically inside this volume stay lit;
 /// - inventory icons rendered by WeaponPreviewRig cameras are never darkened;
 /// - the configured building objects are hidden.
@@ -293,18 +294,25 @@ public class BuildingArea : MonoBehaviour
 
 /// <summary>
 /// Shared world darkener used by <see cref="BuildingArea"/>. It keeps one
-/// snapshot of every renderer's original property block, blends all active
-/// volumes to the darkest requested brightness and restores everything once no
-/// volume is active. Only runtime MaterialPropertyBlocks are touched.
+/// snapshot of every renderer's original materials/property block, blends all
+/// active volumes to the darkest requested brightness and restores everything
+/// once no volume is active. Empty-block renderers use cached runtime material
+/// instances so they remain compatible with the SRP Batcher.
 /// </summary>
 internal static class BuildingDarkness
 {
-    private sealed class Entry
+    private static readonly int ColorId = Shader.PropertyToID("_Color");
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+    private static readonly int SmoothnessId = Shader.PropertyToID("_Smoothness");
+    private static readonly int GlossinessId = Shader.PropertyToID("_Glossiness");
+    private static readonly int MetallicId = Shader.PropertyToID("_Metallic");
+
+    // MaterialPropertyBlock is not SRP-Batcher compatible. For renderers whose
+    // block is empty, use cached material instances instead; renderers that
+    // already own a block keep the original path and snapshot/restore behavior.
+    private struct MaterialStyle
     {
-        public Renderer Renderer;
-        public MaterialPropertyBlock Original;
-        public Material Shared;
-        public SpriteRenderer Sprite;
         public bool HasColor;
         public Color Color;
         public bool HasBaseColor;
@@ -317,6 +325,83 @@ internal static class BuildingDarkness
         public float Glossiness;
         public bool HasMetallic;
         public float Metallic;
+
+        public bool HasAny => HasColor || HasBaseColor || HasEmission ||
+                              HasSmoothness || HasGlossiness || HasMetallic;
+
+        public static MaterialStyle FromMaterial(Material material)
+        {
+            MaterialStyle style = new MaterialStyle();
+            if (material == null) return style;
+
+            style.HasColor = material.HasProperty(ColorId);
+            if (style.HasColor) style.Color = material.GetColor(ColorId);
+            style.HasBaseColor = material.HasProperty(BaseColorId);
+            if (style.HasBaseColor) style.BaseColor = material.GetColor(BaseColorId);
+            style.HasEmission = material.HasProperty(EmissionColorId);
+            if (style.HasEmission) style.Emission = material.GetColor(EmissionColorId);
+            style.HasSmoothness = material.HasProperty(SmoothnessId);
+            if (style.HasSmoothness) style.Smoothness = material.GetFloat(SmoothnessId);
+            style.HasGlossiness = material.HasProperty(GlossinessId);
+            if (style.HasGlossiness) style.Glossiness = material.GetFloat(GlossinessId);
+            style.HasMetallic = material.HasProperty(MetallicId);
+            if (style.HasMetallic) style.Metallic = material.GetFloat(MetallicId);
+            return style;
+        }
+
+        public static MaterialStyle FromSprite(SpriteRenderer sprite)
+        {
+            MaterialStyle style = new MaterialStyle();
+            if (sprite == null) return style;
+            style.HasColor = true;
+            style.Color = sprite.color;
+            return style;
+        }
+
+        public void ApplyToBlock(MaterialPropertyBlock block, float value, float reflection)
+        {
+            if (HasColor) block.SetColor(ColorId, Scaled(Color, value));
+            if (HasBaseColor) block.SetColor(BaseColorId, Scaled(BaseColor, value));
+            if (HasEmission) block.SetColor(EmissionColorId, Scaled(Emission, value));
+            if (HasSmoothness) block.SetFloat(SmoothnessId, Smoothness * reflection);
+            if (HasGlossiness) block.SetFloat(GlossinessId, Glossiness * reflection);
+            if (HasMetallic) block.SetFloat(MetallicId, Metallic * reflection);
+        }
+
+        public void ApplyToMaterial(Material material, float value, float reflection)
+        {
+            if (material == null) return;
+            if (HasColor && material.HasProperty(ColorId))
+                material.SetColor(ColorId, Scaled(Color, value));
+            if (HasBaseColor && material.HasProperty(BaseColorId))
+                material.SetColor(BaseColorId, Scaled(BaseColor, value));
+            if (HasEmission && material.HasProperty(EmissionColorId))
+                material.SetColor(EmissionColorId, Scaled(Emission, value));
+            if (HasSmoothness && material.HasProperty(SmoothnessId))
+                material.SetFloat(SmoothnessId, Smoothness * reflection);
+            if (HasGlossiness && material.HasProperty(GlossinessId))
+                material.SetFloat(GlossinessId, Glossiness * reflection);
+            if (HasMetallic && material.HasProperty(MetallicId))
+                material.SetFloat(MetallicId, Metallic * reflection);
+        }
+    }
+
+    private sealed class MaterialOverrideState
+    {
+        public Material Material;
+        public MaterialStyle Style;
+    }
+
+    private sealed class Entry
+    {
+        public Renderer Renderer;
+        public MaterialPropertyBlock Original;
+        public Material[] OriginalMaterials;
+        public Material[] OverrideMaterials;
+        public Material OriginalMaterial;
+        public Material OverrideMaterial;
+        public bool UseMaterialOverride;
+        public MaterialStyle Style;
     }
 
     private sealed class AreaState
@@ -330,6 +415,13 @@ internal static class BuildingDarkness
     private static readonly List<Entry> Entries = new List<Entry>();
     private static readonly List<AreaState> Areas = new List<AreaState>();
     private static readonly MaterialPropertyBlock Block = new MaterialPropertyBlock();
+    private static readonly List<MaterialOverrideState> MaterialStates = new List<MaterialOverrideState>();
+    private static readonly List<Material> AllocatedMaterials = new List<Material>();
+    // Source material -> style material -> override. The style key is needed
+    // for multi-material renderers, where the first material supplies the
+    // values used by the old property-block path.
+    private static readonly Dictionary<Material, Dictionary<Material, MaterialOverrideState>> MaterialOverrides =
+        new Dictionary<Material, Dictionary<Material, MaterialOverrideState>>();
 
     private static float brightness = 1f;
     private static float appliedBrightness = 1f;
@@ -339,6 +431,17 @@ internal static class BuildingDarkness
 
     public static float Brightness => brightness;
     public static bool HasActiveAreas => Areas.Count > 0;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        ForceRestore();
+        Areas.Clear();
+        lastStepFrame = -1;
+        lastSpeed = 1f / 0.35f;
+        excludeCharacters = true;
+        Block.Clear();
+    }
 
     public static void Add(Component owner, float target, float speed, bool keepCharactersLit,
         Collider volume = null)
@@ -371,10 +474,17 @@ internal static class BuildingDarkness
 
             // A quick exit/re-enter (split/merge or a fast door round-trip) can
             // call Add while the previous fade is still running. The existing
-            // snapshot still holds the clean original property blocks, so keep
-            // it and simply reverse the fade. Capturing here would store the
-            // currently darkened values as "originals" and the world could never
-            // fully brighten again.
+            // snapshot still holds the clean original materials/property blocks,
+            // so keep it and simply reverse the fade. Capturing here would store
+            // the currently darkened values as "originals" and the world could
+            // never fully brighten again.
+            // A zero-brightness request is a no-op. Avoid scanning and cloning
+            // the whole scene just to restore it immediately on the next Step.
+            // If a later request actually darkens the world, Step captures it
+            // lazily before applying the first fade value.
+            if (target >= 0.999f && brightness >= 0.999f &&
+                Entries.Count == 0 && AllocatedMaterials.Count == 0)
+                return;
             if (Entries.Count == 0) Capture();
             return;
         }
@@ -431,6 +541,11 @@ internal static class BuildingDarkness
             return;
         }
 
+        // The initial no-op request may have deliberately skipped Capture.
+        // Capture now, before the first real darkening value is applied.
+        if (Entries.Count == 0 && AllocatedMaterials.Count == 0 && target < 0.999f)
+            Capture();
+
         brightness = Mathf.MoveTowards(brightness, target, speed * dt);
 
         if (brightness >= 0.999f)
@@ -453,7 +568,8 @@ internal static class BuildingDarkness
     {
         // Always snapshot a clean world. This also protects callers that start
         // a new area while a previous fade is still partially applied.
-        if (Entries.Count > 0 || appliedBrightness < 0.999f) RestoreAll();
+        if (Entries.Count > 0 || AllocatedMaterials.Count > 0 || appliedBrightness < 0.999f)
+            RestoreAll();
 
         Entries.Clear();
 
@@ -476,50 +592,118 @@ internal static class BuildingDarkness
             // Do not darken props that physically sit inside an active building.
             if (IsInsideActiveArea(renderer)) continue;
 
-            MaterialPropertyBlock original = new MaterialPropertyBlock();
-            renderer.GetPropertyBlock(original);
+            Material firstMaterial = renderer.sharedMaterial;
+            SpriteRenderer sprite = renderer as SpriteRenderer;
 
-            Entry entry = new Entry
+            // Reuse one temporary block to detect existing overrides. Only the
+            // legacy path needs to retain its own snapshot; material-path
+            // renderers had an empty block and do not need one allocated.
+            Block.Clear();
+            renderer.GetPropertyBlock(Block);
+            bool hasPropertyBlock = !Block.isEmpty;
+
+            Entry entry = new Entry { Renderer = renderer };
+            // Keep the legacy path for sprites and renderers that already own
+            // a block; their complete block is snapshotted and restored.
+            if (sprite != null || hasPropertyBlock || firstMaterial == null)
             {
-                Renderer = renderer,
-                Original = original,
-                Shared = renderer.sharedMaterial,
-                Sprite = renderer as SpriteRenderer
-            };
-
-            if (entry.Sprite != null)
-            {
-                entry.HasColor = true;
-                entry.Color = entry.Sprite.color;
-            }
-            else if (entry.Shared != null)
-            {
-                entry.HasColor = entry.Shared.HasProperty("_Color");
-                if (entry.HasColor) entry.Color = entry.Shared.GetColor("_Color");
-
-                entry.HasBaseColor = entry.Shared.HasProperty("_BaseColor");
-                if (entry.HasBaseColor) entry.BaseColor = entry.Shared.GetColor("_BaseColor");
-
-                entry.HasEmission = entry.Shared.HasProperty("_EmissionColor");
-                if (entry.HasEmission) entry.Emission = entry.Shared.GetColor("_EmissionColor");
-
-                // Darkened surfaces must stop mirroring the world. Capture the
-                // reflection inputs once and drive them to zero during the fade.
-                entry.HasSmoothness = entry.Shared.HasProperty("_Smoothness");
-                if (entry.HasSmoothness) entry.Smoothness = entry.Shared.GetFloat("_Smoothness");
-
-                entry.HasGlossiness = entry.Shared.HasProperty("_Glossiness");
-                if (entry.HasGlossiness) entry.Glossiness = entry.Shared.GetFloat("_Glossiness");
-
-                entry.HasMetallic = entry.Shared.HasProperty("_Metallic");
-                if (entry.HasMetallic) entry.Metallic = entry.Shared.GetFloat("_Metallic");
+                AddLegacyEntry(entry, renderer, firstMaterial, sprite);
+                continue;
             }
 
+            Material[] originalMaterials = renderer.sharedMaterials;
+            if (originalMaterials == null || originalMaterials.Length == 0)
+            {
+                AddLegacyEntry(entry, renderer, firstMaterial, sprite);
+                continue;
+            }
+
+            // Match the original path: renderer.sharedMaterial (the first slot)
+            // supplies the style for every material slot.
+            Material styleMaterial = firstMaterial;
+            if (styleMaterial == null) continue;
+
+            MaterialStyle style = MaterialStyle.FromMaterial(styleMaterial);
+            if (!style.HasAny)
+            {
+                AddLegacyEntry(entry, renderer, firstMaterial, sprite);
+                continue;
+            }
+
+            if (originalMaterials.Length == 1)
+            {
+                MaterialOverrideState state = GetMaterialOverride(firstMaterial, styleMaterial, style);
+                entry.OriginalMaterial = originalMaterials[0];
+                entry.OverrideMaterial = state.Material;
+                entry.UseMaterialOverride = true;
+                renderer.sharedMaterial = state.Material;
+                Entries.Add(entry);
+                continue;
+            }
+
+            Material[] overrides = new Material[originalMaterials.Length];
+            bool changed = false;
+            for (int m = 0; m < originalMaterials.Length; m++)
+            {
+                Material source = originalMaterials[m];
+                if (source == null) continue;
+                MaterialOverrideState state = GetMaterialOverride(source, styleMaterial, style);
+                overrides[m] = state.Material;
+                changed = true;
+            }
+
+            if (!changed) continue;
+
+            entry.OriginalMaterials = originalMaterials;
+            entry.OverrideMaterials = overrides;
+            entry.UseMaterialOverride = true;
+            // Assign clones once, not on every fade step. The material clones
+            // remain SRP-Batcher compatible, unlike a renderer property block.
+            renderer.sharedMaterials = overrides;
             Entries.Add(entry);
         }
 
         appliedBrightness = 1f;
         brightness = 1f;
+    }
+
+    private static void AddLegacyEntry(Entry entry, Renderer renderer, Material firstMaterial,
+        SpriteRenderer sprite)
+    {
+        entry.Original = new MaterialPropertyBlock();
+        renderer.GetPropertyBlock(entry.Original);
+        entry.Style = sprite != null
+            ? MaterialStyle.FromSprite(sprite)
+            : MaterialStyle.FromMaterial(firstMaterial);
+        Entries.Add(entry);
+    }
+
+    private static MaterialOverrideState GetMaterialOverride(Material source, Material styleMaterial,
+        MaterialStyle style)
+    {
+        if (!MaterialOverrides.TryGetValue(source, out Dictionary<Material, MaterialOverrideState> byStyle))
+        {
+            byStyle = new Dictionary<Material, MaterialOverrideState>();
+            MaterialOverrides.Add(source, byStyle);
+        }
+        if (byStyle.TryGetValue(styleMaterial, out MaterialOverrideState existing) &&
+            existing.Material != null)
+            return existing;
+
+        Material material = new Material(source)
+        {
+            name = source.name + " (Darkness)",
+            hideFlags = HideFlags.DontSave
+        };
+        MaterialOverrideState state = new MaterialOverrideState
+        {
+            Material = material,
+            Style = style
+        };
+        byStyle.Add(styleMaterial, state);
+        MaterialStates.Add(state);
+        AllocatedMaterials.Add(material);
+        return state;
     }
 
     private static void Apply(float value)
@@ -533,42 +717,104 @@ internal static class BuildingDarkness
         // building" rule visible without editing any material asset.
         float reflection = value * value * value;
 
+        // Each shared clone is updated once per fade step, even when hundreds
+        // of renderers use the same source material.
+        for (int i = 0; i < MaterialStates.Count; i++)
+        {
+            MaterialOverrideState state = MaterialStates[i];
+            if (state.Material != null) state.Style.ApplyToMaterial(state.Material, value, reflection);
+        }
+
+        // Only renderers that already had a property block (or sprites) need
+        // the legacy path. Empty-block mesh renderers were moved to materials
+        // during Capture and require no per-frame renderer calls here.
+        bool propertyBlockWritten = false;
         for (int i = 0; i < Entries.Count; i++)
         {
             Entry entry = Entries[i];
-            if (entry.Renderer == null) continue;
-
+            if (entry.Renderer == null || entry.UseMaterialOverride) continue;
+            // Keep the original legacy path unchanged for renderers that
+            // already own a block; only the known darkness properties are set.
             Block.Clear();
-            if (entry.HasColor) Block.SetColor("_Color", Scaled(entry.Color, value));
-            if (entry.HasBaseColor) Block.SetColor("_BaseColor", Scaled(entry.BaseColor, value));
-            if (entry.HasEmission) Block.SetColor("_EmissionColor", Scaled(entry.Emission, value));
-            if (entry.HasSmoothness) Block.SetFloat("_Smoothness", entry.Smoothness * reflection);
-            if (entry.HasGlossiness) Block.SetFloat("_Glossiness", entry.Glossiness * reflection);
-            if (entry.HasMetallic) Block.SetFloat("_Metallic", entry.Metallic * reflection);
+            entry.Style.ApplyToBlock(Block, value, reflection);
             entry.Renderer.SetPropertyBlock(Block);
+            propertyBlockWritten = true;
         }
-        if (Entries.Count > 0) LavaLampClock.NotifyExternalPropertyBlockWrite();
+        if (propertyBlockWritten) LavaLampClock.NotifyExternalPropertyBlockWrite();
     }
 
     private static void RestoreAll()
     {
-        if (Entries.Count == 0)
+        if (Entries.Count == 0 && AllocatedMaterials.Count == 0)
         {
             brightness = 1f;
             appliedBrightness = 1f;
             return;
         }
 
+        bool propertyBlockRestored = false;
         for (int i = 0; i < Entries.Count; i++)
         {
             Entry entry = Entries[i];
-            if (entry.Renderer != null) entry.Renderer.SetPropertyBlock(entry.Original);
+            if (entry.Renderer == null) continue;
+            if (entry.UseMaterialOverride)
+            {
+                RestoreMaterials(entry);
+            }
+            else
+            {
+                entry.Renderer.SetPropertyBlock(entry.Original);
+                propertyBlockRestored = true;
+            }
         }
-        if (Entries.Count > 0) LavaLampClock.NotifyExternalPropertyBlockWrite();
+        if (propertyBlockRestored) LavaLampClock.NotifyExternalPropertyBlockWrite();
 
         Entries.Clear();
+        ReleaseMaterialOverrides();
         appliedBrightness = 1f;
         brightness = 1f;
+    }
+
+    private static void RestoreMaterials(Entry entry)
+    {
+        if (entry.OriginalMaterials == null)
+        {
+            if (entry.OverrideMaterial != null &&
+                entry.Renderer.sharedMaterial == entry.OverrideMaterial)
+                entry.Renderer.sharedMaterial = entry.OriginalMaterial;
+            return;
+        }
+        if (entry.OverrideMaterials == null) return;
+        Material[] current = entry.Renderer.sharedMaterials;
+        if (current == null || current.Length != entry.OverrideMaterials.Length)
+        {
+            // Never leave a renderer pointing at a clone that is about to be
+            // destroyed if another system changed the slot count meanwhile.
+            entry.Renderer.sharedMaterials = entry.OriginalMaterials;
+            return;
+        }
+
+        // Do not overwrite a material assignment made by another system while
+        // the fade was active. Restore only slots still owned by this snapshot.
+        for (int m = 0; m < current.Length; m++)
+        {
+            if (current[m] == entry.OverrideMaterials[m] &&
+                m < entry.OriginalMaterials.Length)
+                current[m] = entry.OriginalMaterials[m];
+        }
+        entry.Renderer.sharedMaterials = current;
+    }
+
+    private static void ReleaseMaterialOverrides()
+    {
+        for (int i = 0; i < AllocatedMaterials.Count; i++)
+        {
+            Material material = AllocatedMaterials[i];
+            if (material != null) Object.Destroy(material);
+        }
+        AllocatedMaterials.Clear();
+        MaterialStates.Clear();
+        MaterialOverrides.Clear();
     }
 
     private static Color Scaled(Color color, float value)
