@@ -14,6 +14,7 @@ public static class LavaLampMaterial
     private const string PinkBlueMaterialPath = "Materials/LavaLampPinkBlu";
     private const string ShaderPath = "Shaders/LavaLamp";
     private const string ShaderName = "Phronesis/Lava Lamp";
+    private static readonly int LavaTimeId = Shader.PropertyToID("_LavaTime");
 
     // The 3D variant is a different, opaque shader: it is applied to meshes in
     // the world and must never show the object from the inside.
@@ -241,7 +242,7 @@ public static class LavaLampMaterial
     /// </summary>
     public static void Tick()
     {
-        Shader.SetGlobalFloat("_LavaTime", Time.unscaledTime);
+        Shader.SetGlobalFloat(LavaTimeId, Time.unscaledTime);
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -490,9 +491,37 @@ public static class LavaLampMaterial
 /// <summary>Continuously animates lava materials in every scene, including before any fade.</summary>
 internal sealed class LavaLampClock : MonoBehaviour
 {
-    private readonly System.Collections.Generic.List<Renderer> lavaRenderers = new();
-    private readonly System.Collections.Generic.Dictionary<Renderer, MaterialPropertyBlock> blocks = new();
-    private readonly System.Collections.Generic.Dictionary<CharacterBody, Bounds> characterPanels = new();
+    private static readonly int PanelOriginId = Shader.PropertyToID("_LavaPanelOrigin");
+    private static readonly int PanelSizeId = Shader.PropertyToID("_LavaPanelSize");
+    private static int externalPropertyBlockVersion;
+    private int appliedPropertyBlockVersion = -1;
+
+    /// <summary>
+    /// Other systems (building darkening, parry dimmer) overwrite whole renderer
+    /// property blocks. Signal the clock so it restores the lava panel block once
+    /// after them, matching its original write-every-frame behavior.
+    /// </summary>
+    internal static void NotifyExternalPropertyBlockWrite()
+    {
+        externalPropertyBlockVersion++;
+    }
+
+    private sealed class LavaPanel
+    {
+        public Renderer Renderer;
+        public MaterialPropertyBlock Block;
+        public CharacterBody Character;
+        public Transform Parent;
+        public Vector3 AppliedCenter;
+        public Vector3 AppliedSize;
+        public bool HasApplied;
+    }
+
+    private readonly List<LavaPanel> lavaPanels = new();
+    private readonly Dictionary<Renderer, LavaPanel> lavaPanelLookup = new();
+    private readonly Dictionary<CharacterBody, Bounds> characterPanels = new();
+    private readonly List<Material> materialBuffer = new();
+    private readonly List<Renderer> characterPartBuffer = new();
     private float scanAt;
 
     private void Update()
@@ -505,47 +534,75 @@ internal sealed class LavaLampClock : MonoBehaviour
             for (int i = 0; i < all.Length; i++)
             {
                 Renderer renderer = all[i];
-                if (renderer == null || blocks.ContainsKey(renderer)) continue;
-                Material[] materials = renderer.sharedMaterials;
+                if (renderer == null || lavaPanelLookup.ContainsKey(renderer)) continue;
+                materialBuffer.Clear();
+                renderer.GetSharedMaterials(materialBuffer);
                 bool usesLava = false;
-                for (int m = 0; m < materials.Length; m++)
-                    if (materials[m] != null && materials[m].HasProperty("_LavaPanelOrigin")) { usesLava = true; break; }
+                for (int m = 0; m < materialBuffer.Count; m++)
+                    if (materialBuffer[m] != null && materialBuffer[m].HasProperty(PanelOriginId)) { usesLava = true; break; }
                 if (!usesLava) continue;
 
                 MaterialPropertyBlock block = new MaterialPropertyBlock();
                 renderer.GetPropertyBlock(block);
-                blocks.Add(renderer, block);
-                lavaRenderers.Add(renderer);
+                var panel = new LavaPanel
+                {
+                    Renderer = renderer,
+                    Block = block,
+                    Character = renderer.GetComponentInParent<CharacterBody>(),
+                    Parent = renderer.transform.parent
+                };
+                lavaPanelLookup.Add(renderer, panel);
+                lavaPanels.Add(panel);
             }
         }
 
         // Refresh each panel every frame. The pattern is projected relative to
         // the object's current bounds, so it travels with moving objects rather
         // than sliding across their surfaces. Character parts share one panel.
+        int blockVersion = externalPropertyBlockVersion;
+        bool forceBlocks = blockVersion != appliedPropertyBlockVersion;
+        appliedPropertyBlockVersion = blockVersion;
+        bool removedStalePanel = false;
         characterPanels.Clear();
-        for (int i = lavaRenderers.Count - 1; i >= 0; i--)
+        for (int i = lavaPanels.Count - 1; i >= 0; i--)
         {
-            Renderer renderer = lavaRenderers[i];
+            LavaPanel panel = lavaPanels[i];
+            Renderer renderer = panel.Renderer;
             if (renderer == null)
             {
-                lavaRenderers.RemoveAt(i);
+                lavaPanels.RemoveAt(i);
+                removedStalePanel = true;
                 continue;
             }
 
-            CharacterBody character = renderer.GetComponentInParent<CharacterBody>();
+            CharacterBody character = panel.Character;
+            Transform parent = renderer.transform.parent;
+            if (parent != panel.Parent)
+            {
+                panel.Parent = parent;
+                character = renderer.GetComponentInParent<CharacterBody>();
+                panel.Character = character;
+            }
+            else if (character != null && !renderer.transform.IsChildOf(character.transform))
+            {
+                character = renderer.GetComponentInParent<CharacterBody>();
+                panel.Character = character;
+            }
             Bounds panelBounds;
             if (character != null)
             {
                 if (!characterPanels.TryGetValue(character, out panelBounds))
                 {
-                    Renderer[] parts = character.GetComponentsInChildren<Renderer>(true);
+                    characterPartBuffer.Clear();
+                    character.GetComponentsInChildren(true, characterPartBuffer);
                     bool hasBounds = false;
                     panelBounds = new Bounds(character.transform.position, Vector3.one);
-                    for (int p = 0; p < parts.Length; p++)
+                    for (int p = 0; p < characterPartBuffer.Count; p++)
                     {
-                        if (parts[p] == null || parts[p] is SpriteRenderer) continue;
-                        if (!hasBounds) { panelBounds = parts[p].bounds; hasBounds = true; }
-                        else panelBounds.Encapsulate(parts[p].bounds);
+                        Renderer part = characterPartBuffer[p];
+                        if (part == null || part is SpriteRenderer) continue;
+                        if (!hasBounds) { panelBounds = part.bounds; hasBounds = true; }
+                        else panelBounds.Encapsulate(part.bounds);
                     }
                     if (!hasBounds) panelBounds = new Bounds(character.transform.position, Vector3.one);
                     characterPanels.Add(character, panelBounds);
@@ -556,10 +613,29 @@ internal sealed class LavaLampClock : MonoBehaviour
                 panelBounds = renderer.bounds;
             }
 
-            MaterialPropertyBlock block = blocks[renderer];
-            block.SetVector("_LavaPanelOrigin", panelBounds.center);
-            block.SetVector("_LavaPanelSize", panelBounds.size);
+            Vector3 center = panelBounds.center;
+            Vector3 size = panelBounds.size;
+            if (!forceBlocks && panel.HasApplied &&
+                panel.AppliedCenter.x == center.x && panel.AppliedCenter.y == center.y && panel.AppliedCenter.z == center.z &&
+                panel.AppliedSize.x == size.x && panel.AppliedSize.y == size.y && panel.AppliedSize.z == size.z)
+                continue;
+
+            MaterialPropertyBlock block = panel.Block;
+            block.SetVector(PanelOriginId, center);
+            block.SetVector(PanelSizeId, size);
             renderer.SetPropertyBlock(block);
+            panel.AppliedCenter = center;
+            panel.AppliedSize = size;
+            panel.HasApplied = true;
+        }
+
+        if (removedStalePanel)
+        {
+            // Rebuild instead of removing by a destroyed key, whose hashing may
+            // no longer match the original entry.
+            lavaPanelLookup.Clear();
+            for (int i = 0; i < lavaPanels.Count; i++)
+                lavaPanelLookup[lavaPanels[i].Renderer] = lavaPanels[i];
         }
     }
 }

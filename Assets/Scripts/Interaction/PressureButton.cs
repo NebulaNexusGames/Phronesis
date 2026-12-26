@@ -63,6 +63,25 @@ public class PressureButton : MonoBehaviour, IPuzzleActivator
         PlayState(unpressedState);
     }
 
+    private void OnEnable()
+    {
+        if (animator == null) animator = GetComponentInChildren<Animator>(true);
+        if (animator != null) AnimatorSafety.EnsureReady(animator);
+        // A disabled mid-transition button resumes on its real static pose,
+        // never on a half-played Press/Unpress clip or a stale pose.
+        transitionTimer = 0f;
+        idleAfterTransition = null;
+        currentState = null;
+        PlayState(IsPressed ? pressedState : unpressedState);
+    }
+
+    private void OnDisable()
+    {
+        transitionTimer = 0f;
+        idleAfterTransition = null;
+        currentState = null;
+    }
+
     private void Update()
     {
         if (transitionTimer > 0f)
@@ -149,8 +168,8 @@ public class PressureButton : MonoBehaviour, IPuzzleActivator
     {
         if (animator == null || string.IsNullOrEmpty(state)) return;
         if (!force && state == currentState) return;
+        if (!AnimatorSafety.Play(animator, state)) return;
         currentState = state;
-        animator.Play(state, 0, 0f);
     }
 
     private float ClipLength(string state)

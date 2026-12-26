@@ -33,6 +33,14 @@ public class WeaponBehaviour : MonoBehaviour
     private bool knifeDashActive;
     private float knifeDashAge;
     private readonly HashSet<GameObject> knifeTargets = new HashSet<GameObject>();
+    private readonly HashSet<GameObject> swordTargets = new HashSet<GameObject>();
+    private readonly HashSet<GameObject> hammerTargets = new HashSet<GameObject>();
+    private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
+    private readonly List<Renderer> hammerRenderers = new List<Renderer>(8);
+    private readonly List<Transform> mountSearch = new List<Transform>(16);
+    private Collider[] swordOverlapBuffer = new Collider[32];
+    private Collider[] knifeOverlapBuffer = new Collider[32];
+    private Collider[] hammerOverlapBuffer = new Collider[32];
     private TrailEmitter knifeTrail;
 
     private enum HammerStage { None, Start, Falling, Attack }
@@ -99,6 +107,8 @@ public class WeaponBehaviour : MonoBehaviour
         knifeDashActive = false;
         knifeDashAge = 0f;
         knifeTargets.Clear();
+        swordTargets.Clear();
+        hammerTargets.Clear();
         StopKnifeTrail();
         hammerSlamActive = false;
         hammerCharge = 0f;
@@ -112,6 +122,57 @@ public class WeaponBehaviour : MonoBehaviour
     {
         charging = false;
         holdTime = 0f;
+        if (definition != null && definition.kind == WeaponKind.Hammer)
+            CancelHammerSlam();
+    }
+
+    private void OnEnable()
+    {
+        ResetTransientActions(false);
+    }
+
+    private void OnDisable()
+    {
+        // Hiding the merged body (split/death) or disabling the controller must
+        // not keep a hammer chain or thrown-weapon timer alive to resume later.
+        ResetTransientActions(true);
+    }
+
+    private void ResetTransientActions(bool endHammerPose)
+    {
+        charging = false;
+        holdTime = 0f;
+        pendingThrow = false;
+        pendingThrowTimer = 0f;
+        pendingHeldModel = null;
+        pendingHeldSeen = false;
+        knifeDashActive = false;
+        knifeDashAge = 0f;
+        knifeTargets.Clear();
+        swordTargets.Clear();
+        hammerTargets.Clear();
+        if (endHammerPose) StopKnifeTrail();
+
+        bool hadHammer = hammerSlamActive || hammerStage != HammerStage.None ||
+                         hammerStageTimer > 0f;
+        hammerSlamActive = false;
+        hammerCharge = 0f;
+        hammerStage = HammerStage.None;
+        hammerStageTimer = 0f;
+        if (hadHammer && endHammerPose && playerAnimator != null)
+            playerAnimator.EndHammerPose();
+    }
+
+    private void CancelHammerSlam()
+    {
+        if (!hammerSlamActive && hammerStage == HammerStage.None &&
+            hammerStageTimer <= 0f)
+            return;
+        hammerSlamActive = false;
+        hammerCharge = 0f;
+        hammerStage = HammerStage.None;
+        hammerStageTimer = 0f;
+        if (playerAnimator != null) playerAnimator.CancelHammerFall();
     }
 
     /// <summary>
@@ -129,6 +190,8 @@ public class WeaponBehaviour : MonoBehaviour
         knifeDashActive = false;
         knifeDashAge = 0f;
         knifeTargets.Clear();
+        swordTargets.Clear();
+        hammerTargets.Clear();
         StopKnifeTrail();
         hammerSlamActive = false;
         hammerCharge = 0f;
@@ -392,14 +455,14 @@ public class WeaponBehaviour : MonoBehaviour
 
         float halfReach = Mathf.Max(0.75f, 0.6f + definition.swingReach * 0.6f);
         Vector3 halfExtents = new Vector3(halfReach, 2.2f, 3f);
-        Collider[] hits = DamageQueryFilter.OverlapSideView(center, halfExtents);
-        var damaged = new HashSet<GameObject>();
+        int hitCount = DamageQueryFilter.OverlapSideView(center, halfExtents, ref swordOverlapBuffer);
+        swordTargets.Clear();
         bool landed = false;
 
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
-            if (DamageQueryFilter.IsIgnored(hit) || IsOwnerOrPlayer(hit) || !damaged.Add(hit.gameObject)) continue;
+            Collider hit = swordOverlapBuffer[i];
+            if (DamageQueryFilter.IsIgnored(hit) || IsOwnerOrPlayer(hit) || !swordTargets.Add(hit.gameObject)) continue;
             if (TryHit(hit, definition.damage, dir)) landed = true;
         }
 
@@ -459,10 +522,11 @@ public class WeaponBehaviour : MonoBehaviour
 
         Bounds bounds = source.bounds;
         Vector3 half = bounds.extents + Vector3.one * 0.12f;
-        Collider[] hits = Physics.OverlapBox(bounds.center, half, Quaternion.identity, ~0, QueryTriggerInteraction.Collide);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(bounds.center, half,
+            Quaternion.identity, ~0, QueryTriggerInteraction.Collide, ref knifeOverlapBuffer);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
+            Collider hit = knifeOverlapBuffer[i];
             if (DamageQueryFilter.IsIgnored(hit) || IsOwnerOrPlayer(hit) || !knifeTargets.Add(hit.gameObject)) continue;
 
             if (TryHit(hit, 2, attackDirection))
@@ -498,23 +562,40 @@ public class WeaponBehaviour : MonoBehaviour
 
     private void BeginHammerSlam()
     {
-        hammerSlamActive = body != null;
+        if (body == null)
+        {
+            hammerSlamActive = false;
+            hammerCharge = 0f;
+            hammerStage = HammerStage.None;
+            hammerStageTimer = 0f;
+            return;
+        }
+
+        hammerSlamActive = true;
         hammerCharge = Mathf.Max(1f, definition.damage);
         hammerStage = HammerStage.Start;
         hammerStageTimer = 0f;
 
-        if (hammerSlamActive && playerAnimator != null)
+        if (playerAnimator != null)
         {
             playerAnimator.LockAnimationFor(HammerAnimationLength());
             playerAnimator.PlayHammerStart();
         }
-        if (body != null && definition.hammerJump)
+        if (definition.hammerJump)
             body.Jump(Mathf.Max(0f, definition.hammerJumpVelocity));
     }
 
     private void TickHammerSlam(float deltaTime)
     {
-        if (body == null) return;
+        if (body == null)
+        {
+            hammerSlamActive = false;
+            hammerCharge = 0f;
+            hammerStage = HammerStage.None;
+            hammerStageTimer = 0f;
+            if (playerAnimator != null) playerAnimator.EndHammerPose();
+            return;
+        }
         hammerStageTimer += deltaTime;
 
         switch (hammerStage)
@@ -545,7 +626,12 @@ public class WeaponBehaviour : MonoBehaviour
 
             case HammerStage.Attack:
                 if (hammerStageTimer >= definition.hammerAttackDuration)
+                {
                     hammerSlamActive = false;
+                    hammerStage = HammerStage.None;
+                    hammerStageTimer = 0f;
+                    if (playerAnimator != null) playerAnimator.EndHammerPose();
+                }
                 break;
         }
     }
@@ -566,10 +652,11 @@ public class WeaponBehaviour : MonoBehaviour
 
         Bounds bounds = source.bounds;
         Vector3 half = bounds.extents + Vector3.one * 0.02f;
-        Collider[] hits = Physics.OverlapBox(bounds.center, half, Quaternion.identity, ~0, QueryTriggerInteraction.Collide);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(bounds.center, half,
+            Quaternion.identity, ~0, QueryTriggerInteraction.Collide, ref hammerOverlapBuffer);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
+            Collider hit = hammerOverlapBuffer[i];
             if (DamageQueryFilter.IsIgnored(hit) || IsOwnerOrPlayer(hit) || !IsHammerContact(hit)) continue;
             direction = (hit.bounds.center - bounds.center).normalized;
             if (direction.sqrMagnitude < 0.001f) direction = Vector3.down;
@@ -597,12 +684,13 @@ public class WeaponBehaviour : MonoBehaviour
         {
             Bounds bounds = source.bounds;
             Vector3 half = bounds.extents + Vector3.one * 0.02f;
-            Collider[] hits = Physics.OverlapBox(bounds.center, half, Quaternion.identity, ~0, QueryTriggerInteraction.Collide);
-            var struck = new HashSet<GameObject>();
-            for (int i = 0; i < hits.Length; i++)
+            int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(bounds.center, half,
+                Quaternion.identity, ~0, QueryTriggerInteraction.Collide, ref hammerOverlapBuffer);
+            hammerTargets.Clear();
+            for (int i = 0; i < hitCount; i++)
             {
-                Collider hit = hits[i];
-                if (hit == null || IsOwnerOrPlayer(hit) || !IsHammerContact(hit) || !struck.Add(hit.gameObject)) continue;
+                Collider hit = hammerOverlapBuffer[i];
+                if (hit == null || IsOwnerOrPlayer(hit) || !IsHammerContact(hit) || !hammerTargets.Add(hit.gameObject)) continue;
                 TryHit(hit, damage, direction);
             }
         }
@@ -620,19 +708,20 @@ public class WeaponBehaviour : MonoBehaviour
     }
 
     /// <summary>Read-only material lookup for the surface the hammer actually hit.</summary>
-    private static Color SurfaceColor(Collider contact)
+    private Color SurfaceColor(Collider contact)
     {
         if (contact == null) return new Color(0.8f, 0.78f, 0.72f, 1f);
 
-        Renderer[] renderers = contact.GetComponentsInParent<Renderer>(true);
-        if (renderers == null || renderers.Length == 0)
-            renderers = contact.GetComponentsInChildren<Renderer>(true);
+        hammerRenderers.Clear();
+        contact.GetComponentsInParent(true, hammerRenderers);
+        if (hammerRenderers.Count == 0)
+            contact.GetComponentsInChildren(true, hammerRenderers);
 
-        if (renderers != null)
+        if (hammerRenderers.Count > 0)
         {
-            for (int i = 0; i < renderers.Length; i++)
+            for (int i = 0; i < hammerRenderers.Count; i++)
             {
-                Material material = renderers[i].sharedMaterial;
+                Material material = hammerRenderers[i].sharedMaterial;
                 if (material == null) continue;
 
                 Color color = material.HasProperty("_BaseColor")
@@ -742,12 +831,13 @@ public class WeaponBehaviour : MonoBehaviour
             Transform mount = body.transform.Find("Model/AttackPivot/" + definition.mountPoint);
             if (mount == null)
             {
-                Transform[] all = body.GetComponentsInChildren<Transform>(true);
-                for (int i = 0; i < all.Length; i++)
+                mountSearch.Clear();
+                body.GetComponentsInChildren(true, mountSearch);
+                for (int i = 0; i < mountSearch.Count; i++)
                 {
-                    if (all[i].name == definition.mountPoint)
+                    if (mountSearch[i].name == definition.mountPoint)
                     {
-                        mount = all[i];
+                        mount = mountSearch[i];
                         break;
                     }
                 }
@@ -766,14 +856,14 @@ public class WeaponBehaviour : MonoBehaviour
     {
         if (hit == null) return true;
         if (owner != null && (hit.gameObject == owner.gameObject || hit.transform.IsChildOf(owner.transform))) return true;
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
+        DamageQueryFilter.GetBehaviours(hit, behaviours);
 
         // A boss is a character body too, but it is a valid target: its own
         // BossHealth parries the blow instead of the weapon ignoring it.
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is BossHealth) return false;
 
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is PlayerHealth || behaviours[i] is CharacterBody) return true;
         return false;
     }
@@ -782,12 +872,12 @@ public class WeaponBehaviour : MonoBehaviour
     /// Solid colliders always count. Trigger colliders only count when they belong to
     /// a damageable target, so dialogue/vision zones cannot fire HammerAttack early.
     /// </summary>
-    private static bool IsHammerContact(Collider hit)
+    private bool IsHammerContact(Collider hit)
     {
         if (hit == null) return false;
         if (!hit.isTrigger) return true;
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        DamageQueryFilter.GetBehaviours(hit, behaviours);
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is MobHealth || behaviours[i] is IDamageable) return true;
         return false;
     }
@@ -810,8 +900,8 @@ public class WeaponBehaviour : MonoBehaviour
 
     private bool TryHit(Collider hit, int amount, Vector3 direction)
     {
-        MonoBehaviour[] behaviours = hit.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        DamageQueryFilter.GetBehaviours(hit, behaviours);
+        for (int i = 0; i < behaviours.Count; i++)
         {
             if (behaviours[i] is MobHealth mob)
             {
@@ -820,7 +910,7 @@ public class WeaponBehaviour : MonoBehaviour
                 return true;
             }
         }
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
         {
             if (behaviours[i] is IDamageable damageable)
             {

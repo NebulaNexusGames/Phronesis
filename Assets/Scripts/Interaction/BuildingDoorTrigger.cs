@@ -453,9 +453,9 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
         Animator animator = body.GetComponent<Animator>();
         if (animator == null) return;
 
-        animator.SetFloat("Speed", new Vector2(velocity.x, velocity.z).magnitude);
-        animator.SetBool("Grounded", grounded);
-        animator.SetBool("Crouch", false);
+        AnimatorSafety.SetFloat(animator, "Speed", new Vector2(velocity.x, velocity.z).magnitude);
+        AnimatorSafety.SetBool(animator, "Grounded", grounded);
+        AnimatorSafety.SetBool(animator, "Crouch", false);
     }
 
     private IEnumerator TravelRoutine(float maxDistance)

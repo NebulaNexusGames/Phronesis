@@ -46,6 +46,10 @@ public class WeaponProjectile : ParryableProjectile
     // cooldown by collider let a single scythe pass apply its damage twice in
     // the same frame and delete a small mob instantly.
     private readonly Dictionary<GameObject, float> lastHitTimes = new Dictionary<GameObject, float>();
+    private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
+    private static readonly List<MonoBehaviour> solidBehaviours = new List<MonoBehaviour>(16);
+    private static Collider[] solidOverlapBuffer;
+    private Collider[] overlapBuffer;
 
     /// <summary>Only one scythe may be in flight at a time.</summary>
     public static bool TryRegisterScythe()
@@ -254,12 +258,12 @@ public class WeaponProjectile : ParryableProjectile
         // Trigger colliders are queried too, but only damageable ones are accepted.
         // This keeps the weapon from reacting to dialogue/vision zones while still
         // letting it hit targets whose hitbox is authored as a trigger.
-        Collider[] overlaps = DamageQueryFilter.OverlapSideView(transform.position, hitRadius);
-        for (int i = 0; i < overlaps.Length; i++)
+        int overlapCount = DamageQueryFilter.OverlapSideView(transform.position, hitRadius, ref overlapBuffer);
+        for (int i = 0; i < overlapCount; i++)
         {
             // The projectile may have been destroyed by an earlier overlap.
             if (this == null) return;
-            HandleContact(overlaps[i]);
+            HandleContact(overlapBuffer[i]);
         }
     }
 
@@ -269,7 +273,13 @@ public class WeaponProjectile : ParryableProjectile
 
         // Once reflected, the projectile is on the player's side. It must pass by
         // Love and keep flying to the original shooter instead of hitting again.
-        if (IsParried && IsPlayerCollider(other)) return;
+        bool behavioursReady = false;
+        if (IsParried)
+        {
+            DamageQueryFilter.GetBehaviours(other, behaviours);
+            behavioursReady = true;
+            if (IsPlayerBehaviours(behaviours)) return;
+        }
 
         if (!IsParried && owner != null &&
             (other.gameObject == owner || other.transform.IsChildOf(owner.transform))) return;
@@ -279,7 +289,7 @@ public class WeaponProjectile : ParryableProjectile
         // an ordinary player weapon.
         if (IsParried && IsSourceCollider(other))
         {
-            ApplyDamage(other, damage, velocity.normalized);
+            ApplyDamage(behaviours, damage, velocity.normalized);
             Destroy(gameObject);
             return;
         }
@@ -290,15 +300,16 @@ public class WeaponProjectile : ParryableProjectile
         float repeatDelay = kind == WeaponKind.Scythe ? 1.5f : 0.25f;
         if (lastHitTimes.TryGetValue(hitActor, out float last) && Time.time - last < repeatDelay) return;
 
-        MonoBehaviour[] contactBehaviours = other.GetComponentsInParent<MonoBehaviour>();
+        if (!behavioursReady) DamageQueryFilter.GetBehaviours(other, behaviours);
         PlayerHealth contactPlayer = null;
-        for (int i = 0; i < contactBehaviours.Length; i++)
+        bool hasMobOrDamageable = false;
+        for (int i = 0; i < behaviours.Count; i++)
         {
-            if (contactBehaviours[i] is PlayerHealth player)
-            {
+            MonoBehaviour behaviour = behaviours[i];
+            if (contactPlayer == null && behaviour is PlayerHealth player)
                 contactPlayer = player;
-                break;
-            }
+            if (behaviour is MobHealth || behaviour is IDamageable)
+                hasMobOrDamageable = true;
         }
 
         if (contactPlayer != null && parryType != ParryType.NoParry)
@@ -321,7 +332,7 @@ public class WeaponProjectile : ParryableProjectile
             }
         }
 
-        bool damageable = IsMobCollider(other) || FindDamageable(other) != null ||
+        bool damageable = hasMobOrDamageable ||
                           (contactPlayer != null && parryType != ParryType.NoParry);
         // Non-damageable triggers are ignored; damageable trigger hitboxes count as hits.
         if (other.isTrigger && !damageable) return;
@@ -342,7 +353,7 @@ public class WeaponProjectile : ParryableProjectile
             case WeaponKind.Frisbee:
                 if (damageable)
                 {
-                    ApplyDamage(other, damage, velocity.normalized);
+                    ApplyDamage(behaviours, damage, velocity.normalized);
                     // Enemy bounces make the frisbee hurt more.
                     damage++;
                 }
@@ -358,7 +369,7 @@ public class WeaponProjectile : ParryableProjectile
                 if (damageable)
                 {
                     // A mob hit does not interrupt the boomerang flight.
-                    ApplyDamage(other, damage, velocity.normalized);
+                    ApplyDamage(behaviours, damage, velocity.normalized);
                 }
                 else
                 {
@@ -374,7 +385,7 @@ public class WeaponProjectile : ParryableProjectile
                 break;
 
             default:
-                if (damageable) ApplyDamage(other, damage, velocity.normalized);
+                if (damageable) ApplyDamage(behaviours, damage, velocity.normalized);
                 if (bounce) Bounce(other);
                 else Destroy(gameObject);
                 break;
@@ -496,39 +507,40 @@ public class WeaponProjectile : ParryableProjectile
 
     private static bool IsInsideSolid(Vector3 point, Collider ignore)
     {
-        Collider[] overlaps = Physics.OverlapSphere(point, 0.18f, ~0, QueryTriggerInteraction.Ignore);
-        for (int i = 0; i < overlaps.Length; i++)
+        int overlapCount = DamageQueryFilter.OverlapSphereNonAlloc(point, 0.18f, ~0,
+            QueryTriggerInteraction.Ignore, ref solidOverlapBuffer);
+        for (int i = 0; i < overlapCount; i++)
         {
-            Collider c = overlaps[i];
+            Collider c = solidOverlapBuffer[i];
             if (c == null || c == ignore || c.isTrigger) continue;
-            if (IsPlayerCollider(c) || IsMobCollider(c)) continue;
+            DamageQueryFilter.GetBehaviours(c, solidBehaviours);
+            if (IsPlayerBehaviours(solidBehaviours) || IsMobBehaviours(solidBehaviours)) continue;
             return true;
         }
         return false;
     }
 
-    private bool ApplyDamage(Collider other, int amount, Vector3 direction)
+    private bool ApplyDamage(List<MonoBehaviour> targetBehaviours, int amount, Vector3 direction)
     {
-        MonoBehaviour[] behaviours = other.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < targetBehaviours.Count; i++)
         {
-            if (behaviours[i] is MobHealth mob)
+            if (targetBehaviours[i] is MobHealth mob)
             {
                 mob.TakeDamage(amount, kind == WeaponKind.Acid ? "AcidSplash" : "ThrowHit");
                 return true;
             }
         }
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < targetBehaviours.Count; i++)
         {
-            if (behaviours[i] is IDamageable damageable)
+            if (targetBehaviours[i] is IDamageable damageable)
             {
                 damageable.TakeDamage(amount, direction);
                 return true;
             }
         }
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < targetBehaviours.Count; i++)
         {
-            if (behaviours[i] is PlayerHealth player && parryType != ParryType.NoParry)
+            if (targetBehaviours[i] is PlayerHealth player && parryType != ParryType.NoParry)
             {
                 Vector3 source = owner != null ? owner.transform.position
                     : transform.position - direction;
@@ -564,28 +576,18 @@ public class WeaponProjectile : ParryableProjectile
         }
     }
 
-    private static IDamageable FindDamageable(Collider other)
+    private static bool IsMobBehaviours(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = other.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
-            if (behaviours[i] is IDamageable damageable) return damageable;
-        return null;
-    }
-
-    private static bool IsMobCollider(Collider other)
-    {
-        MonoBehaviour[] behaviours = other.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is MobHealth || behaviours[i] is IDamageable) return true;
         return false;
     }
 
-    private static bool IsPlayerCollider(Collider other)
+    private static bool IsPlayerBehaviours(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = other.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is BossHealth) return false;
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is PlayerHealth || behaviours[i] is CharacterBody) return true;
         return false;
     }

@@ -62,6 +62,7 @@ public static class ParryWorldDimmer
             Entries.Add(new Entry { Renderer = renderer, Original = original });
         }
 
+        if (Entries.Count > 0) LavaLampClock.NotifyExternalPropertyBlockWrite();
         applied = Entries.Count > 0;
     }
 
@@ -75,6 +76,7 @@ public static class ParryWorldDimmer
             if (entry.Renderer != null) entry.Renderer.SetPropertyBlock(entry.Original);
         }
 
+        LavaLampClock.NotifyExternalPropertyBlockWrite();
         Entries.Clear();
         applied = false;
     }

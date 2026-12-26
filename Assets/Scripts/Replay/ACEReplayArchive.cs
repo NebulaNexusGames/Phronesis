@@ -148,6 +148,9 @@ public sealed class ACEReplayActorTrack
 {
     public string actorId = "";
     public string actorName = "";
+    // Controller identity exported alongside the track so playback can rebuild
+    // a dynamically added/replaced Animator (corpse rigs) after a scene load.
+    public string animatorControllerName = "";
     public int firstFrameIndex;
     public bool instantiated;
     public int deletedFrame = -1;
@@ -264,6 +267,7 @@ public static class ACEReplayArchive
             {
                 actorId = actorId,
                 actorName = actorName,
+                animatorControllerName = record.GetAnimatorControllerName(),
                 firstFrameIndex = record.GetFirstFrameIndex(),
                 instantiated = record.IsInstantiated(),
                 deletedFrame = record.GetRecordDeletedFrame(),
@@ -637,6 +641,9 @@ public static class ACEReplayArchive
         HashSet<ACEReplay.Record> importedRecords =
             new HashSet<ACEReplay.Record>();
         List<ACEReplayActorTrack> unmatchedTracks = new List<ACEReplayActorTrack>();
+        PlaybackAnimatorPool animatorPool = new PlaybackAnimatorPool(scene);
+        try
+        {
         ACEReplayActorTrack[] tracks = segment.actors ?? Array.Empty<ACEReplayActorTrack>();
         for (int i = 0; i < tracks.Length; i++)
         {
@@ -646,14 +653,15 @@ public static class ACEReplayArchive
             if (TryFindSceneRecord(track.actorId, recordsById, out ACEReplay.Record record))
             {
                 if (!importedRecords.Add(record)) continue;
-                if (ImportTrack(record, track, manager)) imported++;
+                if (ImportTrack(record, track, manager, animatorPool)) imported++;
                 continue;
             }
 
             unmatchedTracks.Add(track);
         }
 
-        if (unmatchedTracks.Count == 0) return PruneEmptyRecords(manager, imported);
+        if (unmatchedTracks.Count == 0)
+            return PruneEmptyRecords(manager, imported);
 
         // Runtime-spawned actors that do not exist in a fresh scene arrive as
         // a root track plus child tracks (for example CrystalFrog roots and
@@ -714,10 +722,15 @@ public static class ACEReplayArchive
 
                 ACEReplay.Record record = EnsurePlaybackRecord(target, manager);
                 if (record == null || !importedRecords.Add(record)) continue;
-                if (ImportTrack(record, track, manager)) imported++;
+                if (ImportTrack(record, track, manager, animatorPool)) imported++;
             }
         }
         return PruneEmptyRecords(manager, imported);
+        }
+        finally
+        {
+            animatorPool.Dispose();
+        }
     }
 
     /// <summary>
@@ -775,15 +788,326 @@ public static class ACEReplayArchive
     }
 
     private static bool ImportTrack(ACEReplay.Record record, ACEReplayActorTrack track,
-        ACEReplay.ReplayManager manager)
+        ACEReplay.ReplayManager manager, PlaybackAnimatorPool animatorPool)
     {
         if (record == null || !IsUsableTrack(track)) return false;
         record.replay = manager;
         record.Initialize();
         record.ImportFrameData(track.frames, track.firstFrameIndex,
             track.instantiated, track.deletedFrame);
+        // Rebuild missing Animators (especially archived corpse rigs) after the
+        // frames are in place so playback knows the recorded controller identity.
+        EnsureTrackAnimator(record, track, animatorPool);
+        record.RefreshComponents();
         manager.AddRecord(record);
         return true;
+    }
+
+    private static void EnsureTrackAnimator(ACEReplay.Record record,
+        ACEReplayActorTrack track, PlaybackAnimatorPool pool)
+    {
+        if (record == null || track == null || pool == null) return;
+        if (!TrackHasAnimatorData(track.frames)) return;
+
+        Animator existing = record.GetComponent<Animator>();
+        RuntimeAnimatorController existingController = null;
+        if (existing != null)
+        {
+            try { existingController = existing.runtimeAnimatorController; }
+            catch (UnityException) { existingController = null; }
+        }
+
+        // Keep an already wired rig when it matches the archived controller name.
+        string controllerName = track.animatorControllerName ?? string.Empty;
+        if (existingController != null && !string.IsNullOrEmpty(controllerName) &&
+            string.Equals(existingController.name, controllerName,
+                StringComparison.OrdinalIgnoreCase))
+            return;
+
+        RuntimeAnimatorController resolved = pool.Resolve(track);
+        if (resolved == null) return;
+        if (existingController != null && ReferenceEquals(existingController, resolved))
+            return;
+
+        // Add a missing Animator or replace a placeholder/wrong controller.
+        record.EnsurePlaybackAnimator(resolved, existing != null);
+    }
+
+    private static bool TrackHasAnimatorData(ACEReplay.FrameData[] frames)
+    {
+        if (frames == null) return false;
+        for (int i = 0; i < frames.Length; i++)
+        {
+            ACEReplay.FrameData frame = frames[i];
+            if (frame == null) continue;
+            int[] hashes = frame.animatorStateHashes;
+            if (hashes != null)
+            {
+                for (int layer = 0; layer < hashes.Length; layer++)
+                    if (hashes[layer] != 0) return true;
+            }
+            ACEReplay.AnimatorParameterData[] parameters = frame.animatorParameters;
+            if (parameters != null && parameters.Length > 0) return true;
+        }
+        return false;
+    }
+
+    private static bool TryBuildStateRequirements(ACEReplayActorTrack track,
+        out List<KeyValuePair<long, int>> requirements, out string cacheKey)
+    {
+        requirements = new List<KeyValuePair<long, int>>();
+        cacheKey = string.Empty;
+        if (track == null || track.frames == null) return false;
+
+        Dictionary<long, int> counts = new Dictionary<long, int>();
+        for (int i = 0; i < track.frames.Length; i++)
+        {
+            ACEReplay.FrameData frame = track.frames[i];
+            if (frame == null || frame.animatorStateHashes == null) continue;
+            int[] hashes = frame.animatorStateHashes;
+            for (int layer = 0; layer < hashes.Length; layer++)
+            {
+                int hash = hashes[layer];
+                if (hash == 0) continue;
+                long key = ((long)layer << 32) | (uint)hash;
+                counts.TryGetValue(key, out int count);
+                counts[key] = count + 1;
+            }
+        }
+        if (counts.Count == 0) return false;
+
+        List<long> keys = new List<long>(counts.Keys);
+        keys.Sort();
+        StringBuilder builder = new StringBuilder(keys.Count * 16);
+        for (int i = 0; i < keys.Count; i++)
+        {
+            long key = keys[i];
+            int count = counts[key];
+            requirements.Add(new KeyValuePair<long, int>(key, count));
+            builder.Append(key).Append(':').Append(count).Append(';');
+        }
+        cacheKey = builder.ToString();
+        return true;
+    }
+
+    /// <summary>
+    /// Import-time resolver for controllers whose Animator was not serialized
+    /// on a scene actor (for example a corpse rig built at runtime during the
+    /// recorded session). First matches the exported controller name, then
+    /// falls back to matching archived state hashes against scene/loaded
+    /// controllers, preferring the shared Love controller on ties.
+    /// </summary>
+    private sealed class PlaybackAnimatorPool : IDisposable
+    {
+        private readonly Scene scene;
+        private readonly List<RuntimeAnimatorController> controllers =
+            new List<RuntimeAnimatorController>();
+        private readonly Dictionary<string, RuntimeAnimatorController> byName =
+            new Dictionary<string, RuntimeAnimatorController>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, RuntimeAnimatorController> byStateKey =
+            new Dictionary<string, RuntimeAnimatorController>(StringComparer.Ordinal);
+        private bool collected;
+        private GameObject probeObject;
+        private Animator probe;
+        private bool probeUnavailable;
+
+        public PlaybackAnimatorPool(Scene scene)
+        {
+            this.scene = scene;
+        }
+
+        private void EnsureControllers()
+        {
+            if (collected) return;
+            collected = true;
+
+            Animator[] animators = UnityEngine.Object.FindObjectsByType<Animator>(
+                FindObjectsInactive.Include);
+            for (int i = 0; i < animators.Length; i++)
+            {
+                Animator animator = animators[i];
+                if (animator == null || animator.gameObject.scene != scene) continue;
+                RuntimeAnimatorController controller = null;
+                try { controller = animator.runtimeAnimatorController; }
+                catch (UnityException) { controller = null; }
+                AddController(controller);
+            }
+
+            // Controllers referenced by loaded prefabs/assets may not be mounted
+            // on any scene Animator (for example a runtime-only corpse rig).
+            RuntimeAnimatorController[] loaded =
+                Resources.FindObjectsOfTypeAll<RuntimeAnimatorController>();
+            for (int i = 0; i < loaded.Length; i++)
+                AddController(loaded[i]);
+        }
+
+        private void AddController(RuntimeAnimatorController controller)
+        {
+            if (controller == null) return;
+            for (int i = 0; i < controllers.Count; i++)
+                if (ReferenceEquals(controllers[i], controller)) return;
+            controllers.Add(controller);
+        }
+
+        private RuntimeAnimatorController FindByName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            for (int i = 0; i < controllers.Count; i++)
+            {
+                RuntimeAnimatorController controller = controllers[i];
+                if (controller != null &&
+                    string.Equals(controller.name, name, StringComparison.OrdinalIgnoreCase))
+                    return controller;
+            }
+            RuntimeAnimatorController loaded =
+                Resources.Load<RuntimeAnimatorController>(name);
+            if (loaded != null)
+            {
+                AddController(loaded);
+                return loaded;
+            }
+            return null;
+        }
+
+        public RuntimeAnimatorController Resolve(ACEReplayActorTrack track)
+        {
+            if (track == null) return null;
+            EnsureControllers();
+
+            string name = track.animatorControllerName ?? string.Empty;
+            if (!string.IsNullOrEmpty(name))
+            {
+                if (!byName.TryGetValue(name, out RuntimeAnimatorController named))
+                {
+                    named = FindByName(name);
+                    byName[name] = named;
+                }
+                if (named != null) return named;
+            }
+
+            if (!TryBuildStateRequirements(track,
+                    out List<KeyValuePair<long, int>> requirements, out string stateKey))
+                return null;
+            if (byStateKey.TryGetValue(stateKey, out RuntimeAnimatorController cached))
+                return cached;
+
+            RuntimeAnimatorController best = null;
+            int bestScore = 0;
+            for (int i = 0; i < controllers.Count; i++)
+            {
+                RuntimeAnimatorController candidate = controllers[i];
+                int score = ScoreController(candidate, requirements);
+                if (score <= 0) continue;
+                if (score > bestScore ||
+                    (score == bestScore && PreferController(candidate, best)))
+                {
+                    best = candidate;
+                    bestScore = score;
+                }
+            }
+            byStateKey[stateKey] = best;
+            return best;
+        }
+
+        private static bool PreferController(RuntimeAnimatorController candidate,
+            RuntimeAnimatorController current)
+        {
+            if (candidate == null) return false;
+            if (current == null) return true;
+            bool candidateLove = IsLoveController(candidate);
+            bool currentLove = IsLoveController(current);
+            if (candidateLove != currentLove) return candidateLove;
+            return string.CompareOrdinal(candidate.name, current.name) < 0;
+        }
+
+        private static bool IsLoveController(RuntimeAnimatorController controller)
+        {
+            if (controller == null) return false;
+            string name = controller.name;
+            return !string.IsNullOrEmpty(name) &&
+                   name.IndexOf("Love", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private int ScoreController(RuntimeAnimatorController controller,
+            List<KeyValuePair<long, int>> requirements)
+        {
+            if (controller == null || requirements == null || requirements.Count == 0)
+                return 0;
+            if (!PrepareProbe(controller)) return 0;
+
+            int layerCount = 0;
+            try { layerCount = probe.layerCount; }
+            catch (UnityException) { return 0; }
+
+            int score = 0;
+            for (int i = 0; i < requirements.Count; i++)
+            {
+                long key = requirements[i].Key;
+                int layer = (int)(key >> 32);
+                int hash = unchecked((int)(key & 0xFFFFFFFFL));
+                if (layer < 0 || layer >= layerCount) continue;
+                try
+                {
+                    if (probe.HasState(layer, hash))
+                        score += requirements[i].Value;
+                }
+                catch (UnityException)
+                {
+                }
+            }
+            return score;
+        }
+
+        private bool PrepareProbe(RuntimeAnimatorController controller)
+        {
+            if (probeUnavailable) return false;
+            if (probe == null)
+            {
+                try
+                {
+                    probeObject = new GameObject("ACE Replay Animator Probe");
+                    probeObject.hideFlags = HideFlags.HideAndDontSave;
+                    probe = probeObject.AddComponent<Animator>();
+                    probe.enabled = true;
+                    probe.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                    probe.applyRootMotion = false;
+                }
+                catch (UnityException)
+                {
+                    probeUnavailable = true;
+                    return false;
+                }
+                if (probe == null)
+                {
+                    probeUnavailable = true;
+                    return false;
+                }
+            }
+
+            try
+            {
+                if (!ReferenceEquals(probe.runtimeAnimatorController, controller))
+                    probe.runtimeAnimatorController = controller;
+                probe.Rebind();
+                if (!probe.isInitialized) probe.Update(0f);
+                return probe.isInitialized;
+            }
+            catch (UnityException)
+            {
+                return false;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (probeObject == null) return;
+            if (Application.isPlaying)
+                UnityEngine.Object.Destroy(probeObject);
+            else
+                UnityEngine.Object.DestroyImmediate(probeObject);
+            probeObject = null;
+            probe = null;
+        }
     }
 
     private static ACEReplayActorTrack FindRootTrack(List<ACEReplayActorTrack> group)

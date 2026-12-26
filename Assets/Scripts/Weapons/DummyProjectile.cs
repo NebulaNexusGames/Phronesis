@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -19,6 +20,8 @@ public class DummyProjectile : ParryableProjectile
     private bool hitApplied;
     private TrailEmitter trail;
     private float parrySpeed;
+    private Collider[] overlapBuffer;
+    private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
     public void Initialize(Vector3 initialVelocity, GameObject ownerObject, float targetZ = 0f,
         ParryType mode = ParryType.NoParry, Vector3 memorizedTarget = default)
@@ -87,12 +90,12 @@ public class DummyProjectile : ParryableProjectile
         // X/Y hit area tight while allowing the reflected shot to actually overlap
         // the dummy that fired it.
         float zHalf = Mathf.Max(2.5f, Mathf.Abs(planeZ) + 1.5f);
-        Collider[] overlaps = Physics.OverlapBox(transform.position,
+        int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(transform.position,
             new Vector3(0.6f, 0.6f, zHalf), Quaternion.identity, ~0,
-            QueryTriggerInteraction.Collide);
-        for (int i = 0; i < overlaps.Length; i++)
+            QueryTriggerInteraction.Collide, ref overlapBuffer);
+        for (int i = 0; i < hitCount; i++)
         {
-            if (ApplyHit(overlaps[i])) return;
+            if (ApplyHit(overlapBuffer[i])) return;
         }
     }
 
@@ -102,15 +105,22 @@ public class DummyProjectile : ParryableProjectile
 
         // A reflected shot belongs to the player's side: it must fly past Love and
         // strike the shooter, not immediately overlap the player and deal damage.
-        if (IsParried && IsPlayerCollider(other)) return false;
+        bool behavioursReady = false;
+        if (IsParried)
+        {
+            DamageQueryFilter.GetBehaviours(other, behaviours);
+            behavioursReady = true;
+            if (IsPlayerCollider(behaviours)) return false;
+        }
 
         if (owner != null && (other.gameObject == owner || other.transform.IsChildOf(owner.transform)))
             return false;
 
-        MonoBehaviour[] behaviours = other.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        if (!behavioursReady) DamageQueryFilter.GetBehaviours(other, behaviours);
+        for (int i = 0; i < behaviours.Count; i++)
         {
-            if (behaviours[i] is IDamageable damageable)
+            MonoBehaviour behaviour = behaviours[i];
+            if (behaviour is IDamageable damageable)
             {
                 damageable.TakeDamage(damage, velocity.normalized);
                 Finish();
@@ -119,7 +129,7 @@ public class DummyProjectile : ParryableProjectile
 
             // PlayerHealth is the player's damage target but does not implement
             // IDamageable, so handle it explicitly for dummy retaliation shots.
-            if (behaviours[i] is PlayerHealth player)
+            if (behaviour is PlayerHealth player)
             {
                 Vector3 source = owner != null ? owner.transform.position
                     : transform.position - velocity.normalized;
@@ -167,12 +177,11 @@ public class DummyProjectile : ParryableProjectile
         }
     }
 
-    private static bool IsPlayerCollider(Collider other)
+    private static bool IsPlayerCollider(List<MonoBehaviour> behaviours)
     {
-        MonoBehaviour[] behaviours = other.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
             if (behaviours[i] is BossHealth) return false;
-        for (int i = 0; i < behaviours.Length; i++)
+        for (int i = 0; i < behaviours.Count; i++)
         {
             if (behaviours[i] is PlayerHealth || behaviours[i] is CharacterBody) return true;
         }

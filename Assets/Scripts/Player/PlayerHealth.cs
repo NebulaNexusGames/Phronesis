@@ -54,6 +54,15 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     private float displayedTactility;
     private Color tactilityBaseColor = Color.magenta;
     private bool tactilityColorCached;
+    private Image tactilityFillImage;
+    private Color tactilityAppliedColor;
+    private bool tactilityColorApplied;
+    private float tactilityAppliedSliderValue;
+    private bool tactilitySliderApplied;
+    private int appliedBluHp = -1;
+    private int appliedRoseHp = -1;
+    private int appliedLowHealth = -1;
+    private int appliedLowHealthVersion = -1;
     private float gazeTimer;
     private bool healing;
     private float healTimer;
@@ -1113,25 +1122,47 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     private void UpdateUI()
     {
-        if (bluHpCells != null)
+        if (appliedBluHp != bluHp)
         {
-            for (int i = 0; i < bluHpCells.Length; i++)
+            appliedBluHp = bluHp;
+            if (bluHpCells != null)
             {
-                if (bluHpCells[i] != null)
-                    bluHpCells[i].SetActive(i < bluHp);
+                for (int i = 0; i < bluHpCells.Length; i++)
+                {
+                    if (bluHpCells[i] != null)
+                        bluHpCells[i].SetActive(i < bluHp);
+                }
             }
         }
 
-        if (roseHpCells != null)
+        if (appliedRoseHp != roseHp)
         {
-            for (int i = 0; i < roseHpCells.Length; i++)
+            appliedRoseHp = roseHp;
+            if (roseHpCells != null)
             {
-                if (roseHpCells[i] != null)
-                    roseHpCells[i].SetActive(i < roseHp);
+                for (int i = 0; i < roseHpCells.Length; i++)
+                {
+                    if (roseHpCells[i] != null)
+                        roseHpCells[i].SetActive(i < roseHp);
+                }
             }
         }
 
-        ScreenEffects.SetLowHealth(bluHp + roseHp <= maxHp);
+        if (!ScreenEffects.ReplaySuppressed)
+        {
+            // ScreenEffects clears itself while replay is active and ignores writes
+            // during it. Watching its clear counter makes us reapply the current
+            // low-health target on the first frame after playback, even when this
+            // component did not tick during the replay.
+            int lowHealth = bluHp + roseHp <= maxHp ? 1 : 0;
+            int clearVersion = ScreenEffects.VisualClearVersion;
+            if (lowHealth != appliedLowHealth || clearVersion != appliedLowHealthVersion)
+            {
+                appliedLowHealth = lowHealth;
+                appliedLowHealthVersion = clearVersion;
+                ScreenEffects.SetLowHealth(lowHealth != 0);
+            }
+        }
 
         if (tactilitySlider != null)
         {
@@ -1141,13 +1172,21 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
                 tactilityLerpSpeed * Time.deltaTime);
             float targetValue = Mathf.Lerp(tactilitySlider.minValue, tactilitySlider.maxValue,
                 displayedTactility);
-            tactilitySlider.value = targetValue;
+            if (!tactilitySliderApplied || tactilityAppliedSliderValue != targetValue)
+            {
+                tactilitySliderApplied = true;
+                tactilityAppliedSliderValue = targetValue;
+                tactilitySlider.value = targetValue;
+            }
 
             // A full bar breathes in the game's synerose pair (cyan and pink) so
             // the player notices the heal is ready; anything less stays calm.
-            Image fill = tactilitySlider.fillRect != null
-                ? tactilitySlider.fillRect.GetComponent<Image>()
-                : null;
+            if (tactilityFillImage == null && tactilitySlider.fillRect != null)
+            {
+                tactilityFillImage = tactilitySlider.fillRect.GetComponent<Image>();
+                tactilityColorApplied = false;
+            }
+            Image fill = tactilityFillImage;
             if (fill != null)
             {
                 if (!tactilityColorCached)
@@ -1156,6 +1195,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
                     tactilityColorCached = true;
                 }
 
+                Color targetColor;
                 if (tactility >= 1f)
                 {
                     float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 7.5f);
@@ -1163,11 +1203,18 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
                     Color pink = new Color(1f, 0.22f, 0.72f, 1f);
                     Color synerose = Color.Lerp(cyan, pink, pulse);
                     synerose.a = tactilityBaseColor.a;
-                    fill.color = Color.Lerp(tactilityBaseColor, synerose, 0.45f + 0.55f * pulse);
+                    targetColor = Color.Lerp(tactilityBaseColor, synerose, 0.45f + 0.55f * pulse);
                 }
                 else
                 {
-                    fill.color = tactilityBaseColor;
+                    targetColor = tactilityBaseColor;
+                }
+
+                if (!tactilityColorApplied || tactilityAppliedColor != targetColor)
+                {
+                    tactilityColorApplied = true;
+                    tactilityAppliedColor = targetColor;
+                    fill.color = targetColor;
                 }
             }
         }

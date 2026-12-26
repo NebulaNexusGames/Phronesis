@@ -96,6 +96,7 @@ public class BossController : MonoBehaviour
     private readonly HashSet<ParryableProjectile> countedParries = new HashSet<ParryableProjectile>();
 
     private GameObject shieldVisual;
+    private Collider[] swordOverlapBuffer = new Collider[32];
     private Coroutine attackRoutine;
     private Coroutine shieldFlashRoutine;
     private WeaponDefinition fallbackWeapon;
@@ -696,10 +697,10 @@ public class BossController : MonoBehaviour
         float halfReach = Mathf.Max(0.75f, 0.6f + reach * 0.6f);
         Vector3 halfExtents = new Vector3(halfReach, 2.2f, 3f);
 
-        Collider[] hits = DamageQueryFilter.OverlapSideView(center, halfExtents);
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = DamageQueryFilter.OverlapSideView(center, halfExtents, ref swordOverlapBuffer);
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider hit = hits[i];
+            Collider hit = swordOverlapBuffer[i];
             if (hit == null || DamageQueryFilter.IsIgnored(hit)) continue;
             if (hit.transform.IsChildOf(transform)) continue;
 

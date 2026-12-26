@@ -71,6 +71,12 @@ public class PlayerShield : MonoBehaviour
     private bool pendingPerfect;
     private AnimatorUpdateMode savedAnimatorMode;
     private float savedAnimatorSpeed = 1f;
+    private bool savedAnimatorEnabled;
+    private AnimatorCullingMode savedAnimatorCullingMode;
+    private bool savedAnimatorApplyRootMotion;
+    private bool hasSavedAnimatorState;
+    private float savedTimeScale = 1f;
+    private bool parryOwnsTimeScale;
     private float savedFov = -1f;
 
     /// <summary>
@@ -92,6 +98,42 @@ public class PlayerShield : MonoBehaviour
             shieldVisual = transform.Find("Love/Model/AttackPivot/WeaponMount/Shield");
     }
 
+    private void OnEnable()
+    {
+        if (animator == null) animator = GetComponentInChildren<Animator>(true);
+        if (body == null) body = GetComponentInChildren<CharacterBody>(true);
+        if (health == null) health = GetComponent<PlayerHealth>();
+        if (merge == null) merge = GetComponent<MergeController>();
+        if (merge == null) merge = FindAnyObjectByType<MergeController>();
+        if (shieldVisual == null)
+            shieldVisual = transform.Find("Love/Model/AttackPivot/WeaponMount/Shield");
+
+        // Leaving replay (Record.ManageScripts(true)) or re-enabling the
+        // component must not inherit a frozen parry or a raised shield pose.
+        if (parryRoutine != null)
+        {
+            StopCoroutine(parryRoutine);
+            parryRoutine = null;
+        }
+        held = false;
+        parryTimer = 0f;
+        armedThisPress.Clear();
+        pendingProjectile = null;
+        pendingPerfect = false;
+        parrying = false;
+        timeFrozen = false;
+        parryOwnsTimeScale = false;
+        hasSavedAnimatorState = false;
+        savedFov = -1f;
+        if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
+        if (animator != null)
+        {
+            AnimatorSafety.EnsureReady(animator);
+            AnimatorSafety.ResetTriggers(animator);
+            AnimatorSafety.SetBool(animator, heldParameter, false);
+        }
+    }
+
     private void OnDisable()
     {
         bool parryActive = parrying || timeFrozen;
@@ -102,20 +144,34 @@ public class PlayerShield : MonoBehaviour
             parryRoutine = null;
         }
 
-        if (timeFrozen)
+        if (timeFrozen || parryOwnsTimeScale)
         {
-            // Never un-freeze the world while a menu still owns the freeze.
-            if (!GameFlow.Paused && !GameFlow.PhotoMode) Time.timeScale = 1f;
+            // Never un-freeze the world while a menu or replay still owns the
+            // freeze; otherwise hand back the exact scale this parry captured.
+            if (!GameFlow.Paused && !GameFlow.PhotoMode && !ReplayManager.IsPlaying)
+                Time.timeScale = savedTimeScale > 0f ? savedTimeScale : 1f;
             timeFrozen = false;
         }
+        parryOwnsTimeScale = false;
 
-        // Only a parry changes the animator; leave authored settings alone when
-        // the component is disabled during normal play.
-        if (parryActive && animator != null)
+        // Only a parry changes the animator; restore every setting it saved so
+        // disabling mid-parry cannot leave an UnscaledTime/zero-speed rig.
+        if (parryActive && hasSavedAnimatorState && animator != null)
         {
-            animator.updateMode = savedAnimatorMode;
-            animator.speed = savedAnimatorSpeed > 0f ? savedAnimatorSpeed : 1f;
+            try
+            {
+                animator.enabled = savedAnimatorEnabled;
+                animator.updateMode = savedAnimatorMode;
+                animator.speed = savedAnimatorSpeed > 0f ? savedAnimatorSpeed : 1f;
+                animator.cullingMode = savedAnimatorCullingMode;
+                animator.applyRootMotion = savedAnimatorApplyRootMotion;
+            }
+            catch (UnityException)
+            {
+                // The rig may already be torn down with its scene.
+            }
         }
+        hasSavedAnimatorState = false;
 
         ParryWorldDimmer.Restore();
         RestoreCameraZoom();
@@ -124,6 +180,7 @@ public class PlayerShield : MonoBehaviour
         armedThisPress.Clear();
         pendingProjectile = null;
         pendingPerfect = false;
+        if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
     }
 
     private void Update()
@@ -226,8 +283,9 @@ public class PlayerShield : MonoBehaviour
         {
             ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 1f);
             ReplayManager.RecordActorAction(this, "AnimationTrigger", startTrigger);
-            animator.SetBool(heldParameter, true);
-            animator.SetTrigger(startTrigger);
+            AnimatorSafety.ResetTriggers(animator);
+            AnimatorSafety.SetBool(animator, heldParameter, true);
+            AnimatorSafety.SetTrigger(animator, startTrigger, true);
         }
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
     }
@@ -239,8 +297,9 @@ public class PlayerShield : MonoBehaviour
         {
             ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 0f);
             ReplayManager.RecordActorAction(this, "AnimationTrigger", endTrigger);
-            animator.SetBool(heldParameter, false);
-            animator.SetTrigger(endTrigger);
+            AnimatorSafety.ResetTriggers(animator);
+            AnimatorSafety.SetBool(animator, heldParameter, false);
+            AnimatorSafety.SetTrigger(animator, endTrigger, true);
         }
         if (shieldVisual != null && !parrying) shieldVisual.gameObject.SetActive(false);
     }
@@ -300,7 +359,7 @@ public class PlayerShield : MonoBehaviour
         {
             string trigger = perfect ? perfectParryTrigger : parryTrigger;
             ReplayManager.RecordActorAction(this, "AnimationTrigger", trigger);
-            animator.SetTrigger(trigger);
+            AnimatorSafety.SetTrigger(animator, trigger, true);
         }
 
         Color tint = perfect ? ParryableProjectile.PerfectStarColor : ParryableProjectile.BlueStarColor;
@@ -317,19 +376,28 @@ public class PlayerShield : MonoBehaviour
 
     private IEnumerator ParrySequence()
     {
-        float previousScale = Time.timeScale;
-        savedAnimatorMode = animator != null ? animator.updateMode : AnimatorUpdateMode.Normal;
-        savedAnimatorSpeed = animator != null && animator.speed > 0f ? animator.speed : 1f;
+        savedTimeScale = Time.timeScale;
+        parryOwnsTimeScale = true;
+        if (animator != null)
+        {
+            savedAnimatorEnabled = animator.enabled;
+            savedAnimatorMode = animator.updateMode;
+            savedAnimatorSpeed = animator.speed > 0f ? animator.speed : 1f;
+            savedAnimatorCullingMode = animator.cullingMode;
+            savedAnimatorApplyRootMotion = animator.applyRootMotion;
+            hasSavedAnimatorState = true;
+        }
 
         Camera cam = Camera.main;
         if (cam != null) savedFov = cam.fieldOfView;
 
         // The world (including all other actors and shots) stops. Love's animator
         // keeps running on unscaled time so the parry pose is visible.
-        Time.timeScale = 0f;
+        if (!ReplayManager.IsPlaying) Time.timeScale = 0f;
         timeFrozen = true;
         if (animator != null)
         {
+            AnimatorSafety.EnsureReady(animator);
             animator.updateMode = AnimatorUpdateMode.UnscaledTime;
             animator.speed = savedAnimatorSpeed;
         }
@@ -338,6 +406,12 @@ public class PlayerShield : MonoBehaviour
         float elapsed = 0f;
         while (elapsed < freezeDuration)
         {
+            // Replay owns time, Animator settings and script enablement.
+            if (ReplayManager.IsPlaying)
+            {
+                parryRoutine = null;
+                yield break;
+            }
             // Pause menu / photo mode freeze the parry too. The elapsed timer is
             // not advanced and the animator is stopped, so the pose stays exactly
             // where it was and the world stays stopped.
@@ -359,17 +433,35 @@ public class PlayerShield : MonoBehaviour
         // still keeps its zero time scale.
         while (Suspended)
         {
+            if (ReplayManager.IsPlaying)
+            {
+                parryRoutine = null;
+                yield break;
+            }
             if (animator != null) animator.speed = 0f;
             yield return null;
         }
 
+        if (ReplayManager.IsPlaying)
+        {
+            parryRoutine = null;
+            yield break;
+        }
         if (animator != null) animator.speed = savedAnimatorSpeed;
 
         // Resume the world BEFORE returning the reflected shot. The projectile is
         // already marked parried, so it can no longer damage the player.
-        if (!GameFlow.Paused && !GameFlow.PhotoMode) Time.timeScale = previousScale;
+        if (!ReplayManager.IsPlaying && !GameFlow.Paused && !GameFlow.PhotoMode)
+            Time.timeScale = savedTimeScale;
+        parryOwnsTimeScale = false;
         timeFrozen = false;
-        if (animator != null) animator.updateMode = savedAnimatorMode;
+        if (animator != null)
+        {
+            animator.updateMode = savedAnimatorMode;
+            animator.cullingMode = savedAnimatorCullingMode;
+            animator.applyRootMotion = savedAnimatorApplyRootMotion;
+        }
+        hasSavedAnimatorState = false;
 
         IParryableProjectile projectile = pendingProjectile;
         bool perfect = pendingPerfect;
@@ -386,6 +478,11 @@ public class PlayerShield : MonoBehaviour
         float t = 0f;
         while (t < zoomOut)
         {
+            if (ReplayManager.IsPlaying)
+            {
+                parryRoutine = null;
+                yield break;
+            }
             if (Suspended)
             {
                 if (animator != null) animator.speed = 0f;

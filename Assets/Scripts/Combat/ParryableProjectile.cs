@@ -34,6 +34,7 @@ public static class ParryRegistry
 {
     private static readonly HashSet<IParryableProjectile> Active =
         new HashSet<IParryableProjectile>();
+    private static IParryableProjectile[] pressSnapshot = System.Array.Empty<IParryableProjectile>();
 
     public static void Register(IParryableProjectile projectile)
     {
@@ -55,13 +56,15 @@ public static class ParryRegistry
     {
         if (Active.Count == 0 || reach <= 0f) return false;
 
-        IParryableProjectile[] snapshot = new IParryableProjectile[Active.Count];
-        Active.CopyTo(snapshot);
+        int count = Active.Count;
+        if (pressSnapshot.Length < count)
+            pressSnapshot = new IParryableProjectile[Mathf.Max(count, pressSnapshot.Length * 2)];
+        Active.CopyTo(pressSnapshot);
 
         bool nearShot = false;
-        for (int i = 0; i < snapshot.Length; i++)
+        for (int i = 0; i < count; i++)
         {
-            IParryableProjectile projectile = snapshot[i];
+            IParryableProjectile projectile = pressSnapshot[i];
             if (projectile == null || !projectile.IsWithinReach(playerPosition, reach)) continue;
 
             nearShot = true;
@@ -71,7 +74,11 @@ public static class ParryRegistry
         return nearShot;
     }
 
-    public static void Clear() => Active.Clear();
+    public static void Clear()
+    {
+        Active.Clear();
+        System.Array.Clear(pressSnapshot, 0, pressSnapshot.Length);
+    }
 }
 
 /// <summary>
@@ -94,6 +101,7 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
     [SerializeField] private string parryImpactSound = "ThrowHit";
 
     private Transform source;
+    private Collider sourceCollider;
     private GameObject blueStarFx;
     private GameObject greenStarFx;
     private float perfectStarTimer;
@@ -134,6 +142,7 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
     protected void BeginParry(Transform firedFrom, Vector3 memorizedTarget)
     {
         source = firedFrom;
+        sourceCollider = null;
         perfectArmed = false;
         IsParried = false;
         perfectStarTimer = 0f;
@@ -239,11 +248,16 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
         // dummy's root sits below its tall trigger box, so using the root made every
         // reflected shot pass underneath the collider.
         Vector3 target = source.position;
-        Collider sourceCollider = source.GetComponentInChildren<Collider>();
-        if (sourceCollider != null)
+        Collider collider = sourceCollider;
+        if (collider == null || !collider.gameObject.activeInHierarchy)
         {
-            Vector3 closest = sourceCollider.ClosestPoint(transform.position);
-            target = closest.sqrMagnitude > 0.0001f ? closest : sourceCollider.bounds.center;
+            collider = source.GetComponentInChildren<Collider>();
+            sourceCollider = collider;
+        }
+        if (collider != null)
+        {
+            Vector3 closest = collider.ClosestPoint(transform.position);
+            target = closest.sqrMagnitude > 0.0001f ? closest : collider.bounds.center;
         }
 
         Vector3 direction = target - transform.position;

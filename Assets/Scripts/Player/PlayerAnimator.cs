@@ -64,6 +64,7 @@ public class PlayerAnimator : MonoBehaviour
     private bool healLock;
     private float healLoopTimer;
     private float healEndTimer;
+    private float crashTimer;
 
     [Header("Хил")]
     [SerializeField] private string healStartState = "HealStart";
@@ -97,9 +98,46 @@ public class PlayerAnimator : MonoBehaviour
             Debug.LogWarning("[PlayerAnimator] Love.controller is not assigned. Animations will not play.", this);
     }
 
+    private void OnEnable()
+    {
+        if (body == null) body = GetComponent<CharacterBody>();
+        if (animator == null) animator = GetComponentInChildren<Animator>(true);
+
+        // Re-entering gameplay (respawn, merge split, or leaving replay) must
+        // never inherit a long-idle, heal, crash or direct hammer pose.
+        CancelLongIdle();
+        interactLock = false;
+        lockTimer = 0f;
+        attackAnimLock = 0f;
+        dialLock = false;
+        hideModelTimer = 0f;
+        hammerFallLock = false;
+        stunLock = false;
+        healLock = false;
+        healLoopTimer = 0f;
+        healEndTimer = 0f;
+        crashTimer = 0f;
+        wasGrounded = false;
+        wasDashing = false;
+        lastVy = 0f;
+        footstepTimer = 0f;
+        if (modelHidden)
+        {
+            modelHidden = false;
+            if (body != null) body.SetModelVisible(true);
+        }
+
+        if (HasController)
+        {
+            AnimatorSafety.PlayIdle(animator);
+            HideWeaponVisuals();
+        }
+    }
+
     private void OnDisable()
     {
         CancelLongIdle();
+        crashTimer = 0f;
     }
 
     /// <summary>
@@ -122,6 +160,7 @@ public class PlayerAnimator : MonoBehaviour
         healLock = false;
         healLoopTimer = 0f;
         healEndTimer = 0f;
+        crashTimer = 0f;
 
         if (body != null)
         {
@@ -144,28 +183,8 @@ public class PlayerAnimator : MonoBehaviour
 
         // Reset every parameter, not just the ones this script normally writes.
         // Shield and weapon triggers are shared by the same controller.
-        for (int i = 0; i < animator.parameterCount; i++)
-        {
-            AnimatorControllerParameter parameter = animator.parameters[i];
-            switch (parameter.type)
-            {
-                case AnimatorControllerParameterType.Trigger:
-                    animator.ResetTrigger(parameter.nameHash);
-                    break;
-                case AnimatorControllerParameterType.Bool:
-                    animator.SetBool(parameter.nameHash, false);
-                    break;
-                case AnimatorControllerParameterType.Float:
-                    animator.SetFloat(parameter.nameHash, 0f);
-                    break;
-                case AnimatorControllerParameterType.Int:
-                    animator.SetInteger(parameter.nameHash, 0);
-                    break;
-            }
-        }
-
-        animator.Play("Idle", 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.ResetAllParameters(animator);
+        AnimatorSafety.PlayIdle(animator);
         HideWeaponVisuals();
     }
 
@@ -192,7 +211,23 @@ public class PlayerAnimator : MonoBehaviour
 
     private void Update()
     {
+        // Crash has no outgoing transition in Love.controller. Even if the
+        // stasis coroutine was cancelled or the death-scene path interrupted,
+        // the pose must always hand control back once its clip has played.
+        if (crashTimer > 0f)
+        {
+            crashTimer -= Time.deltaTime;
+            if (crashTimer <= 0f)
+            {
+                crashTimer = 0f;
+                ResetForRespawn();
+            }
+        }
+
         if (body == null) return;
+
+        if (HasController && (!animator.enabled || !animator.isInitialized))
+            AnimatorSafety.EnsureReady(animator);
 
         float vy = body.Velocity.y;
         bool grounded = body.groundedNow;
@@ -451,7 +486,7 @@ public class PlayerAnimator : MonoBehaviour
 
         // LongIdle1End has no outgoing transition, so hand control back to the
         // normal locomotion state machine at the authored idle frame.
-        if (HasController) animator.Play("Idle", 0, 0f);
+        if (HasController) AnimatorSafety.PlayIdle(animator);
     }
 
     /// <summary>Stops the chain without playing the exit clip (respawn, disable).</summary>
@@ -475,14 +510,7 @@ public class PlayerAnimator : MonoBehaviour
 
         // A stale Land/Jump/Sword trigger left over from the previous frame must
         // not pull an AnyState transition out of the long-idle state.
-        for (int i = 0; i < animator.parameterCount; i++)
-        {
-            AnimatorControllerParameter parameter = animator.parameters[i];
-            if (parameter.type == AnimatorControllerParameterType.Trigger)
-                animator.ResetTrigger(parameter.nameHash);
-        }
-
-        animator.Play(stateName, 0, 0f);
+        AnimatorSafety.Play(animator, stateName);
     }
 
     /// <summary>
@@ -512,15 +540,7 @@ public class PlayerAnimator : MonoBehaviour
             ReplayManager.RecordActorAction(this, "AnimationState", stateName);
             // A queued Land/Jump/Sword trigger must not pull an AnyState
             // transition out of the merge state on its very first frame.
-            for (int i = 0; i < animator.parameterCount; i++)
-            {
-                AnimatorControllerParameter parameter = animator.parameters[i];
-                if (parameter.type == AnimatorControllerParameterType.Trigger)
-                    animator.ResetTrigger(parameter.nameHash);
-            }
-
-            animator.Play(stateName, 0, 0f);
-            animator.Update(0f);
+            AnimatorSafety.Play(animator, stateName);
         }
 
         GameSfx.PlayAt(transform.position, sfx, 0.7f);
@@ -532,8 +552,7 @@ public class PlayerAnimator : MonoBehaviour
     {
         if (!HasController) return;
         ReplayManager.RecordActorAction(this, "AnimationState", "Idle");
-        animator.Play("Idle", 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.PlayIdle(animator);
     }
 
     /// <summary>
@@ -545,17 +564,10 @@ public class PlayerAnimator : MonoBehaviour
     {
         if (!HasController) return 0f;
 
-        for (int i = 0; i < animator.parameterCount; i++)
-        {
-            AnimatorControllerParameter parameter = animator.parameters[i];
-            if (parameter.type == AnimatorControllerParameterType.Trigger)
-                animator.ResetTrigger(parameter.nameHash);
-        }
-
         float length = Mathf.Max(0.1f, ClipLength("Crash"));
+        crashTimer = length;
         ReplayManager.RecordActorAction(this, "AnimationState", "Crash");
-        animator.Play("Crash", 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.Play(animator, "Crash");
         return length;
     }
 
@@ -615,13 +627,10 @@ public class PlayerAnimator : MonoBehaviour
     public void PlayStateNow(string stateName)
     {
         if (string.IsNullOrWhiteSpace(stateName) || !HasController) return;
-        // Clear movement triggers so an AnyState Land/Jump transition cannot cut in
-        // between the hammer's Start -> Falling -> Attack chain.
-        animator.ResetTrigger(jumpTrigger);
-        animator.ResetTrigger(landTrigger);
-        animator.ResetTrigger(hardLandTrigger);
+        // Clear movement triggers and stale one-shots so an AnyState Land/Jump
+        // transition cannot cut in between the direct states.
         ReplayManager.RecordActorAction(this, "AnimationState", stateName);
-        animator.Play(stateName, 0, 0f);
+        AnimatorSafety.Play(animator, stateName);
     }
 
     /// <summary>
@@ -637,16 +646,8 @@ public class PlayerAnimator : MonoBehaviour
         healEndTimer = 0f;
 
         // A queued Land/Jump/Sword trigger must not cut the heal chain.
-        for (int i = 0; i < animator.parameterCount; i++)
-        {
-            AnimatorControllerParameter parameter = animator.parameters[i];
-            if (parameter.type == AnimatorControllerParameterType.Trigger)
-                animator.ResetTrigger(parameter.nameHash);
-        }
-
         ReplayManager.RecordActorAction(this, "AnimationState", healStartState);
-        animator.Play(healStartState, 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.Play(animator, healStartState);
         healLoopTimer = Mathf.Max(0.02f, ClipLength(healStartState));
     }
 
@@ -661,8 +662,7 @@ public class PlayerAnimator : MonoBehaviour
         }
 
         ReplayManager.RecordActorAction(this, "AnimationState", healEndState);
-        animator.Play(healEndState, 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.Play(animator, healEndState);
         // HealEnd has no transitions in the controller, so hand the character
         // back to Idle once the authored recovery has played out. healLock stays
         // true until then so a Land/Jump/attack trigger cannot cut the recovery.
@@ -681,7 +681,7 @@ public class PlayerAnimator : MonoBehaviour
             {
                 healEndTimer = 0f;
                 healLock = false;
-                if (HasController) animator.Play("Idle", 0, 0f);
+                if (HasController) AnimatorSafety.PlayIdle(animator);
             }
             return;
         }
@@ -690,7 +690,7 @@ public class PlayerAnimator : MonoBehaviour
         healLoopTimer -= Time.deltaTime;
         if (healLoopTimer > 0f) return;
 
-        animator.Play(healLoopState, 0, 0f);
+        AnimatorSafety.Play(animator, healLoopState);
         healLoopTimer = Mathf.Max(0.02f, ClipLength(healLoopState));
     }
 
@@ -705,16 +705,8 @@ public class PlayerAnimator : MonoBehaviour
 
         // A leftover Land/Jump/Sword trigger must not be able to fire from the
         // stun loop while the boss is helpless.
-        for (int i = 0; i < animator.parameterCount; i++)
-        {
-            AnimatorControllerParameter parameter = animator.parameters[i];
-            if (parameter.type == AnimatorControllerParameterType.Trigger)
-                animator.ResetTrigger(parameter.nameHash);
-        }
-
         ReplayManager.RecordActorAction(this, "AnimationState", "MechaLoveStanned");
-        animator.Play("MechaLoveStanned", 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.Play(animator, "MechaLoveStanned");
         stunLock = true;
         return true;
     }
@@ -724,8 +716,7 @@ public class PlayerAnimator : MonoBehaviour
     {
         stunLock = false;
         if (!HasController) return;
-        animator.Play("Idle", 0, 0f);
-        animator.Update(0f);
+        AnimatorSafety.PlayIdle(animator);
     }
 
     /// <summary>
@@ -746,9 +737,7 @@ public class PlayerAnimator : MonoBehaviour
 
         // A stale Land/Jump trigger from the previous frame must not cut the
         // Run -> Jump -> Fall chain the escape sequence is forcing.
-        animator.ResetTrigger(jumpTrigger);
-        animator.ResetTrigger(landTrigger);
-        animator.ResetTrigger(hardLandTrigger);
+        AnimatorSafety.ResetTriggers(animator);
     }
 
     public void PlayHammerStart()
@@ -766,7 +755,17 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Released by WeaponBehaviour only after the hammer fall has stopped.</summary>
     public void ReleaseHammerFall() => hammerFallLock = false;
 
-    public void CancelHammerFall() => hammerFallLock = false;
+    public void CancelHammerFall()
+    {
+        hammerFallLock = false;
+        attackAnimLock = 0f;
+        stunLock = false;
+        healLock = false;
+        if (HasController) AnimatorSafety.PlayIdle(animator);
+    }
+
+    /// <summary>Always leaves the hammer chain at the authored idle pose.</summary>
+    public void EndHammerPose() => CancelHammerFall();
 
     public void PlayHammerAttack()
     {
@@ -826,18 +825,18 @@ public class PlayerAnimator : MonoBehaviour
 
     private void SetBool(string param, bool value)
     {
-        if (HasController) animator.SetBool(param, value);
+        if (HasController) AnimatorSafety.SetBool(animator, param, value);
     }
 
     private void SetFloat(string param, float value)
     {
-        if (HasController) animator.SetFloat(param, value);
+        if (HasController) AnimatorSafety.SetFloat(animator, param, value);
     }
 
     private void SetTriggerSafe(string param)
     {
         if (!HasController) return;
         ReplayManager.RecordActorAction(this, "AnimationTrigger", param);
-        animator.SetTrigger(param);
+        AnimatorSafety.SetTrigger(animator, param);
     }
 }

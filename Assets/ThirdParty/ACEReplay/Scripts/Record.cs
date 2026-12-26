@@ -26,6 +26,7 @@ public class Record : MonoBehaviour
     /// pickups) can still be exported after the GameObject is gone.</summary>
     public string cachedActorId = "";
     public string cachedActorName = "";
+    public string cachedAnimatorControllerName = "";
 
     // Ring buffer of reusable recorded Frames. Slots are allocated lazily and
     // overwritten in place once the clip reaches its maximum length, so a
@@ -58,6 +59,16 @@ public class Record : MonoBehaviour
     private int cachedAnimatorParameterCount = -1;
     private bool startedRecording = false;
     private int animFramesRecorded = 0;
+
+    // Runtime Animator settings owned by replay apply; restored when the
+    // replay ends so playback never leaves a rig disabled/speed-zeroed.
+    private bool hasSavedReplayAnimatorState;
+    private Animator savedReplayAnimator;
+    private bool savedReplayAnimatorEnabled;
+    private float savedReplayAnimatorSpeed = 1f;
+    private AnimatorUpdateMode savedReplayAnimatorUpdateMode;
+    private AnimatorCullingMode savedReplayAnimatorCullingMode;
+    private bool savedReplayAnimatorApplyRootMotion;
 
     //AudioSource recording
     private AudioSource audioSource;
@@ -177,15 +188,17 @@ public class Record : MonoBehaviour
             cachedAnimatorLayerCount = -1;
             cachedAnimatorParameterCount = -1;
         }
+        UpdateCachedAnimatorControllerName();
     }
 
     public void RecordFrame()
     {
         if (this == null || replay == null) return;
-        if (!componentsCached) RefreshComponents();
+        RefreshCaptureComponents();
         int limit = Mathf.Max(1, replay.GetMaxLength());
         Frame frame = AcquireFrame(limit);
-        CaptureFrame(frame);
+        Frame previous = frameCount >= 2 ? GetFrameAtIndex(frameCount - 2) : null;
+        CaptureFrame(frame, previous);
     }
 
     /// <summary>
@@ -197,7 +210,7 @@ public class Record : MonoBehaviour
     internal void RecordFrame(int samples, int captureLength, int maxLength)
     {
         if (this == null || replay == null || samples <= 0) return;
-        if (!componentsCached) RefreshComponents();
+        RefreshCaptureComponents();
         maxLength = Mathf.Max(1, maxLength);
         int limit = maxLength;
 
@@ -210,16 +223,18 @@ public class Record : MonoBehaviour
         if (samples == 1)
         {
             Frame frame = AcquireFrame(limit);
-            CaptureFrame(frame);
+            Frame previous = frameCount >= 2 ? GetFrameAtIndex(frameCount - 2) : null;
+            CaptureFrame(frame, previous);
             return;
         }
 
         if (captureScratch == null) captureScratch = new Frame();
-        CaptureFrame(captureScratch);
+        Frame previousSnapshot = frameCount > 0 ? GetFrameAtIndex(frameCount - 1) : null;
+        CaptureFrame(captureScratch, previousSnapshot);
         AppendFrame(captureScratch, samples, limit);
     }
 
-    private void CaptureFrame(Frame frame)
+    private void CaptureFrame(Frame frame, Frame previousAnimatorFrame)
     {
         if (this == null)
         {
@@ -239,31 +254,139 @@ public class Record : MonoBehaviour
 
         // Store portable Animator state alongside the transform sample. Unlike
         // Unity's native recorder this survives scene changes and can be played
-        // at a different frame rate without drifting.
+        // at a different frame rate without drifting. If the Animator is
+        // briefly disabled/uninitialized, carry the last valid pose forward
+        // instead of storing an empty sample that would freeze playback.
         AnimatorLayout layout = ResolveAnimatorLayout(out int layerCount);
         if (layout != null)
             frame.CaptureAnimator(animator, layout, layerCount);
+        if (!frame.HasAnimatorData && previousAnimatorFrame != null &&
+            previousAnimatorFrame.HasAnimatorData)
+        {
+            frame.CopyAnimatorFrom(previousAnimatorFrame);
+        }
 
         RecordRigidBody(frame);
         RecordAudio(frame);
         RecordParticle(frame);
     }
 
+    private void EnsureComponents()
+    {
+        if (rigidBody == null) rigidBody = GetComponent<Rigidbody>();
+        if (animator == null) animator = GetComponent<Animator>();
+        if (audioSource == null) audioSource = GetComponent<AudioSource>();
+        if (particle == null) particle = GetComponent<ParticleSystem>();
+    }
+
+    private void EnsureAnimator()
+    {
+        if (animator == null) animator = GetComponent<Animator>();
+    }
+
+    private void EnsureRigidbody()
+    {
+        if (rigidBody == null) rigidBody = GetComponent<Rigidbody>();
+    }
+
+    private void RefreshCaptureComponents()
+    {
+        if (!componentsCached || cachedGameObject == null)
+        {
+            RefreshComponents();
+            return;
+        }
+
+        // Components can be added after Initialize (runtime corpse Animator,
+        // late AudioSource/ParticleSystem); keep the cache fresh without
+        // allocating on the capture path.
+        EnsureComponents();
+        UpdateCachedAnimatorControllerName();
+    }
+
+    private void UpdateCachedAnimatorControllerName()
+    {
+        try
+        {
+            if (animator != null && animator.runtimeAnimatorController != null)
+                cachedAnimatorControllerName = animator.runtimeAnimatorController.name;
+        }
+        catch (UnityException)
+        {
+            // A destroyed rig keeps its last known controller identity.
+        }
+    }
+
+    /// <summary>Controller identity cached for archive export, safe after destroy.</summary>
+    public string GetAnimatorControllerName()
+    {
+        UpdateCachedAnimatorControllerName();
+        return cachedAnimatorControllerName ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Adds or assigns the controller on an actor that had no Animator during
+    /// recording (for example a runtime-created death corpse). Pass
+    /// <paramref name="replaceExisting"/> when a placeholder controller needs
+    /// to be swapped for the archived one during import.
+    /// </summary>
+    public Animator EnsurePlaybackAnimator(RuntimeAnimatorController controller,
+        bool replaceExisting = false)
+    {
+        EnsureAnimator();
+        bool created = false;
+        bool assigned = false;
+        if (animator == null)
+        {
+            if (controller == null) return null;
+            animator = gameObject.AddComponent<Animator>();
+            created = true;
+        }
+        if (controller != null &&
+            (animator.runtimeAnimatorController == null ||
+             (replaceExisting &&
+              !ReferenceEquals(animator.runtimeAnimatorController, controller))))
+        {
+            animator.runtimeAnimatorController = controller;
+            assigned = true;
+        }
+        if (created || assigned)
+        {
+            animator.enabled = true;
+            animator.speed = 1f;
+            animator.updateMode = AnimatorUpdateMode.Normal;
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            animator.applyRootMotion = false;
+            try
+            {
+                animator.Rebind();
+            }
+            catch (UnityException)
+            {
+                // Initialization retries on the first playback apply.
+            }
+        }
+        UpdateCachedAnimatorControllerName();
+        return animator;
+    }
+
     private AnimatorLayout ResolveAnimatorLayout(out int layerCount)
     {
         layerCount = 0;
+        EnsureAnimator();
         if (animator == null || !animator.isActiveAndEnabled || !animator.isInitialized)
             return null;
 
         try
         {
+            RuntimeAnimatorController controller = animator.runtimeAnimatorController;
+            if (controller == null) return null;
             int layers = animator.layerCount;
             int rawParameterCount = animator.parameterCount;
-            RuntimeAnimatorController controller = animator.runtimeAnimatorController;
             if (animatorLayoutCache == null ||
+                !ReferenceEquals(controller, cachedAnimatorController) ||
                 layers != cachedAnimatorLayerCount ||
-                rawParameterCount != cachedAnimatorParameterCount ||
-                !object.ReferenceEquals(controller, cachedAnimatorController))
+                rawParameterCount != cachedAnimatorParameterCount)
             {
                 animatorLayoutCache = AnimatorLayout.Build(animator, out layers);
                 cachedAnimatorController = controller;
@@ -465,11 +588,11 @@ public class Record : MonoBehaviour
     //Prepare to record again
     public void ClearFrameList()
     {
-        // Clearing a track also ends any legacy native Animator recording and
-        // restores state temporarily changed by an interrupted replay.
+        // Stop native recording before restoring state temporarily changed by
+        // an interrupted replay. RestoreRuntimeState also handles scripts,
+        // kinematic state and forced Animator settings.
         StopAnimatorRecorder();
-        if (hasPreviousKinematicState) SetKinematic(false);
-        if (previousScriptStates.Count > 0) ManageScripts(true);
+        RestoreRuntimeState();
         ReleaseFrames();
         animFramesRecorded = 0;
         numberFirstFrame = 0;
@@ -483,14 +606,33 @@ public class Record : MonoBehaviour
         if (replay != null) replay.InvalidateReplayLength();
     }
 
+    /// <summary>
+    /// Releases any runtime state owned by replay (disabled scripts, kinematic
+    /// override and forced Animator settings). Safe to call repeatedly.
+    /// </summary>
+    public void RestoreRuntimeState()
+    {
+        if (previousScriptStates.Count > 0) ManageScripts(true);
+        if (hasPreviousKinematicState)
+        {
+            if (rigidBody != null)
+            {
+                try { rigidBody.isKinematic = previousKinematicState; }
+                catch (UnityException) { }
+            }
+            hasPreviousKinematicState = false;
+        }
+        EndReplayAnimator();
+    }
+
     /// <summary>Stops any old Animator recorder and clears this actor for a new clip.</summary>
     public void PrepareForCapture()
     {
-        // Stop the old recorder before replacing a runtime rig's Animator
-        // reference, then refresh components once for the new capture.
+        // Restore state owned by the old rig before replacing its component
+        // references, then refresh the cache for the new capture.
         StopAnimatorRecorder();
-        RefreshComponents();
         ClearFrameList();
+        RefreshComponents();
     }
 
     public void StopAnimatorRecorder()
@@ -570,6 +712,45 @@ public class Record : MonoBehaviour
                 frameSlots++;
                 frameCount++;
             }
+
+            // Sparse/older archives can omit Animator samples on some frames.
+            // Carry the last valid pose forward and backfill leading empty
+            // frames from the first valid sample so playback never leaves an
+            // actor frozen in a bind pose or a stale state.
+            int firstValidIndex = -1;
+            Frame firstValid = null;
+            Frame lastValid = null;
+            for (int i = 0; i < frameCount; i++)
+            {
+                Frame frame = frameRing[i];
+                if (frame == null) continue;
+                if (frame.HasAnimatorData)
+                {
+                    if (firstValidIndex < 0)
+                    {
+                        firstValidIndex = i;
+                        firstValid = frame;
+                    }
+                    else if (lastValid != null)
+                    {
+                        frame.MergeMissingAnimatorFrom(lastValid);
+                    }
+                    lastValid = frame;
+                }
+                else if (lastValid != null)
+                {
+                    frame.CopyAnimatorFrom(lastValid);
+                }
+            }
+            if (firstValid != null && firstValidIndex > 0)
+            {
+                for (int i = 0; i < firstValidIndex; i++)
+                {
+                    Frame frame = frameRing[i];
+                    if (frame != null && !frame.HasAnimatorData)
+                        frame.CopyAnimatorFrom(firstValid);
+                }
+            }
         }
 
         animFramesRecorded = frameCount;
@@ -587,9 +768,117 @@ public class Record : MonoBehaviour
 
     public void ApplyAnimatorFrame(int index, float alpha = 0f)
     {
+        EnsureAnimator();
         if (animator == null) return;
         Frame frame = GetFrameAtIndex(index);
-        if (frame != null) frame.ApplyAnimator(animator, GetFrameAtIndex(index + 1), alpha);
+        if (frame == null) return;
+
+        int effectiveIndex = index;
+        Frame effective = frame;
+        if (!effective.HasAnimatorData)
+        {
+            effective = FindNearestAnimatorFrame(index, out effectiveIndex);
+            if (effective == null) return;
+            alpha = 0f;
+        }
+
+        BeginReplayAnimator();
+
+        Frame next = null;
+        if (alpha > 0f && effectiveIndex == index)
+        {
+            Frame candidate = GetFrameAtIndex(index + 1);
+            if (candidate != null && candidate.HasAnimatorData)
+                next = candidate;
+        }
+        AnimatorLayout liveLayout = ResolveAnimatorLayout(out _);
+        effective.ApplyAnimator(animator, next, alpha, liveLayout);
+    }
+
+    private Frame FindNearestAnimatorFrame(int index, out int foundIndex)
+    {
+        foundIndex = -1;
+        if (frameCount <= 0 || frameRing.Length == 0) return null;
+        int start = Mathf.Clamp(index, 0, frameCount - 1);
+        for (int i = start - 1; i >= 0; i--)
+        {
+            Frame candidate = GetFrameAtIndex(i);
+            if (candidate != null && candidate.HasAnimatorData)
+            {
+                foundIndex = i;
+                return candidate;
+            }
+        }
+        for (int i = start + 1; i < frameCount; i++)
+        {
+            Frame candidate = GetFrameAtIndex(i);
+            if (candidate != null && candidate.HasAnimatorData)
+            {
+                foundIndex = i;
+                return candidate;
+            }
+        }
+        Frame self = GetFrameAtIndex(start);
+        if (self != null && self.HasAnimatorData)
+        {
+            foundIndex = start;
+            return self;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Saves the actor's Animator runtime settings before replay apply forces
+    /// them to an always-evaluating, enabled rig. Restored by EndReplayAnimator.
+    /// </summary>
+    public void BeginReplayAnimator()
+    {
+        EnsureAnimator();
+        if (animator == null) return;
+        if (!hasSavedReplayAnimatorState || savedReplayAnimator != animator)
+        {
+            savedReplayAnimator = animator;
+            savedReplayAnimatorEnabled = animator.enabled;
+            savedReplayAnimatorSpeed = animator.speed;
+            savedReplayAnimatorUpdateMode = animator.updateMode;
+            savedReplayAnimatorCullingMode = animator.cullingMode;
+            savedReplayAnimatorApplyRootMotion = animator.applyRootMotion;
+            hasSavedReplayAnimatorState = true;
+        }
+        ForceReplayAnimator();
+    }
+
+    private void ForceReplayAnimator()
+    {
+        if (animator == null) return;
+        if (!animator.enabled) animator.enabled = true;
+        if (!Mathf.Approximately(animator.speed, 1f)) animator.speed = 1f;
+        if (animator.updateMode != AnimatorUpdateMode.Normal)
+            animator.updateMode = AnimatorUpdateMode.Normal;
+        if (animator.cullingMode != AnimatorCullingMode.AlwaysAnimate)
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        if (animator.applyRootMotion) animator.applyRootMotion = false;
+    }
+
+    public void EndReplayAnimator()
+    {
+        if (!hasSavedReplayAnimatorState) return;
+        hasSavedReplayAnimatorState = false;
+        Animator target = savedReplayAnimator;
+        savedReplayAnimator = null;
+        if (target == null) return;
+        try
+        {
+            target.enabled = savedReplayAnimatorEnabled;
+            target.speed = savedReplayAnimatorSpeed;
+            target.updateMode = savedReplayAnimatorUpdateMode;
+            target.cullingMode = savedReplayAnimatorCullingMode;
+            target.applyRootMotion = savedReplayAnimatorApplyRootMotion;
+        }
+        catch (UnityException)
+        {
+            // The animator may already be destroyed with its scene.
+        }
     }
 
     // Kept for compatibility with callers from earlier ACE Replay revisions.
