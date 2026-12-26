@@ -84,6 +84,7 @@ public class Record : MonoBehaviour
     //Imported archive tracks use the serializable ACE samples instead of
     //Unity's non-persistent Animator recorder buffer.
     private bool importedReplayTrack;
+    private bool hasAnimatorSamples;
     private bool initialized;
 
     //Useful to know if it was instantiated during the recording
@@ -265,6 +266,7 @@ public class Record : MonoBehaviour
         {
             frame.CopyAnimatorFrom(previousAnimatorFrame);
         }
+        if (frame.HasAnimatorData) hasAnimatorSamples = true;
 
         RecordRigidBody(frame);
         RecordAudio(frame);
@@ -301,7 +303,6 @@ public class Record : MonoBehaviour
         // late AudioSource/ParticleSystem); keep the cache fresh without
         // allocating on the capture path.
         EnsureComponents();
-        UpdateCachedAnimatorControllerName();
     }
 
     private void UpdateCachedAnimatorControllerName()
@@ -392,6 +393,7 @@ public class Record : MonoBehaviour
                 cachedAnimatorController = controller;
                 cachedAnimatorLayerCount = layers;
                 cachedAnimatorParameterCount = rawParameterCount;
+                UpdateCachedAnimatorControllerName();
             }
             layerCount = layers;
             return animatorLayoutCache;
@@ -533,6 +535,7 @@ public class Record : MonoBehaviour
         frameCount = 0;
         frameSlots = 0;
         repeatedSlots = 0;
+        hasAnimatorSamples = false;
     }
 
     //Record RB velocities
@@ -707,6 +710,7 @@ public class Record : MonoBehaviour
                 if (data[i] == null) continue;
                 Frame frame = Frame.Import(data[i], ref sharedLayout);
                 if (frame == null) continue;
+                if (frame.HasAnimatorData) hasAnimatorSamples = true;
                 frameRing[frameSlots] = frame;
                 frameRepeats[frameSlots] = 1;
                 frameSlots++;
@@ -768,10 +772,14 @@ public class Record : MonoBehaviour
 
     public void ApplyAnimatorFrame(int index, float alpha = 0f)
     {
-        EnsureAnimator();
-        if (animator == null) return;
+        // Most ACE tracks are transform/audio/particle-only. Avoid both the
+        // ring lookup and a Unity GetComponent<Animator>() for those tracks on
+        // every rendered replay frame.
+        if (!hasAnimatorSamples) return;
         Frame frame = GetFrameAtIndex(index);
         if (frame == null) return;
+        EnsureAnimator();
+        if (animator == null) return;
 
         int effectiveIndex = index;
         Frame effective = frame;
@@ -833,6 +841,7 @@ public class Record : MonoBehaviour
     /// </summary>
     public void BeginReplayAnimator()
     {
+        if (!hasAnimatorSamples) return;
         EnsureAnimator();
         if (animator == null) return;
         if (!hasSavedReplayAnimatorState || savedReplayAnimator != animator)
