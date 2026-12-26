@@ -99,6 +99,7 @@ public class ReplayManager : MonoBehaviour
     private int speedIndex = 2;
     private float slowMotionTimer = 0;
     private bool playbackOrderDirty = true;
+    private int lastSampleAppliedFrame = -1;
     private readonly List<Record> lateTransformRecords = new List<Record>();
 
     //UI elements
@@ -407,6 +408,7 @@ public class ReplayManager : MonoBehaviour
     public void SetInterpolationEnabled(bool enabled)
     {
         interpolation = enabled;
+        lastSampleAppliedFrame = -1;
     }
 
     // Update is called once per frame.
@@ -544,6 +546,12 @@ public class ReplayManager : MonoBehaviour
     private void ApplyReplayFrame(bool reverse = false)
     {
         EnsurePlaybackOrder();
+        bool sampleChanged = frameIndex != lastSampleAppliedFrame;
+        // Without interpolation there is no new visual state between logical
+        // samples. Avoid walking every track on render frames where nothing
+        // changed; seeks and record changes invalidate the cached frame below.
+        if (!sampleChanged && !interpolation) return;
+
         float interval = Mathf.Max(0.01f, replaySampleInterval);
         float normalizedTime = replayTimer / interval;
         float alpha = interpolation
@@ -556,8 +564,11 @@ public class ReplayManager : MonoBehaviour
             if (record == null || record.GetGameObject() == null) continue;
 
             int localIndex = frameIndex - record.GetFirstFrameIndex();
-            HandleDeletedObjects(record, frameIndex);
-            HandleInstantiatedObjects(record, localIndex);
+            if (sampleChanged)
+            {
+                HandleDeletedObjects(record, frameIndex);
+                HandleInstantiatedObjects(record, localIndex);
+            }
             if (!IsRecordActiveInReplay(record, frameIndex)) continue;
 
             Frame frame = record.GetFrameAtIndex(localIndex);
@@ -567,6 +578,11 @@ public class ReplayManager : MonoBehaviour
                 InterpolateTransforms(record, localIndex, alpha);
             else
                 SetTransforms(record, localIndex);
+
+            // Audio and particle state belongs to the logical ACE sample.
+            // Reapplying it on every render frame is especially expensive for
+            // ParticleSystem.Simulate/Play and is unnecessary between samples.
+            if (!sampleChanged) continue;
 
             AudioSource source = record.GetAudioSource();
             if (source != null && frame.HasAudioData)
@@ -608,6 +624,7 @@ public class ReplayManager : MonoBehaviour
                 }
             }
         }
+        lastSampleAppliedFrame = frameIndex;
     }
 
     /// <summary>
@@ -649,15 +666,14 @@ public class ReplayManager : MonoBehaviour
             if (next != null)
             {
                 float blend = Mathf.Clamp01(alpha);
-                target.position = Vector3.Lerp(actual.GetPosition(), next.GetPosition(), blend);
-                target.rotation = Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), blend);
-                target.localScale = LerpScale(actual.GetScale(), next.GetScale(), blend);
+                ApplyTransform(target,
+                    Vector3.Lerp(actual.GetPosition(), next.GetPosition(), blend),
+                    Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), blend),
+                    LerpScale(actual.GetScale(), next.GetScale(), blend));
             }
             else
             {
-                target.position = actual.GetPosition();
-                target.rotation = actual.GetRotation();
-                target.localScale = actual.GetScale();
+                ApplyTransform(target, actual.GetPosition(), actual.GetRotation(), actual.GetScale());
             }
         }
     }
@@ -931,6 +947,7 @@ public class ReplayManager : MonoBehaviour
         recordTimer = 0f;
         replayTimer = 0f;
         frameIndex = 0;
+        lastSampleAppliedFrame = -1;
         captureFrameZeroPending = false;
         captureRecords.Clear();
         destroyedCaptureRecords.Clear();
@@ -981,6 +998,7 @@ public class ReplayManager : MonoBehaviour
     {
         if (!playbackOrderDirty) return;
         playbackOrderDirty = false;
+        lastSampleAppliedFrame = -1;
 
         // A one-track clip still needs the LateUpdate pass: Unity's Animator
         // evaluation can overwrite its mirrored Model after Update. Always
@@ -1082,6 +1100,14 @@ public class ReplayManager : MonoBehaviour
         return isReplayMode;
     }
 
+    private static void ApplyTransform(Transform target, Vector3 position,
+        Quaternion rotation, Vector3 scale)
+    {
+        if (target.position != position || target.rotation != rotation)
+            target.SetPositionAndRotation(position, rotation);
+        if (target.localScale != scale) target.localScale = scale;
+    }
+
     //set transforms from the frame at record[index]
     void SetTransforms(Record rec, int index)
     {
@@ -1090,9 +1116,7 @@ public class ReplayManager : MonoBehaviour
         Frame frame = rec.GetFrameAtIndex(index);
         if (go == null || frame == null) return;
 
-        go.transform.position = frame.GetPosition();
-        go.transform.rotation = frame.GetRotation();
-        go.transform.localScale = frame.GetScale();
+        ApplyTransform(go.transform, frame.GetPosition(), frame.GetRotation(), frame.GetScale());
         if (go.activeSelf != frame.IsActive())
             go.SetActive(frame.IsActive());
         rec.ApplyAnimatorFrame(index);
@@ -1108,18 +1132,17 @@ public class ReplayManager : MonoBehaviour
 
         if (next == null)
         {
-            go.transform.position = actual.GetPosition();
-            go.transform.rotation = actual.GetRotation();
-            go.transform.localScale = actual.GetScale();
+            ApplyTransform(go.transform, actual.GetPosition(), actual.GetRotation(), actual.GetScale());
             if (go.activeSelf != actual.IsActive()) go.SetActive(actual.IsActive());
             rec.ApplyAnimatorFrame(index);
             return;
         }
 
         value = Mathf.Clamp01(value);
-        go.transform.position = Vector3.Lerp(actual.GetPosition(), next.GetPosition(), value);
-        go.transform.rotation = Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), value);
-        go.transform.localScale = LerpScale(actual.GetScale(), next.GetScale(), value);
+        ApplyTransform(go.transform,
+            Vector3.Lerp(actual.GetPosition(), next.GetPosition(), value),
+            Quaternion.Lerp(actual.GetRotation(), next.GetRotation(), value),
+            LerpScale(actual.GetScale(), next.GetScale(), value));
         bool active = value < 0.5f ? actual.IsActive() : next.IsActive();
         if (go.activeSelf != active)
             go.SetActive(active);
@@ -1325,6 +1348,7 @@ public class ReplayManager : MonoBehaviour
         reachedReplayEnd = false;
         replayTimer = 0f;
         ResetReplayAudioCursor(frameIndex);
+        lastSampleAppliedFrame = -1;
         ApplyReplayFrame();
         usingSlider = false;
     }
@@ -1407,6 +1431,7 @@ public class ReplayManager : MonoBehaviour
                 particle.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
         }
 
+        lastSampleAppliedFrame = -1;
         ApplyReplayFrame();
     }
 
@@ -1616,6 +1641,7 @@ public class ReplayManager : MonoBehaviour
             AudioSource source = record.GetAudioSource();
             if (source != null) source.Stop();
         }
+        lastSampleAppliedFrame = -1;
         ApplyReplayFrame();
     }
 
