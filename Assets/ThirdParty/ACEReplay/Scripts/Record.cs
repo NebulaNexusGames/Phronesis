@@ -54,6 +54,9 @@ public class Record : MonoBehaviour
     //animator recording
     private Animator animator;
     private AnimatorLayout animatorLayoutCache;
+    private AnimatorLayout playbackLiveLayout;
+    private Animator playbackLayoutAnimator;
+    private int playbackAnimatorFrame = -1;
     private RuntimeAnimatorController cachedAnimatorController;
     private int cachedAnimatorLayerCount = -1;
     private int cachedAnimatorParameterCount = -1;
@@ -141,9 +144,17 @@ public class Record : MonoBehaviour
         }
     }
 
+    private void InvalidatePlaybackAnimatorCache()
+    {
+        playbackLiveLayout = null;
+        playbackLayoutAnimator = null;
+        playbackAnimatorFrame = -1;
+    }
+
     /// <summary>Refreshes cached components after a runtime hierarchy change.</summary>
     public void RefreshComponents()
     {
+        InvalidatePlaybackAnimatorCache();
         if (this == null)
         {
             componentsCached = true;
@@ -335,6 +346,7 @@ public class Record : MonoBehaviour
         bool replaceExisting = false)
     {
         EnsureAnimator();
+        InvalidatePlaybackAnimatorCache();
         bool created = false;
         bool assigned = false;
         if (animator == null)
@@ -536,6 +548,7 @@ public class Record : MonoBehaviour
         frameSlots = 0;
         repeatedSlots = 0;
         hasAnimatorSamples = false;
+        InvalidatePlaybackAnimatorCache();
     }
 
     //Record RB velocities
@@ -799,8 +812,16 @@ public class Record : MonoBehaviour
             if (candidate != null && candidate.HasAnimatorData)
                 next = candidate;
         }
-        AnimatorLayout liveLayout = ResolveAnimatorLayout(out _);
-        effective.ApplyAnimator(animator, next, alpha, liveLayout);
+        bool newAnimatorSample = playbackAnimatorFrame != effectiveIndex;
+        if (playbackLiveLayout == null || newAnimatorSample ||
+            !ReferenceEquals(playbackLayoutAnimator, animator))
+        {
+            playbackLiveLayout = ResolveAnimatorLayout(out _);
+            playbackLayoutAnimator = animator;
+        }
+
+        effective.ApplyAnimator(animator, next, alpha, playbackLiveLayout);
+        playbackAnimatorFrame = effectiveIndex;
     }
 
     private Frame FindNearestAnimatorFrame(int index, out int foundIndex)
