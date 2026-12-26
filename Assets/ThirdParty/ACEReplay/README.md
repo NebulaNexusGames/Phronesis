@@ -9,7 +9,7 @@ The upstream capture/playback core and manager prefab are kept here as a third-p
 - In `Prototype`, `PrototypeTestLvl`, and `GameTestScene`, press **F5** to start recording. Press **F5** again to stop and save the clip. Leaving a scene while recording also saves it; the pause menu has the same start/stop action.
 - On the main menu, press **F5** to open the Phronesis replay browser. Select a clip to load its scene and play it through ACE Replay; the browser also lets you delete clips.
 - The replay overlay has its own timeline, pause/step/speed controls, scene-camera selection, and free camera. **Esc** returns to the menu; **F5** hides or shows the controls. In free-camera mode use **WASD/arrows**, **Q/E** for height, **Shift** to move faster, **right mouse** to look, and the **scroll wheel** to zoom.
-- Clips are compressed and stored under `Application.persistentDataPath/ACEReplays`. Capture samples every 0.2 seconds and is capped at 600 samples (about two minutes).
+- Clips are compressed and stored under `Application.persistentDataPath/ACEReplays`. Capture samples every 0.05 seconds (20 Hz) and retains up to 2400 logical samples (about 120 seconds).
 
 ## Scope and limitations
 

@@ -17,6 +17,11 @@ public class ReplayManager : MonoBehaviour
     //Main system variables
     [HideInInspector]
     public List<Record> records = new List<Record>();
+    // Registration can visit the same hierarchy many times. Keep membership
+    // O(1) instead of scanning the growing records list for every child track.
+    private readonly HashSet<Record> recordLookup =
+        new HashSet<Record>(RecordReferenceComparer.Instance);
+    private bool recordLookupDirty = true;
     private bool isReplayMode = false;
     private float replaySampleInterval = 0.2f;
     private float previousTimeScale = 1f;
@@ -28,11 +33,13 @@ public class ReplayManager : MonoBehaviour
     public event System.Action ReplayFinished;
 
     private bool captureEnabled;
+    private ACEReplayCaptureDriver captureDriver;
     private readonly List<Record> captureRecords = new List<Record>();
     // Destroyed actors keep their managed frames alive for export, but their
     // timeline offsets still slide when the capture ring wraps around.
     private readonly List<Record> destroyedCaptureRecords = new List<Record>();
     private int captureLength;
+    private bool captureFrameZeroPending;
     private int cachedReplayLength;
     private bool replayLengthDirty = true;
     private bool externalTimeline;
@@ -115,6 +122,15 @@ public class ReplayManager : MonoBehaviour
         recordMaxLength = Mathf.Clamp(recordMaxLength, 2, 10000);
         recordInterval = Mathf.Max(0.01f, recordInterval);
         replaySampleInterval = recordInterval;
+        EnsureCaptureDriver();
+    }
+
+    private void EnsureCaptureDriver()
+    {
+        captureDriver = GetComponent<ACEReplayCaptureDriver>();
+        if (captureDriver == null)
+            captureDriver = gameObject.AddComponent<ACEReplayCaptureDriver>();
+        captureDriver.Initialize(this);
     }
 
     private void Start()
@@ -126,6 +142,7 @@ public class ReplayManager : MonoBehaviour
     public bool BeginCapture()
     {
         if (isReplayMode) return false;
+        EnsureCaptureDriver();
 
         captureLength = 0;
         captureRecords.Clear();
@@ -137,7 +154,7 @@ public class ReplayManager : MonoBehaviour
             // capture; Unity's == reports a destroyed component as null.
             if (ReferenceEquals(record, null) || record == null)
             {
-                records.RemoveAt(i);
+                RemoveRecordAt(i);
                 continue;
             }
             record.PrepareForCapture();
@@ -147,16 +164,12 @@ public class ReplayManager : MonoBehaviour
         replayTimer = 0f;
         recordTimer = 0f;
         captureEnabled = true;
+        captureFrameZeroPending = true;
         replayLengthDirty = true;
 
-        // A clip starts at the user's F5 press, not one sample interval later.
-        // This also gives newly-started sessions an exact, shared frame zero.
-        for (int i = 0; i < captureRecords.Count; i++)
-        {
-            Record record = captureRecords[i];
-            if (record != null) record.RecordFrame();
-        }
-        captureLength = 1;
+        // Frame zero is captured by the driver in LateUpdate, after gameplay
+        // and CharacterBody.LateUpdate. BeginCapture may be called from Update,
+        // so reading Unity state here would record the previous mirrored pose.
         return true;
     }
 
@@ -165,6 +178,7 @@ public class ReplayManager : MonoBehaviour
     {
         bool wasCapturing = captureEnabled;
         captureEnabled = false;
+        captureFrameZeroPending = false;
         captureRecords.Clear();
         destroyedCaptureRecords.Clear();
         for (int i = 0; i < records.Count; i++)
@@ -185,12 +199,28 @@ public class ReplayManager : MonoBehaviour
 
     public void SetCaptureEnabled(bool enabled)
     {
-        captureEnabled = enabled && !isReplayMode;
-        if (!captureEnabled)
+        if (enabled && !isReplayMode)
         {
-            captureRecords.Clear();
-            destroyedCaptureRecords.Clear();
+            // Enabling through the compatibility flag starts a clean capture,
+            // just like BeginCapture; it must not resume with an empty capture
+            // record list and a stale timer left by an earlier interruption.
+            if (!captureEnabled) BeginCapture();
+            return;
         }
+
+        if (captureEnabled)
+        {
+            // Use the same shutdown path as EndCapture so a caller cannot
+            // strand the driver, native Animator recorder, or pending frame-zero
+            // state by toggling the public flag directly.
+            EndCapture();
+            return;
+        }
+
+        captureEnabled = false;
+        captureFrameZeroPending = false;
+        captureRecords.Clear();
+        destroyedCaptureRecords.Clear();
     }
 
     /// <summary>Marks the cached replay timeline length as stale.</summary>
@@ -201,8 +231,8 @@ public class ReplayManager : MonoBehaviour
 
     /// <summary>
     /// Notification from <see cref="Record.OnDestroy"/>: destroyed actors with
-    /// captured frames stay in <see cref="records"/> for export, while empty or
-    /// non-captured records are dropped immediately instead of being rescanned.
+    /// captured frames stay in <see cref="records"/> for export, while empty
+    /// records and records destroyed during replay are dropped immediately.
     /// </summary>
     public void OnRecordDestroyed(Record record)
     {
@@ -214,27 +244,39 @@ public class ReplayManager : MonoBehaviour
                 if (ReferenceEquals(captureRecords[i], record)) captureRecords.RemoveAt(i);
         }
 
-        if (!captureEnabled || record.GetLength() <= 0)
+        bool hasFrames = record.GetLength() > 0;
+        if (!hasFrames || (isReplayMode && !captureEnabled))
         {
             for (int i = destroyedCaptureRecords.Count - 1; i >= 0; i--)
                 if (ReferenceEquals(destroyedCaptureRecords[i], record))
                     destroyedCaptureRecords.RemoveAt(i);
             for (int i = records.Count - 1; i >= 0; i--)
-                if (ReferenceEquals(records[i], record)) records.RemoveAt(i);
-            if (!captureEnabled) replayLengthDirty = true;
+                if (ReferenceEquals(records[i], record)) RemoveRecordAt(i);
+            replayLengthDirty = true;
+            return;
         }
-        else
+
+        // Keep managed frames for archive export, including when destruction
+        // happens after EndCapture but before the asynchronous save routine
+        // exports the segment. Only a live capture slides destroyed offsets;
+        // a post-capture destruction did not occur inside the recorded clip.
+        if (captureEnabled)
         {
-            // Keep the destroyed track's managed frames for archive export.
-            // It no longer records new samples, but its offsets must slide
-            // with the ring while this capture keeps rolling.
             if (record.GetRecordDeletedFrame() == -1)
                 record.SetRecordDeletedFrame(
                     record.GetFirstFrameIndex() + record.GetLength());
-            if (!destroyedCaptureRecords.Contains(record))
-                destroyedCaptureRecords.Add(record);
-            replayLengthDirty = true;
+            bool alreadyDestroyed = false;
+            for (int i = 0; i < destroyedCaptureRecords.Count; i++)
+            {
+                if (ReferenceEquals(destroyedCaptureRecords[i], record))
+                {
+                    alreadyDestroyed = true;
+                    break;
+                }
+            }
+            if (!alreadyDestroyed) destroyedCaptureRecords.Add(record);
         }
+        replayLengthDirty = true;
     }
 
     private void FreezeWorldForReplay()
@@ -276,6 +318,21 @@ public class ReplayManager : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (captureEnabled) EndCapture();
+        if (captureDriver != null) Destroy(captureDriver);
+        captureDriver = null;
+
+        // Restore per-actor state even when the manager itself is unloaded.
+        // QuitReplayMode cannot be relied on during scene teardown because the
+        // integration may already have released its manager reference.
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            if (record == null) continue;
+            record.SetKinematic(false);
+            record.ManageScripts(true);
+        }
+
         // A scene can unload the manager before the integration's sceneLoaded
         // callback. Never let an interrupted replay leave the entire game frozen.
         if (!isReplayMode) return;
@@ -341,14 +398,15 @@ public class ReplayManager : MonoBehaviour
             else if (state == ReplayState.TRAVEL_BACK)
                 TravelBack();
         }
-        else if (captureEnabled)
-        {
-            TickCapture();
-        }
     }
 
-    private void TickCapture()
+    internal void TickCapture()
     {
+        if (!captureEnabled) return;
+
+        bool frameZeroPending = captureFrameZeroPending;
+        captureFrameZeroPending = false;
+
         // Keep capture time in real seconds so Death-scene fast-forward and
         // monitor refresh rate cannot change the clip's sampling cadence.
         // A paused game should not accumulate duplicate stationary samples.
@@ -356,50 +414,64 @@ public class ReplayManager : MonoBehaviour
             recordTimer += Time.unscaledDeltaTime;
 
         float interval = Mathf.Max(0.01f, recordInterval);
-        if (recordTimer < interval) return;
+        int dueSamples = recordTimer >= interval
+            ? Mathf.Max(1, Mathf.FloorToInt(recordTimer / interval))
+            : 0;
+        if (!frameZeroPending && dueSamples == 0) return;
 
-        int due = Mathf.Max(1, Mathf.FloorToInt(recordTimer / interval));
-        int samples = Mathf.Min(due, 4);
-        recordTimer -= due * interval;
+        // Include frame zero in the same run-length snapshot as any due ticks.
+        // This avoids a second set of Animator/Audio/Particle reads on a long
+        // first frame while still capturing after CharacterBody.LateUpdate.
+        int captureSamples = dueSamples + (frameZeroPending ? 1 : 0);
+        if (dueSamples > 0)
+        {
+            // Consume only the due intervals, not the additional frame-zero
+            // sample. Retaining the remainder prevents a negative timer stall.
+            recordTimer = Mathf.Max(0f, recordTimer - dueSamples * interval);
+        }
 
         int maxLength = Mathf.Max(2, recordMaxLength);
-        for (int sample = 0; sample < samples; sample++)
+        int sampleLength = frameZeroPending ? 0 : captureLength;
+
+        // Every live track receives the same number of samples in this pass.
+        // RecordFrame reads Unity objects once and stores a run for the due
+        // samples instead of repeating expensive Animator/AudioSource reads.
+        for (int i = captureRecords.Count - 1; i >= 0; i--)
         {
-            bool rolling = captureLength >= maxLength;
-            for (int i = captureRecords.Count - 1; i >= 0; i--)
-            {
-                Record record = captureRecords[i];
-                if (ReferenceEquals(record, null) || record == null) continue;
-                record.UpdateFramesNum(rolling);
-                record.RecordFrame();
-            }
-
-            // Destroyed tracks keep their frames for export. Once the ring
-            // wraps, slide them like live tracks (without touching Unity
-            // properties on the destroyed component) and drop expired ones.
-            if (rolling)
-            {
-                for (int i = destroyedCaptureRecords.Count - 1; i >= 0; i--)
-                {
-                    Record record = destroyedCaptureRecords[i];
-                    if (ReferenceEquals(record, null))
-                    {
-                        destroyedCaptureRecords.RemoveAt(i);
-                        continue;
-                    }
-                    record.SlideDestroyedFrame();
-                    if (record.GetLength() > 0 && record.GetRecordDeletedFrame() > 0)
-                        continue;
-                    destroyedCaptureRecords.RemoveAt(i);
-                    for (int r = records.Count - 1; r >= 0; r--)
-                        if (ReferenceEquals(records[r], record)) records.RemoveAt(r);
-                }
-            }
-
-            // Capture duration follows the real sampling clock even while no
-            // actors are alive, so later spawns stay aligned on the timeline.
-            if (captureLength < maxLength) captureLength++;
+            Record record = captureRecords[i];
+            if (ReferenceEquals(record, null) || record == null) continue;
+            record.RecordFrame(captureSamples, sampleLength, maxLength);
         }
+
+        // Destroyed tracks keep their frames for export. Once the ring wraps,
+        // slide them like live tracks (without touching Unity properties on the
+        // destroyed component) and drop expired ones. A batch has the same final
+        // state as sliding each logical sample in sequence.
+        int rollingSamples = Mathf.Max(0, sampleLength + captureSamples - maxLength);
+        if (rollingSamples > 0)
+        {
+            for (int i = destroyedCaptureRecords.Count - 1; i >= 0; i--)
+            {
+                Record record = destroyedCaptureRecords[i];
+                if (ReferenceEquals(record, null))
+                {
+                    destroyedCaptureRecords.RemoveAt(i);
+                    continue;
+                }
+                record.SlideDestroyedFrame(rollingSamples);
+                if (record.GetLength() > 0 && record.GetRecordDeletedFrame() > 0)
+                    continue;
+                destroyedCaptureRecords.RemoveAt(i);
+                for (int r = records.Count - 1; r >= 0; r--)
+                    if (ReferenceEquals(records[r], record)) RemoveRecordAt(r);
+            }
+        }
+
+        // Capture duration follows the real sampling clock even while no actors
+        // are alive, so later spawns stay aligned on the timeline. The cap is
+        // the existing ring capacity, not a change to the archive time base.
+        captureLength = Mathf.Min(maxLength, sampleLength + captureSamples);
+        if (frameZeroPending) replayLengthDirty = true;
     }
 
     private void TickReplay()
@@ -524,6 +596,10 @@ public class ReplayManager : MonoBehaviour
     /// unmirrored clip pose on Model, which made recorded characters face the
     /// wrong way during playback. LateUpdate restores the captured pose before
     /// rendering and before the replay follow camera reads the player.
+    /// Unity evaluates the internal Animator update before all LateUpdate
+    /// callbacks. Gameplay controllers are disabled on replay entry; live
+    /// capture instead uses ACEReplayCaptureDriver's later execution order so
+    /// CharacterBody.LateUpdate has already written the mirrored pose.
     /// </summary>
     private void LateUpdate()
     {
@@ -650,13 +726,13 @@ public class ReplayManager : MonoBehaviour
         GameObject deletedObject = rec.GetDeletedGO();
         if (deletedObject == null)
         {
-            records.Remove(rec);
+            RemoveRecord(rec);
             return;
         }
 
         Record deletedRecord = deletedObject.GetComponent<Record>();
         if (deletedRecord != null)
-            records.Remove(deletedRecord);
+            RemoveRecord(deletedRecord);
         RemoveRecordsFromList(deletedObject);
         DeletedPool.Remove(deletedObject);
         Destroy(deletedObject);
@@ -741,7 +817,7 @@ public class ReplayManager : MonoBehaviour
             GameObject child = obj.transform.GetChild(i).gameObject;
             Record r = child.GetComponent<Record>();
             if(r != null)
-                records.Remove(r);
+                RemoveRecord(r);
 
             RemoveRecordsFromList(child);
         }
@@ -749,21 +825,124 @@ public class ReplayManager : MonoBehaviour
 
     //------------------------------------ END OF INSTANTIATION AND DELETION METHODS -------------------------------------//
 
+    // Unity's overloaded == treats a destroyed component as null. Reference
+    // identity keeps the lookup valid while destroyed tracks are retained for
+    // archive export, and RuntimeHelpers hashes remain stable after destruction.
+    private sealed class RecordReferenceComparer : IEqualityComparer<Record>
+    {
+        public static readonly RecordReferenceComparer Instance = new RecordReferenceComparer();
+
+        public bool Equals(Record x, Record y) { return object.ReferenceEquals(x, y); }
+
+        public int GetHashCode(Record record)
+        {
+            return object.ReferenceEquals(record, null)
+                ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(record);
+        }
+    }
+
+    private void RebuildRecordLookup()
+    {
+        recordLookup.Clear();
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            // Keep destroyed wrappers too: Unity's == reports them as null,
+            // while archive export still needs their managed frame rings.
+            if (!ReferenceEquals(record, null)) recordLookup.Add(record);
+        }
+        recordLookupDirty = false;
+    }
+
+    /// <summary>Removes a record while keeping the membership cache coherent.</summary>
+    public void RemoveRecordAt(int index)
+    {
+        Record record = records[index];
+        records.RemoveAt(index);
+        if (!recordLookupDirty) recordLookup.Remove(record);
+        for (int i = captureRecords.Count - 1; i >= 0; i--)
+            if (ReferenceEquals(captureRecords[i], record)) captureRecords.RemoveAt(i);
+        for (int i = destroyedCaptureRecords.Count - 1; i >= 0; i--)
+            if (ReferenceEquals(destroyedCaptureRecords[i], record)) destroyedCaptureRecords.RemoveAt(i);
+        lateTransformRecords.Clear();
+        replayLengthDirty = true;
+        playbackOrderDirty = true;
+    }
+
+    /// <summary>Removes a record while keeping the membership cache coherent.</summary>
+    public void RemoveRecord(Record record)
+    {
+        if (ReferenceEquals(record, null)) return;
+        for (int i = records.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(records[i], record))
+            {
+                RemoveRecordAt(i);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Clears playback/import records without changing the archive format.</summary>
+    public void ClearRecords()
+    {
+        // Discarding the record set is also an interrupted-playback/capture
+        // boundary. Exit through the normal cleanup path first so world time,
+        // cameras, kinematic bodies and scripts are restored before the records
+        // are released.
+        if (isReplayMode) QuitReplayMode();
+        else if (captureEnabled) EndCapture();
+
+        // ClearFrameList releases the managed rings and restores any state that
+        // a previous replay temporarily changed. Destroyed wrappers need no
+        // Unity property access and are released with the list itself.
+        for (int i = 0; i < records.Count; i++)
+        {
+            Record record = records[i];
+            if (record != null) record.ClearFrameList();
+        }
+
+        records.Clear();
+        recordLookup.Clear();
+        recordLookupDirty = false;
+        captureLength = 0;
+        cachedReplayLength = 0;
+        recordTimer = 0f;
+        replayTimer = 0f;
+        frameIndex = 0;
+        captureFrameZeroPending = false;
+        captureRecords.Clear();
+        destroyedCaptureRecords.Clear();
+        lateTransformRecords.Clear();
+        replayAudioEvents = System.Array.Empty<ACEReplayAudioEvent>();
+        nextReplayAudioEvent = 0;
+        reachedReplayEnd = false;
+        usingSlider = false;
+        travelBackTime = false;
+        state = ReplayState.PAUSE;
+        replayLengthDirty = true;
+        playbackOrderDirty = true;
+    }
+
     //Add record to records list
     public void AddRecord(Record r)
     {
         if (ReferenceEquals(r, null) || r == null) return;
-        if (records.Contains(r))
+        if (recordLookupDirty) RebuildRecordLookup();
+        if (recordLookup.Contains(r))
         {
             // Imported tracks populate their frames after Initialize; refresh
-            // the cached timeline length when that happens.
+            // the cached timeline length when that happens. Registration can
+            // also reveal a new Animator on an existing hierarchy.
             replayLengthDirty = true;
+            playbackOrderDirty = true;
             return;
         }
         // Playback records are imported explicitly before replay starts. A late
         // Start/Initialize on a runtime-spawned clone must not add an empty
         // phantom track in the middle of a replay.
         if (isReplayMode) return;
+        recordLookup.Add(r);
         records.Add(r);
         if (captureEnabled) captureRecords.Add(r);
         replayLengthDirty = true;
@@ -781,9 +960,18 @@ public class ReplayManager : MonoBehaviour
     {
         if (!playbackOrderDirty) return;
         playbackOrderDirty = false;
-        if (records.Count < 2) return;
 
-        Dictionary<Record, int> depths = new Dictionary<Record, int>(records.Count);
+        // A one-track clip still needs the LateUpdate pass: Unity's Animator
+        // evaluation can overwrite its mirrored Model after Update. Always
+        // rebuild this list, including when the previous clip had more tracks.
+        if (records.Count < 2)
+        {
+            RebuildLateTransformRecords();
+            return;
+        }
+
+        Dictionary<Record, int> depths =
+            new Dictionary<Record, int>(records.Count, RecordReferenceComparer.Instance);
         for (int i = 0; i < records.Count; i++)
         {
             Record record = records[i];
@@ -804,11 +992,13 @@ public class ReplayManager : MonoBehaviour
             return da.CompareTo(db);
         });
 
-        // Tracks that live on or below an Animator (the character Model under
-        // Love/Blu/Rose/MechaLove, etc.) are overwritten again by Unity's
-        // automatic Animator evaluation after Update (Write Defaults resets
-        // the mirrored Model scale and the clip restores authored root
-        // motion). They must be re-applied in LateUpdate, after the Animator.
+        // Keep the late-transform pass in the same parent-first order as the
+        // main playback pass, after Unity's Animator evaluation.
+        RebuildLateTransformRecords();
+    }
+
+    private void RebuildLateTransformRecords()
+    {
         lateTransformRecords.Clear();
         for (int i = 0; i < records.Count; i++)
         {
@@ -853,7 +1043,10 @@ public class ReplayManager : MonoBehaviour
         for (int i = 0; i < records.Count; i++)
         {
             Record record = records[i];
-            if (ReferenceEquals(record, null) || record == null) continue;
+            // Destroyed wrappers still own managed timeline samples. Their
+            // Unity object is gone, but their first/deleted offsets are still
+            // required when an archive is finalized after capture.
+            if (ReferenceEquals(record, null)) continue;
             int recordEnd = record.GetFirstFrameIndex() + record.GetLength();
             if (recordEnd > value) value = recordEnd;
         }
@@ -1205,7 +1398,7 @@ public class ReplayManager : MonoBehaviour
         {
             if (go == null) continue;
             Record record = go.GetComponent<Record>();
-            if (record != null) records.Remove(record);
+            if (record != null) RemoveRecord(record);
             RemoveRecordsFromList(go);
             Destroy(go);
         }
@@ -1260,6 +1453,7 @@ public class ReplayManager : MonoBehaviour
         externalTimeline = false;
         reachedReplayEnd = false;
         captureEnabled = false;
+        captureFrameZeroPending = false;
         captureRecords.Clear();
         destroyedCaptureRecords.Clear();
         captureLength = 0;
@@ -1458,7 +1652,7 @@ public class ReplayManager : MonoBehaviour
         {
             if (go == null) continue;
             Record record = go.GetComponent<Record>();
-            if (record != null) records.Remove(record);
+            if (record != null) RemoveRecord(record);
             RemoveRecordsFromList(go);
             Destroy(go);
         }

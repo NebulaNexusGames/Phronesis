@@ -214,6 +214,46 @@ public class Frame
         animatorParamCount = 0;
     }
 
+    /// <summary>Copies a managed snapshot into a reused ring slot.</summary>
+    internal void CopyFrom(Frame source)
+    {
+        if (source == null) return;
+
+        pos = source.pos;
+        rot = source.rot;
+        scale = source.scale;
+        active = source.active;
+        rigidBodyVelocity = source.rigidBodyVelocity;
+        rigidBodyAngularVelocity = source.rigidBodyAngularVelocity;
+        particleTime = source.particleTime;
+
+        hasAudio = source.hasAudio;
+        audioPlaying = source.audioPlaying;
+        audioPitch = source.audioPitch;
+        audioVolume = source.audioVolume;
+        audioPanStereo = source.audioPanStereo;
+        audioSpatialBlend = source.audioSpatialBlend;
+        audioReverbZoneMix = source.audioReverbZoneMix;
+
+        animatorLayout = source.animatorLayout;
+        animatorLayerCount = source.animatorLayerCount;
+        animatorParamCount = source.animatorParamCount;
+        CopyArray(source.animStateHashes, animatorLayerCount, ref animStateHashes);
+        CopyArray(source.animStateTimes, animatorLayerCount, ref animStateTimes);
+        CopyArray(source.animParamFloats, animatorParamCount, ref animParamFloats);
+        CopyArray(source.animParamInts, animatorParamCount, ref animParamInts);
+    }
+
+    private static void CopyArray<T>(T[] source, int count, ref T[] destination)
+    {
+        if (destination == null) destination = Array.Empty<T>();
+        if (source == null || count <= 0) return;
+        count = Math.Min(count, source.Length);
+        if (destination == null || destination.Length < count)
+            destination = new T[count];
+        if (count > 0) Array.Copy(source, destination, count);
+    }
+
     public void SetRBVelocities(Vector3 velocity, Vector3 angularVelocity)
     {
         rigidBodyVelocity = velocity;
