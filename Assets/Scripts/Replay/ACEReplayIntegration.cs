@@ -596,7 +596,9 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         recordingClockLastUpdatedAt = Time.unscaledTime;
         recordingSessionActive = true;
         sceneTransitionPending = false;
-        SaveToast.Show(Localization.T("Запись реплея началась — F5 для сохранения"), 3f);
+        // This toast is visible during the first recorded frames. Use the flat
+        // style so its expensive lava shader cannot add GPU cost to that spike.
+        SaveToast.Show(Localization.T("Запись реплея началась — F5 для сохранения"), 3f, false);
         return true;
     }
 
