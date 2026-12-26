@@ -76,10 +76,13 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private int playbackSegmentIndex;
     private ACEReplayPlaybackState pendingPlaybackRestore;
     private readonly HashSet<Transform> actorRootsScratch = new HashSet<Transform>();
-    private readonly List<CharacterBody> characterBodyBuffer = new List<CharacterBody>();
-    private readonly List<Animator> animatorBuffer = new List<Animator>();
-    private readonly List<AudioSource> audioSourceBuffer = new List<AudioSource>();
-    private readonly List<ParticleSystem> particleBuffer = new List<ParticleSystem>();
+    // One hierarchy scan collects every component track instead of running four
+    // separate GetComponentsInChildren traversals for each registered actor.
+    private readonly List<Component> actorComponentBuffer = new List<Component>();
+    private readonly List<GameObject> replayModelBuffer = new List<GameObject>();
+    private readonly List<GameObject> animatorObjectBuffer = new List<GameObject>();
+    private readonly List<GameObject> audioObjectBuffer = new List<GameObject>();
+    private readonly List<GameObject> particleObjectBuffer = new List<GameObject>();
     private readonly Stack<Transform> proceduralPartStack = new Stack<Transform>();
     private readonly List<ACEReplaySceneSegmentData> recordedSegments =
         new List<ACEReplaySceneSegmentData>();
@@ -640,15 +643,25 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             error = exception.Message;
             Debug.LogError("[ACE Replay] Segment export failed: " + exception);
         }
-        for (int i = 0; i < replayManager.records.Count; i++)
-        {
-            ACEReplay.Record record = replayManager.records[i];
-            if (record != null) record.ClearFrameList();
-        }
-        recordedAudioEvents.Clear();
-        recordedFxEvents.Clear();
         if (created)
         {
+            // Cleanup only after the archive owns independent FrameData copies.
+            // The failure path below deliberately leaves every source ring and
+            // event intact for the caller to handle.
+            for (int i = replayManager.records.Count - 1; i >= 0; i--)
+            {
+                ACEReplay.Record record = replayManager.records[i];
+                if (ReferenceEquals(record, null) || record == null)
+                {
+                    // A destroyed wrapper cannot be cleared or replayed, so
+                    // release it only after its immutable copy exists.
+                    replayManager.RemoveRecordAt(i);
+                    continue;
+                }
+                record.ClearFrameList();
+            }
+            recordedAudioEvents.Clear();
+            recordedFxEvents.Clear();
             recordedSegments.Add(segment);
             return true;
         }
@@ -1078,36 +1091,53 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (actorRoot == null) return;
         AddRecord(actorRoot.gameObject);
 
-        // CharacterBody mirrors its visual Model root in LateUpdate. That script
-        // is paused by ACE during playback, so store the model pose as its own
-        // transform track to preserve facing and authored root-motion poses.
-        characterBodyBuffer.Clear();
-        actorRoot.GetComponentsInChildren(true, characterBodyBuffer);
-        for (int i = 0; i < characterBodyBuffer.Count; i++)
+        replayModelBuffer.Clear();
+        animatorObjectBuffer.Clear();
+        audioObjectBuffer.Clear();
+        particleObjectBuffer.Clear();
+        actorComponentBuffer.Clear();
+        actorRoot.GetComponentsInChildren(true, actorComponentBuffer);
+
+        for (int i = 0; i < actorComponentBuffer.Count; i++)
         {
-            CharacterBody body = characterBodyBuffer[i];
-            Transform model = body != null ? body.ReplayModel : null;
-            if (model != null) AddRecord(model.gameObject);
+            Component component = actorComponentBuffer[i];
+            if (component == null) continue;
+
+            // CharacterBody mirrors its visual Model root in LateUpdate. That
+            // script is paused by ACE during playback, so store the model pose
+            // as its own transform track to preserve facing/root motion.
+            CharacterBody body = component as CharacterBody;
+            if (body != null)
+            {
+                Transform model = body.ReplayModel;
+                if (model != null) replayModelBuffer.Add(model.gameObject);
+            }
+
+            Animator animator = component as Animator;
+            if (animator != null) animatorObjectBuffer.Add(animator.gameObject);
+            AudioSource audio = component as AudioSource;
+            if (audio != null) audioObjectBuffer.Add(audio.gameObject);
+            ParticleSystem particle = component as ParticleSystem;
+            if (particle != null) particleObjectBuffer.Add(particle.gameObject);
         }
-        characterBodyBuffer.Clear();
 
-        animatorBuffer.Clear();
-        actorRoot.GetComponentsInChildren(true, animatorBuffer);
-        for (int i = 0; i < animatorBuffer.Count; i++)
-            if (animatorBuffer[i] != null) AddRecord(animatorBuffer[i].gameObject);
-        animatorBuffer.Clear();
+        // Keep the original track registration order: model mirrors first,
+        // then Animator, audio and particle tracks. This also keeps archive
+        // hierarchy grouping deterministic for existing clips.
+        for (int i = 0; i < replayModelBuffer.Count; i++)
+            AddRecord(replayModelBuffer[i]);
+        for (int i = 0; i < animatorObjectBuffer.Count; i++)
+            AddRecord(animatorObjectBuffer[i]);
+        for (int i = 0; i < audioObjectBuffer.Count; i++)
+            AddRecord(audioObjectBuffer[i]);
+        for (int i = 0; i < particleObjectBuffer.Count; i++)
+            AddRecord(particleObjectBuffer[i]);
 
-        audioSourceBuffer.Clear();
-        actorRoot.GetComponentsInChildren(true, audioSourceBuffer);
-        for (int i = 0; i < audioSourceBuffer.Count; i++)
-            if (audioSourceBuffer[i] != null) AddRecord(audioSourceBuffer[i].gameObject);
-        audioSourceBuffer.Clear();
-
-        particleBuffer.Clear();
-        actorRoot.GetComponentsInChildren(true, particleBuffer);
-        for (int i = 0; i < particleBuffer.Count; i++)
-            if (particleBuffer[i] != null) AddRecord(particleBuffer[i].gameObject);
-        particleBuffer.Clear();
+        actorComponentBuffer.Clear();
+        replayModelBuffer.Clear();
+        animatorObjectBuffer.Clear();
+        audioObjectBuffer.Clear();
+        particleObjectBuffer.Clear();
 
         // Procedurally animated mob parts (frog tongue, roller pupils/eyelids)
         // are moved by code, and that code is frozen during playback. Record

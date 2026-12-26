@@ -635,7 +635,7 @@ public static class ACEReplayArchive
         }
 
         manager.EndCapture();
-        manager.records.Clear();
+        manager.ClearRecords();
         manager.InvalidateReplayLength();
         int imported = 0;
         HashSet<ACEReplay.Record> importedRecords =
@@ -748,7 +748,7 @@ public static class ACEReplayArchive
             if (ReferenceEquals(record, null) || record == null ||
                 record.GetLength() < 2)
             {
-                manager.records.RemoveAt(i);
+                manager.RemoveRecordAt(i);
                 removed = true;
             }
         }

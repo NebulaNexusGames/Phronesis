@@ -41,6 +41,13 @@ public class Record : MonoBehaviour
     private bool previousKinematicState;
     private bool hasPreviousKinematicState;
 
+    // Cached Unity objects avoid repeated gameObject/transform property lookups
+    // in the capture hot path. They are refreshed only when an actor is
+    // registered, never from a worker thread.
+    private GameObject cachedGameObject;
+    private Transform cachedTransform;
+    private bool componentsCached;
+
     //RB recording
     private Rigidbody rigidBody;
 
@@ -69,6 +76,11 @@ public class Record : MonoBehaviour
     //Particle system recording
     private ParticleSystem particle;
 
+    // Used only when one Unity frame contains several due capture ticks. The
+    // expensive Unity reads happen once; the reusable managed snapshot is then
+    // copied into the ring slots without touching Animator/AudioSource APIs.
+    private Frame captureScratch;
+
     //Imported archive tracks use the serializable ACE samples instead of
     //Unity's non-persistent Animator recorder buffer.
     private bool importedReplayTrack;
@@ -95,7 +107,13 @@ public class Record : MonoBehaviour
     /// </summary>
     public void Initialize()
     {
-        if (initialized) return;
+        if (initialized)
+        {
+            // During an active capture a late runtime component must be picked
+            // up. Scene setup and playback import do not need this extra work.
+            if (replay != null && replay.IsCaptureEnabled) RefreshComponents();
+            return;
+        }
         initialized = true;
 
         if (replay == null)
@@ -105,8 +123,7 @@ public class Record : MonoBehaviour
                 replay = managerObject.GetComponent<ReplayManager>();
         }
 
-        EnsureComponents();
-        UpdateCachedAnimatorControllerName();
+        RefreshComponents();
 
         if (replay != null)
         {
@@ -123,18 +140,117 @@ public class Record : MonoBehaviour
         }
     }
 
+    /// <summary>Refreshes cached components after a runtime hierarchy change.</summary>
+    public void RefreshComponents()
+    {
+        if (this == null)
+        {
+            componentsCached = true;
+            cachedGameObject = null;
+            cachedTransform = null;
+            rigidBody = null;
+            animator = null;
+            audioSource = null;
+            particle = null;
+            animatorLayoutCache = null;
+            cachedAnimatorController = null;
+            return;
+        }
+
+        if (!componentsCached)
+        {
+            cachedGameObject = gameObject;
+            cachedTransform = cachedGameObject != null ? cachedGameObject.transform : null;
+            componentsCached = true;
+        }
+
+        if (cachedGameObject == null)
+        {
+            cachedTransform = null;
+            rigidBody = null;
+            animator = null;
+            audioSource = null;
+            particle = null;
+            animatorLayoutCache = null;
+            cachedAnimatorController = null;
+            return;
+        }
+
+        Animator previousAnimator = animator;
+        rigidBody = cachedGameObject.GetComponent<Rigidbody>();
+        animator = cachedGameObject.GetComponent<Animator>();
+        audioSource = cachedGameObject.GetComponent<AudioSource>();
+        particle = cachedGameObject.GetComponent<ParticleSystem>();
+        if (!object.ReferenceEquals(previousAnimator, animator))
+        {
+            animatorLayoutCache = null;
+            cachedAnimatorController = null;
+            cachedAnimatorLayerCount = -1;
+            cachedAnimatorParameterCount = -1;
+        }
+        UpdateCachedAnimatorControllerName();
+    }
+
     public void RecordFrame()
     {
-        if (replay == null) return;
-        // Components can be added after Initialize (runtime corpse Animator,
-        // late AudioSource/ParticleSystem); keep the cache fresh without
-        // allocating on the capture path.
-        EnsureComponents();
-        UpdateCachedAnimatorControllerName();
+        if (this == null || replay == null) return;
+        RefreshCaptureComponents();
         int limit = Mathf.Max(1, replay.GetMaxLength());
         Frame frame = AcquireFrame(limit);
-        frame.Reset(transform.position, transform.rotation, transform.localScale,
-            gameObject.activeSelf);
+        Frame previous = frameCount >= 2 ? GetFrameAtIndex(frameCount - 2) : null;
+        CaptureFrame(frame, previous);
+    }
+
+    /// <summary>
+    /// Captures one shared Unity snapshot and represents all due ACE samples.
+    /// Reading Animator parameters repeatedly for the same rendered state costs
+    /// FPS; a run-length ring slot preserves the fixed timeline with one read.
+    /// The archive still receives one FrameData entry per logical sample.
+    /// </summary>
+    internal void RecordFrame(int samples, int captureLength, int maxLength)
+    {
+        if (this == null || replay == null || samples <= 0) return;
+        RefreshCaptureComponents();
+        maxLength = Mathf.Max(1, maxLength);
+        int limit = maxLength;
+
+        // Number of old logical samples which fall outside the new rolling
+        // window. This form also remains correct if the capacity was changed
+        // while a capture was already in progress.
+        int rollingSamples = Mathf.Max(0, captureLength + samples - maxLength);
+        if (rollingSamples > 0) UpdateFramesNum(true, rollingSamples);
+
+        if (samples == 1)
+        {
+            Frame frame = AcquireFrame(limit);
+            Frame previous = frameCount >= 2 ? GetFrameAtIndex(frameCount - 2) : null;
+            CaptureFrame(frame, previous);
+            return;
+        }
+
+        if (captureScratch == null) captureScratch = new Frame();
+        Frame previousSnapshot = frameCount > 0 ? GetFrameAtIndex(frameCount - 1) : null;
+        CaptureFrame(captureScratch, previousSnapshot);
+        AppendFrame(captureScratch, samples, limit);
+    }
+
+    private void CaptureFrame(Frame frame, Frame previousAnimatorFrame)
+    {
+        if (this == null)
+        {
+            frame.Reset(Vector3.zero, Quaternion.identity, Vector3.one, false);
+            return;
+        }
+
+        Transform target = cachedTransform;
+        GameObject owner = cachedGameObject;
+        if (target == null || owner == null)
+        {
+            frame.Reset(Vector3.zero, Quaternion.identity, Vector3.one, false);
+            return;
+        }
+
+        frame.Reset(target.position, target.rotation, target.localScale, owner.activeSelf);
 
         // Store portable Animator state alongside the transform sample. Unlike
         // Unity's native recorder this survives scene changes and can be played
@@ -144,20 +260,14 @@ public class Record : MonoBehaviour
         AnimatorLayout layout = ResolveAnimatorLayout(out int layerCount);
         if (layout != null)
             frame.CaptureAnimator(animator, layout, layerCount);
-        if (!frame.HasAnimatorData && frameCount >= 2)
+        if (!frame.HasAnimatorData && previousAnimatorFrame != null &&
+            previousAnimatorFrame.HasAnimatorData)
         {
-            Frame previous = GetFrameAtIndex(frameCount - 2);
-            if (previous != null && previous.HasAnimatorData)
-                frame.CopyAnimatorFrom(previous);
+            frame.CopyAnimatorFrom(previousAnimatorFrame);
         }
 
-        //record rigidBody velocities
         RecordRigidBody(frame);
-
-        //record audio data
         RecordAudio(frame);
-
-        //record particle data
         RecordParticle(frame);
     }
 
@@ -179,9 +289,17 @@ public class Record : MonoBehaviour
         if (rigidBody == null) rigidBody = GetComponent<Rigidbody>();
     }
 
-    /// <summary>Refreshes lazily resolved components after import/setup.</summary>
-    public void RefreshComponents()
+    private void RefreshCaptureComponents()
     {
+        if (!componentsCached || cachedGameObject == null)
+        {
+            RefreshComponents();
+            return;
+        }
+
+        // Components can be added after Initialize (runtime corpse Animator,
+        // late AudioSource/ParticleSystem); keep the cache fresh without
+        // allocating on the capture path.
         EnsureComponents();
         UpdateCachedAnimatorControllerName();
     }
@@ -284,51 +402,137 @@ public class Record : MonoBehaviour
         }
     }
 
-    // Returns the ring slot for the newest sample, reusing its Frame object.
+    // frameCount is the logical ACE timeline length. frameSlots is the number
+    // of physical Frame objects; a run can represent several identical logical
+    // samples after a long Unity frame. This keeps catch-up cheap without
+    // changing the fixed-interval archive representation.
+    private int[] frameRepeats = System.Array.Empty<int>();
+    private int frameSlots;
+    private int repeatedSlots;
+    private int[] runEndIndices = System.Array.Empty<int>();
+    private bool runIndexDirty = true;
+
+    private void EnsureRingCapacity()
+    {
+        if (frameRing.Length != 0) return;
+        frameRing = new Frame[4];
+        frameRepeats = new int[4];
+    }
+
+    // Returns the ring slot for one ordinary sample, reusing its Frame object.
     private Frame AcquireFrame(int limit)
     {
-        if (frameRing.Length == 0)
-            frameRing = new Frame[4];
+        EnsureRingCapacity();
+        if (frameCount >= limit) DropOldest(frameCount - limit + 1);
+        if (frameSlots >= frameRing.Length) GrowRing();
 
-        if (frameCount >= limit)
-        {
-            // Drop the oldest logical sample. Its Frame object stays in the
-            // ring and is reused when the head wraps back around to that slot.
-            ringStart = (ringStart + 1) & (frameRing.Length - 1);
-            frameCount--;
-        }
-        if (frameCount >= frameRing.Length)
-            GrowRing();
-
-        int slot = (ringStart + frameCount) & (frameRing.Length - 1);
+        int slot = (ringStart + frameSlots) & (frameRing.Length - 1);
         Frame frame = frameRing[slot];
         if (frame == null)
         {
             frame = new Frame();
             frameRing[slot] = frame;
         }
+        frameRepeats[slot] = 1;
+        frameSlots++;
         frameCount++;
+        runIndexDirty = true;
         return frame;
+    }
+
+    /// <summary>Appends one physical snapshot representing repeat logical samples.</summary>
+    private void AppendFrame(Frame snapshot, int repeat, int limit)
+    {
+        if (snapshot == null || repeat <= 0) return;
+        EnsureRingCapacity();
+        repeat = Mathf.Min(repeat, limit);
+
+        // Keep only the newest `limit` logical samples. Usually repeat is one
+        // or two; the run representation makes a large catch-up inexpensive.
+        int allowedOld = Mathf.Max(0, limit - repeat);
+        if (frameCount > allowedOld) DropOldest(frameCount - allowedOld);
+        if (frameSlots >= frameRing.Length) GrowRing();
+
+        int slot = (ringStart + frameSlots) & (frameRing.Length - 1);
+        Frame frame = frameRing[slot];
+        if (frame == null)
+        {
+            frame = new Frame();
+            frameRing[slot] = frame;
+        }
+        frame.CopyFrom(snapshot);
+        frameRepeats[slot] = repeat;
+        if (repeat > 1) repeatedSlots++;
+        frameSlots++;
+        frameCount += repeat;
+        runIndexDirty = true;
+    }
+
+    /// <summary>Drops logical samples from the oldest end, splitting runs if needed.</summary>
+    private void DropOldest(int count)
+    {
+        if (count > 0 && frameSlots > 0) runIndexDirty = true;
+        int mask = frameRing.Length - 1;
+        while (count > 0 && frameSlots > 0)
+        {
+            int slot = ringStart & mask;
+            int repeat = frameRepeats[slot];
+            if (repeat > count)
+            {
+                int remaining = repeat - count;
+                if (repeat > 1 && remaining == 1) repeatedSlots--;
+                frameRepeats[slot] = remaining;
+                frameCount -= count;
+                count = 0;
+                continue;
+            }
+
+            count -= repeat;
+            frameCount -= repeat;
+            if (repeat > 1) repeatedSlots--;
+            // Keep the Frame object in the unused slot. The next append reuses
+            // it, avoiding a new managed allocation on every ring wrap.
+            frameRepeats[slot] = 0;
+            frameSlots--;
+            ringStart = (ringStart + 1) & mask;
+        }
+        if (frameSlots == 0) ringStart = 0;
+        if (frameCount < 0) frameCount = 0;
     }
 
     private void GrowRing()
     {
         int oldCapacity = frameRing.Length;
         Frame[] grown = new Frame[oldCapacity * 2];
+        int[] grownRepeats = new int[oldCapacity * 2];
         int mask = oldCapacity - 1;
-        for (int i = 0; i < frameCount; i++)
-            grown[i] = frameRing[(ringStart + i) & mask];
+        for (int i = 0; i < frameSlots; i++)
+        {
+            int oldSlot = (ringStart + i) & mask;
+            grown[i] = frameRing[oldSlot];
+            grownRepeats[i] = frameRepeats[oldSlot];
+        }
         frameRing = grown;
+        frameRepeats = grownRepeats;
         ringStart = 0;
+        runIndexDirty = true;
     }
 
     private void ReleaseFrames()
     {
         if (frameRing.Length > 0)
             System.Array.Clear(frameRing, 0, frameRing.Length);
+        if (frameRepeats.Length > 0)
+            System.Array.Clear(frameRepeats, 0, frameRepeats.Length);
         frameRing = System.Array.Empty<Frame>();
+        frameRepeats = System.Array.Empty<int>();
+        runEndIndices = System.Array.Empty<int>();
+        runIndexDirty = true;
+        captureScratch = null;
         ringStart = 0;
         frameCount = 0;
+        frameSlots = 0;
+        repeatedSlots = 0;
     }
 
     //Record RB velocities
@@ -384,6 +588,10 @@ public class Record : MonoBehaviour
     //Prepare to record again
     public void ClearFrameList()
     {
+        // Stop native recording before restoring state temporarily changed by
+        // an interrupted replay. RestoreRuntimeState also handles scripts,
+        // kinematic state and forced Animator settings.
+        StopAnimatorRecorder();
         RestoreRuntimeState();
         ReleaseFrames();
         animFramesRecorded = 0;
@@ -420,16 +628,22 @@ public class Record : MonoBehaviour
     /// <summary>Stops any old Animator recorder and clears this actor for a new clip.</summary>
     public void PrepareForCapture()
     {
+        // Restore state owned by the old rig before replacing its component
+        // references, then refresh the cache for the new capture.
         StopAnimatorRecorder();
         ClearFrameList();
+        RefreshComponents();
     }
 
     public void StopAnimatorRecorder()
     {
-        if (animator == null || !startedRecording) return;
+        if (!startedRecording) return;
         try
         {
-            if (animator.isInitialized)
+            // The component may already have been destroyed with its actor.
+            // Still clear the managed flag so a replacement Animator cannot
+            // inherit a stale native-recording state.
+            if (animator != null && animator.isInitialized)
             {
                 animator.StopPlayback();
                 animator.StopRecording();
@@ -447,10 +661,17 @@ public class Record : MonoBehaviour
         FrameData[] result = new FrameData[frameCount];
         if (frameRing.Length == 0 || frameCount == 0) return result;
         int mask = frameRing.Length - 1;
-        for (int i = 0; i < frameCount; i++)
+        int output = 0;
+        for (int i = 0; i < frameSlots; i++)
         {
-            Frame frame = frameRing[(ringStart + i) & mask];
-            result[i] = frame != null ? frame.Export() : null;
+            int slot = (ringStart + i) & mask;
+            Frame frame = frameRing[slot];
+            int repeat = frameRepeats[slot];
+            // Keep the existing export contract: every logical FrameData and
+            // its arrays are independent, even when recording stored a run as
+            // one physical snapshot.
+            for (int j = 0; j < repeat && output < result.Length; j++)
+                result[output++] = frame != null ? frame.Export() : null;
         }
         return result;
     }
@@ -460,6 +681,9 @@ public class Record : MonoBehaviour
         int deletedFrame)
     {
         StopAnimatorRecorder();
+        // Import can reuse a Record whose hierarchy gained an Animator or an
+        // audio/particle component since its first scene registration.
+        RefreshComponents();
         ReleaseFrames();
 
         int usable = 0;
@@ -472,15 +696,21 @@ public class Record : MonoBehaviour
             int capacity = 4;
             while (capacity < usable) capacity <<= 1;
             frameRing = new Frame[capacity];
+            frameRepeats = new int[capacity];
             ringStart = 0;
             frameCount = 0;
+            frameSlots = 0;
+            repeatedSlots = 0;
             AnimatorLayout sharedLayout = null;
             for (int i = 0; i < data.Length; i++)
             {
                 if (data[i] == null) continue;
                 Frame frame = Frame.Import(data[i], ref sharedLayout);
                 if (frame == null) continue;
-                frameRing[frameCount++] = frame;
+                frameRing[frameSlots] = frame;
+                frameRepeats[frameSlots] = 1;
+                frameSlots++;
+                frameCount++;
             }
 
             // Sparse/older archives can omit Animator samples on some frames.
@@ -694,31 +924,39 @@ public class Record : MonoBehaviour
     /// <summary>
     /// Slides the logical spawn/deletion frames when the capture ring is full.
     /// The manager passes the already-known clip state so this stays O(1).
-    /// Dropping the oldest sample itself happens in <see cref="AcquireFrame"/>.
+    /// Dropping the oldest logical samples happens in the ring append/drop helpers.
     /// </summary>
     public void UpdateFramesNum(bool clipFull)
     {
-        if (!clipFull) return;
+        UpdateFramesNum(clipFull, 1);
+    }
 
-        //instantiated record
-        if (numberFirstFrame > 0)
-            numberFirstFrame--;
+    /// <summary>Slides offsets by a whole catch-up batch in O(1).</summary>
+    public void UpdateFramesNum(bool clipFull, int samples)
+    {
+        if (!clipFull || samples <= 0) return;
 
-        //deleted record
+        // instantiated record
+        numberFirstFrame = Mathf.Max(0, numberFirstFrame - samples);
+
+        // deleted record; -1 means that no deletion was captured
         if (recordDeletedFrame > 0)
-            recordDeletedFrame--;
+            recordDeletedFrame = Mathf.Max(0, recordDeletedFrame - samples);
     }
 
     public void ManageScripts(bool enable)
     {
         if (!enable)
         {
-            previousScriptStates.Clear();
             MonoBehaviour[] allScripts = gameObject.GetComponents<MonoBehaviour>();
             foreach (MonoBehaviour script in allScripts)
             {
                 if (script == null || script == this || CheckScriptsList(script)) continue;
-                previousScriptStates[script] = script.enabled;
+                // EnterReplayMode and travel-back can both request this pass.
+                // Preserve the original enabled state instead of overwriting
+                // it with false on the second request.
+                if (!previousScriptStates.ContainsKey(script))
+                    previousScriptStates[script] = script.enabled;
                 script.enabled = false;
             }
             return;
@@ -750,19 +988,22 @@ public class Record : MonoBehaviour
     /// </summary>
     public void SlideDestroyedFrame()
     {
+        SlideDestroyedFrame(1);
+    }
+
+    /// <summary>Slides a destroyed track by a whole catch-up batch in O(1).</summary>
+    public void SlideDestroyedFrame(int samples)
+    {
+        if (samples <= 0) return;
         if (frameCount > 0 && frameRing.Length > 0)
         {
-            if (numberFirstFrame > 0)
-            {
-                numberFirstFrame--;
-            }
-            else
-            {
-                ringStart = (ringStart + 1) & (frameRing.Length - 1);
-                frameCount--;
-            }
+            int firstSamples = Mathf.Min(samples, numberFirstFrame);
+            numberFirstFrame -= firstSamples;
+            int dropSamples = samples - firstSamples;
+            if (dropSamples > 0) DropOldest(dropSamples);
         }
-        if (recordDeletedFrame > 0) recordDeletedFrame--;
+        if (recordDeletedFrame > 0)
+            recordDeletedFrame = Mathf.Max(0, recordDeletedFrame - samples);
     }
 
     /// <summary>
@@ -786,11 +1027,40 @@ public class Record : MonoBehaviour
 
     // GETTERS
     public int GetLength() { return frameCount; }
+    private void RebuildRunIndex()
+    {
+        if (runEndIndices.Length < frameSlots)
+            runEndIndices = new int[frameSlots];
+        int total = 0;
+        for (int i = 0; i < frameSlots; i++)
+        {
+            int slot = (ringStart + i) & (frameRing.Length - 1);
+            total += frameRepeats[slot];
+            runEndIndices[i] = total;
+        }
+        runIndexDirty = false;
+    }
+
     public Frame GetFrameAtIndex(int index) 
     {
         if (index < 0 || index >= frameCount || frameRing.Length == 0) return null;
 
-        return frameRing[(ringStart + index) & (frameRing.Length - 1)];
+        int mask = frameRing.Length - 1;
+        if (repeatedSlots == 0)
+            return frameRing[(ringStart + index) & mask];
+
+        // Playback can seek arbitrarily. Build the prefix once after a run
+        // changes, then use binary search instead of scanning every slot.
+        if (runIndexDirty) RebuildRunIndex();
+        int low = 0;
+        int high = frameSlots - 1;
+        while (low <= high)
+        {
+            int middle = low + ((high - low) >> 1);
+            if (index < runEndIndices[middle]) high = middle - 1;
+            else low = middle + 1;
+        }
+        return low < frameSlots ? frameRing[(ringStart + low) & mask] : null;
     }
 
     //instantiation and deletion
@@ -799,7 +1069,18 @@ public class Record : MonoBehaviour
     public int GetRecordDeletedFrame() { return recordDeletedFrame; }
 
     //records Go and deleted GO
-    public GameObject GetGameObject() { return gameObject; }
+    public GameObject GetGameObject()
+    {
+        // Do not access gameObject on a destroyed component: archive export
+        // still reads the managed frame ring after the actor has been removed.
+        // A destroyed component must not expose its former GameObject as a
+        // live playback target. Check Unity's fake-null before any property
+        // access; managed frame data remains available through the other
+        // getters for archive export.
+        if (this == null) return null;
+        if (componentsCached) return cachedGameObject;
+        return gameObject;
+    }
     public GameObject GetDeletedGO() { return deletedGO; }
 
     // other recorded components
