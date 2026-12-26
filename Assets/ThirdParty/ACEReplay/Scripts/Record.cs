@@ -54,6 +54,9 @@ public class Record : MonoBehaviour
     //animator recording
     private Animator animator;
     private AnimatorLayout animatorLayoutCache;
+    private AnimatorLayout playbackLiveLayout;
+    private Animator playbackLayoutAnimator;
+    private int playbackAnimatorFrame = -1;
     private RuntimeAnimatorController cachedAnimatorController;
     private int cachedAnimatorLayerCount = -1;
     private int cachedAnimatorParameterCount = -1;
@@ -141,9 +144,17 @@ public class Record : MonoBehaviour
         }
     }
 
+    private void InvalidatePlaybackAnimatorCache()
+    {
+        playbackLiveLayout = null;
+        playbackLayoutAnimator = null;
+        playbackAnimatorFrame = -1;
+    }
+
     /// <summary>Refreshes cached components after a runtime hierarchy change.</summary>
     public void RefreshComponents()
     {
+        InvalidatePlaybackAnimatorCache();
         if (this == null)
         {
             componentsCached = true;
@@ -258,7 +269,14 @@ public class Record : MonoBehaviour
         // at a different frame rate without drifting. If the Animator is
         // briefly disabled/uninitialized, carry the last valid pose forward
         // instead of storing an empty sample that would freeze playback.
-        AnimatorLayout layout = ResolveAnimatorLayout(out int layerCount);
+        // RefreshCaptureComponents has already probed for a missing Animator.
+        // Do not repeat GetComponent<Animator>() for transform-only tracks on
+        // every capture sample; ResolveAnimatorLayout still handles disabled
+        // or uninitialized Animators when one is present.
+        AnimatorLayout layout = null;
+        int layerCount = 0;
+        if (animator != null)
+            layout = ResolveAnimatorLayout(out layerCount);
         if (layout != null)
             frame.CaptureAnimator(animator, layout, layerCount);
         if (!frame.HasAnimatorData && previousAnimatorFrame != null &&
@@ -335,6 +353,7 @@ public class Record : MonoBehaviour
         bool replaceExisting = false)
     {
         EnsureAnimator();
+        InvalidatePlaybackAnimatorCache();
         bool created = false;
         bool assigned = false;
         if (animator == null)
@@ -536,6 +555,7 @@ public class Record : MonoBehaviour
         frameSlots = 0;
         repeatedSlots = 0;
         hasAnimatorSamples = false;
+        InvalidatePlaybackAnimatorCache();
     }
 
     //Record RB velocities
@@ -799,8 +819,16 @@ public class Record : MonoBehaviour
             if (candidate != null && candidate.HasAnimatorData)
                 next = candidate;
         }
-        AnimatorLayout liveLayout = ResolveAnimatorLayout(out _);
-        effective.ApplyAnimator(animator, next, alpha, liveLayout);
+        bool newAnimatorSample = playbackAnimatorFrame != effectiveIndex;
+        if (playbackLiveLayout == null || newAnimatorSample ||
+            !ReferenceEquals(playbackLayoutAnimator, animator))
+        {
+            playbackLiveLayout = ResolveAnimatorLayout(out _);
+            playbackLayoutAnimator = animator;
+        }
+
+        effective.ApplyAnimator(animator, next, alpha, playbackLiveLayout);
+        playbackAnimatorFrame = effectiveIndex;
     }
 
     private Frame FindNearestAnimatorFrame(int index, out int foundIndex)
