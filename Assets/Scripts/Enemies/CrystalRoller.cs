@@ -574,6 +574,8 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     private float nextGapScanTime;
     private float lastGapScanDir;
     private readonly RaycastHit[] pathProbeHits = new RaycastHit[12];
+    private readonly RaycastHit[] wallProbeHits = new RaycastHit[32];
+    private readonly RaycastHit[] groundProbeHits = new RaycastHit[32];
 
     private struct JumpTrajectory
     {
@@ -1481,12 +1483,18 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private bool TryCastWall(Vector3 origin, Vector3 dir, float dist, LayerMask mask, out RaycastHit hit)
     {
-        RaycastHit[] hits = Physics.RaycastAll(origin, dir, dist, mask);
+        RaycastHit[] hits = wallProbeHits;
+        int count = Physics.RaycastNonAlloc(origin, dir, hits, dist, mask);
+        if (count == hits.Length)
+        {
+            hits = Physics.RaycastAll(origin, dir, dist, mask);
+            count = hits.Length;
+        }
         hit = default;
         bool found = false;
         float best = float.MaxValue;
 
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             RaycastHit h = hits[i];
             if (h.collider == null || h.collider.isTrigger) continue;
@@ -3466,8 +3474,15 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     {
         if (groundCheck == null) return false;
 
-        RaycastHit[] hits = Physics.RaycastAll(groundCheck.position, Vector3.down, groundCheckDistance, groundMask);
-        for (int i = 0; i < hits.Length; i++)
+        RaycastHit[] hits = groundProbeHits;
+        int count = Physics.RaycastNonAlloc(groundCheck.position, Vector3.down, hits,
+            groundCheckDistance, groundMask);
+        if (count == hits.Length)
+        {
+            hits = Physics.RaycastAll(groundCheck.position, Vector3.down, groundCheckDistance, groundMask);
+            count = hits.Length;
+        }
+        for (int i = 0; i < count; i++)
         {
             RaycastHit h = hits[i];
             if (h.collider == null || h.collider.isTrigger) continue;

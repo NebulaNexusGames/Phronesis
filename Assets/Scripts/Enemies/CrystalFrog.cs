@@ -175,6 +175,8 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private static readonly List<CrystalFrog> FrogRegistry = new List<CrystalFrog>();
     private static readonly RaycastHit[] hopProbeHits = new RaycastHit[12];
+    private readonly RaycastHit[] wallProbeHits = new RaycastHit[32];
+    private readonly RaycastHit[] groundProbeHits = new RaycastHit[32];
 
     private Rigidbody body;
     private Collider selfCollider;
@@ -3400,11 +3402,17 @@ public void OnMouthOpened()
 
     private bool TryCastWall(Vector3 origin, Vector3 dir, float dist, LayerMask mask, out RaycastHit hit)
     {
-        RaycastHit[] hits = Physics.RaycastAll(origin, dir, dist, mask);
+        RaycastHit[] hits = wallProbeHits;
+        int count = Physics.RaycastNonAlloc(origin, dir, hits, dist, mask);
+        if (count == hits.Length)
+        {
+            hits = Physics.RaycastAll(origin, dir, dist, mask);
+            count = hits.Length;
+        }
         hit = default;
         bool found = false;
         float best = float.MaxValue;
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             RaycastHit h = hits[i];
             if (h.collider == null || h.collider.isTrigger) continue;
@@ -3575,8 +3583,14 @@ public void OnMouthOpened()
         if (mask == 0)
             mask = ~0;
 
-        RaycastHit[] hits = Physics.RaycastAll(origin, down, dist, mask);
-        for (int i = 0; i < hits.Length; i++)
+        RaycastHit[] hits = groundProbeHits;
+        int count = Physics.RaycastNonAlloc(origin, down, hits, dist, mask);
+        if (count == hits.Length)
+        {
+            hits = Physics.RaycastAll(origin, down, dist, mask);
+            count = hits.Length;
+        }
+        for (int i = 0; i < count; i++)
         {
             RaycastHit h = hits[i];
             if (h.collider == null || h.collider.isTrigger) continue;
