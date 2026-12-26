@@ -269,7 +269,14 @@ public class Record : MonoBehaviour
         // at a different frame rate without drifting. If the Animator is
         // briefly disabled/uninitialized, carry the last valid pose forward
         // instead of storing an empty sample that would freeze playback.
-        AnimatorLayout layout = ResolveAnimatorLayout(out int layerCount);
+        // RefreshCaptureComponents has already probed for a missing Animator.
+        // Do not repeat GetComponent<Animator>() for transform-only tracks on
+        // every capture sample; ResolveAnimatorLayout still handles disabled
+        // or uninitialized Animators when one is present.
+        AnimatorLayout layout = null;
+        int layerCount = 0;
+        if (animator != null)
+            layout = ResolveAnimatorLayout(out layerCount);
         if (layout != null)
             frame.CaptureAnimator(animator, layout, layerCount);
         if (!frame.HasAnimatorData && previousAnimatorFrame != null &&
