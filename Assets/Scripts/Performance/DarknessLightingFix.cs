@@ -54,17 +54,24 @@ public sealed class DarknessLightingFix : MonoBehaviour
 
     private static void ApplyEnvironment()
     {
-        RenderSettings.ambientMode = AmbientMode.Flat;
-        RenderSettings.ambientLight = Color.black;
-        RenderSettings.ambientIntensity = 0f;
+        // These values are enforced periodically because another visual system
+        // may change them. Avoid rewriting an unchanged value: URP can treat
+        // render-setting writes as work even when the resulting value is equal.
+        if (RenderSettings.ambientMode != AmbientMode.Flat)
+            RenderSettings.ambientMode = AmbientMode.Flat;
+        if (RenderSettings.ambientLight != Color.black)
+            RenderSettings.ambientLight = Color.black;
+        if (RenderSettings.ambientIntensity != 0f)
+            RenderSettings.ambientIntensity = 0f;
 
         // Smooth authored materials (smoothness 0.5..1) otherwise mirror the
         // blue skybox and stay clearly visible in completely unlit rooms.
-        RenderSettings.reflectionIntensity = 0f;
+        if (RenderSettings.reflectionIntensity != 0f)
+            RenderSettings.reflectionIntensity = 0f;
 
-        RenderSettings.fog = false;
-        RenderSettings.haloStrength = 0f;
-        RenderSettings.flareStrength = 0f;
+        if (RenderSettings.fog) RenderSettings.fog = false;
+        if (RenderSettings.haloStrength != 0f) RenderSettings.haloStrength = 0f;
+        if (RenderSettings.flareStrength != 0f) RenderSettings.flareStrength = 0f;
     }
 
     private void ApplyLightShadows()
@@ -86,8 +93,10 @@ public sealed class DarknessLightingFix : MonoBehaviour
             // shadow atlas is small, so only these few lights cast shadows.
             if (IsInteriorLight(light.transform))
             {
-                light.shadows = LightShadows.Hard;
-                light.shadowStrength = 0.95f;
+                if (light.shadows != LightShadows.Hard)
+                    light.shadows = LightShadows.Hard;
+                if (light.shadowStrength != 0.95f)
+                    light.shadowStrength = 0.95f;
                 continue;
             }
 
