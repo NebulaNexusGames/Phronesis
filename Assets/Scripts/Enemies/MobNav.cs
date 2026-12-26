@@ -7,12 +7,21 @@ using UnityEngine;
 /// </summary>
 public static class MobNav
 {
+    private static readonly RaycastHit[] FloorHits = new RaycastHit[32];
+
     /// <summary>True если под точкой есть пол в пределах maxDepth.</summary>
     public static bool HasFloor(Vector3 point, float maxDepth, LayerMask mask)
     {
         if (mask == 0) mask = ~0;
-        RaycastHit[] hits = Physics.RaycastAll(point, Vector3.down, maxDepth, mask);
-        for (int i = 0; i < hits.Length; i++)
+        RaycastHit[] hits = FloorHits;
+        int count = Physics.RaycastNonAlloc(point, Vector3.down, hits, maxDepth, mask);
+        if (count == hits.Length)
+        {
+            // Preserve the old all-hits behavior if the reusable buffer is full.
+            hits = Physics.RaycastAll(point, Vector3.down, maxDepth, mask);
+            count = hits.Length;
+        }
+        for (int i = 0; i < count; i++)
         {
             RaycastHit h = hits[i];
             if (h.collider == null || h.collider.isTrigger) continue;
