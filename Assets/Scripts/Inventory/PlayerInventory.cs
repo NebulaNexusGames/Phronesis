@@ -100,7 +100,7 @@ public class PlayerInventory : MonoBehaviour
                     if (labelTextProperty != null && labelTextProperty.CanRead && labelTextProperty.CanWrite)
                     {
                         object value = labelTextProperty.GetValue(label, null);
-                        if (value is string text && !string.IsNullOrEmpty(text))
+                        if (value is string labelText && !string.IsNullOrEmpty(labelText))
                             labelTextProperty.SetValue(label, string.Empty, null);
                     }
                 }
