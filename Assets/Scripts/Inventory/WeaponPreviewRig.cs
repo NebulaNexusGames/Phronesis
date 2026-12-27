@@ -33,6 +33,14 @@ public class WeaponPreviewRig : MonoBehaviour
 
     [SerializeField] private PreviewEntry[] entries = System.Array.Empty<PreviewEntry>();
 
+    // Model and camera references are authored scene data. Resolve them once
+    // when possible, rather than recursively walking the preview hierarchy
+    // from UI getters every frame (HasModel/TextureAt are called for every
+    // inventory slot). If an old scene has a missing reference, retry only
+    // once per second so a late-created child can still be recovered.
+    private bool resolved;
+    private float nextResolveTime;
+
     // Kept only so old serialized scenes do not lose data; the atlas is no longer used.
     [SerializeField] private int columns;
     [SerializeField] private int rows = 1;
@@ -47,20 +55,43 @@ public class WeaponPreviewRig : MonoBehaviour
     /// </summary>
     public void EnsureResolved()
     {
+        float now = Time.unscaledTime;
+        if (now < nextResolveTime) return;
+        nextResolveTime = now + 1f;
+
+        if (resolved)
+        {
+            // References can be destroyed after the initial scan. Check the
+            // small authored array once per second, but do not recursively walk
+            // the hierarchy while every reference is still valid.
+            for (int i = 0; i < entries.Length; i++)
+            {
+                PreviewEntry entry = entries[i];
+                if (entry == null || entry.Weapon == null) continue;
+                if (entry.Model != null && entry.Camera != null) continue;
+                resolved = false;
+                break;
+            }
+            if (resolved) return;
+        }
+
+        bool allResolved = true;
+        Camera[] cameras = null;
         for (int i = 0; i < entries.Length; i++)
         {
             PreviewEntry entry = entries[i];
-            if (entry == null) continue;
+            if (entry == null || entry.Weapon == null) continue;
 
-            if (entry.Model == null && entry.Weapon != null)
+            if (entry.Model == null)
             {
                 Transform found = FindPreviewChild(entry.Weapon.weaponName);
                 if (found != null) entry.SetModel(found);
+                if (entry.Model == null) allResolved = false;
             }
 
-            if (entry.Camera == null && entry.Weapon != null)
+            if (entry.Camera == null)
             {
-                Camera[] cameras = GetComponentsInChildren<Camera>(true);
+                if (cameras == null) cameras = GetComponentsInChildren<Camera>(true);
                 string expected = "PreviewCamera_" + entry.Weapon.weaponName;
                 for (int c = 0; c < cameras.Length; c++)
                 {
@@ -70,8 +101,11 @@ public class WeaponPreviewRig : MonoBehaviour
                         break;
                     }
                 }
+                if (entry.Camera == null) allResolved = false;
             }
         }
+
+        resolved = allResolved;
     }
 
     private Transform FindPreviewChild(string weaponName)
@@ -98,6 +132,8 @@ public class WeaponPreviewRig : MonoBehaviour
 
     private void Awake()
     {
+        resolved = false;
+        nextResolveTime = 0f;
         EnsureResolved();
 
         for (int i = 0; i < entries.Length; i++)

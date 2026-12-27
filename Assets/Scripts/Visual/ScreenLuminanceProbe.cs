@@ -1,3 +1,4 @@
+using Unity.Collections;
 using UnityEngine;
 
 /// <summary>
@@ -131,7 +132,10 @@ internal static class ScreenLuminanceProbe
         readback.ReadPixels(new Rect(0f, 0f, Width, Height), 0, 0, false);
         RenderTexture.active = previous;
 
-        Color32[] pixels = readback.GetPixels32();
+        // RGBA32 matches Color32's four-byte layout. GetPixelData returns a
+        // view into Unity's CPU texture buffer instead of allocating a new
+        // managed Color32[] on every probe.
+        NativeArray<Color32> pixels = readback.GetPixelData<Color32>(0);
         int insetX = Mathf.RoundToInt(Width * (1f - CentreFraction) * 0.5f);
         int insetY = Mathf.RoundToInt(Height * (1f - CentreFraction) * 0.5f);
         int fromY = Mathf.Clamp(insetY, 0, Height - 1);
@@ -185,7 +189,7 @@ internal static class ScreenLuminanceProbe
 
         if (readback == null)
         {
-            readback = new Texture2D(Width, Height, TextureFormat.RGB24, false)
+            readback = new Texture2D(Width, Height, TextureFormat.RGBA32, false)
             {
                 name = "ScreenLuminanceProbeRead",
                 hideFlags = HideFlags.DontSave

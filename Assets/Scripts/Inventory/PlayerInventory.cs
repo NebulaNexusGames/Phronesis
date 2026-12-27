@@ -19,6 +19,8 @@ public class PlayerInventory : MonoBehaviour
         [SerializeField] private Image frame;
 
         private bool roundedStyle;
+        private System.Type labelType;
+        private System.Reflection.PropertyInfo labelTextProperty;
 
         public RawImage Preview => preview;
         public Image Frame => frame;
@@ -64,19 +66,44 @@ public class PlayerInventory : MonoBehaviour
         {
             if (preview != null)
             {
-                preview.enabled = hasRender;
+                // RefreshSlots runs from Update while the HUD is visible. Avoid
+                // dirtying the canvas when the same texture and selection are
+                // already applied; this keeps UI work out of the gameplay frame.
+                if (preview.enabled != hasRender) preview.enabled = hasRender;
                 if (hasRender)
                 {
-                    preview.texture = texture;
-                    preview.uvRect = uv;
+                    if (preview.texture != texture) preview.texture = texture;
+                    if (preview.uvRect != uv) preview.uvRect = uv;
                 }
             }
 
             if (label != null)
             {
-                // Item names are deliberately hidden on icons.
-                var prop = label.GetType().GetProperty("text");
-                if (prop != null && prop.CanWrite) prop.SetValue(label, string.Empty);
+                // Item names are deliberately hidden on icons. Resolve the
+                // reflection fallback once per component type instead of doing
+                // it for every cell on every Update.
+                if (label is Text textLabel)
+                {
+                    if (!string.IsNullOrEmpty(textLabel.text)) textLabel.text = string.Empty;
+                }
+                else if (label is TMPro.TMP_Text tmpLabel)
+                {
+                    if (!string.IsNullOrEmpty(tmpLabel.text)) tmpLabel.text = string.Empty;
+                }
+                else
+                {
+                    if (labelType != label.GetType())
+                    {
+                        labelType = label.GetType();
+                        labelTextProperty = labelType.GetProperty("text");
+                    }
+                    if (labelTextProperty != null && labelTextProperty.CanRead && labelTextProperty.CanWrite)
+                    {
+                        object value = labelTextProperty.GetValue(label, null);
+                        if (value is string text && !string.IsNullOrEmpty(text))
+                            labelTextProperty.SetValue(label, string.Empty, null);
+                    }
+                }
             }
 
             if (frame != null)
@@ -111,11 +138,11 @@ public class PlayerInventory : MonoBehaviour
                 // scene that has not been given the sprites yet.
                 else if (frameSprite != null)
                 {
-                    frame.sprite = frameSprite;
-                    frame.type = Image.Type.Simple;
-                    frame.color = Color.white;
+                    if (frame.sprite != frameSprite) frame.sprite = frameSprite;
+                    if (frame.type != Image.Type.Simple) frame.type = Image.Type.Simple;
+                    if (frame.color != Color.white) frame.color = Color.white;
                 }
-                else
+                else if (frame.color != fallbackColor)
                 {
                     frame.color = fallbackColor;
                 }
@@ -245,7 +272,11 @@ public class PlayerInventory : MonoBehaviour
     private void UpdateHudQuickSlots()
     {
         if (hudQuickSlotsRoot != null)
-            hudQuickSlotsRoot.SetActive(!IsOpen && CanUseInventory);
+        {
+            bool visible = !IsOpen && CanUseInventory;
+            if (hudQuickSlotsRoot.activeSelf != visible)
+                hudQuickSlotsRoot.SetActive(visible);
+        }
     }
 
     private void SetOpen(bool open)
