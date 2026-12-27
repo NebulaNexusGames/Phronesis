@@ -10,12 +10,19 @@ using UnityEngine.SceneManagement;
 /// <summary>
 /// Prepares stationary authored lights for Unity's baked lighting pipeline.
 /// Dynamic characters, moving platforms, UI and effects are deliberately excluded.
-/// The actual bake is synchronous and must be run by Unity Editor; this file never
+/// The actual bake is asynchronous and must be run by Unity Editor; this file never
 /// runs in a player build.
 /// </summary>
 internal static class StationaryLightBaking
 {
     private const string SceneFolder = "Assets/Scenes";
+    private const float BakeTimeoutSeconds = 1800f;
+
+    private static BakeJob activeBake;
+    private static readonly Queue<string> pendingScenes = new Queue<string>();
+    private static string originalScenePath;
+    private static bool bakeAllInProgress;
+    private static bool queueAdvanceScheduled;
 
     private static readonly HashSet<string> DynamicBehaviours = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -79,6 +86,18 @@ internal static class StationaryLightBaking
         public StaticEditorFlags Flags;
     }
 
+    private sealed class BakeJob
+    {
+        public Scene Scene;
+        public PreparationResult Result;
+        public bool Started;
+        public bool Completed;
+        public bool Cancelled;
+        public bool CancelRequested;
+        public float StartedAt;
+        public float LastProgressUpdate;
+    }
+
     [MenuItem("Phronesis/Lighting/Audit Current Scene")]
     private static void AuditCurrentScene()
     {
@@ -128,85 +147,277 @@ internal static class StationaryLightBaking
     [MenuItem("Phronesis/Lighting/Bake Baked Lighting (Current Scene)")]
     private static void BakeCurrentScene()
     {
+        if (!CanStartBake()) return;
         Scene scene = EditorSceneManager.GetActiveScene();
         if (!RequireLoaded(scene)) return;
         if (!ConfirmSaveIfNeeded(scene)) return;
         if (!ConfirmProbeCoverage(scene)) return;
-        BakeScene(scene);
+
+        bakeAllInProgress = false;
+        pendingScenes.Clear();
+        originalScenePath = null;
+        BeginBake(scene);
+    }
+
+    [MenuItem("Phronesis/Lighting/Cancel Bake")]
+    private static void CancelBake()
+    {
+        if (activeBake != null)
+        {
+            RequestCancellation(activeBake, "user cancel");
+            return;
+        }
+        if (bakeAllInProgress || queueAdvanceScheduled)
+        {
+            bakeAllInProgress = false;
+            pendingScenes.Clear();
+            RestoreOriginalScene();
+            Debug.LogWarning("[StationaryLightBaking] Bake all queue cancelled.");
+            return;
+        }
+        Debug.LogWarning("[StationaryLightBaking] No Phronesis bake is active.");
     }
 
     [MenuItem("Phronesis/Lighting/Bake All Scenes")]
     private static void BakeAllScenes()
     {
-        if (Lightmapping.isRunning)
-        {
-            Debug.LogWarning("[StationaryLightBaking] A lighting bake is already running.");
-            return;
-        }
+        if (!CanStartBake()) return;
         if (!EnsureNoDirtyScenes()) return;
         if (!EditorUtility.DisplayDialog(
                 "Bake stationary lighting",
-                "This prepares stationary lights and static mesh receivers in every scene under Assets/Scenes, then runs a synchronous Unity bake. Lightmap assets will be generated and scenes saved. Save your work first.",
+                "This prepares stationary lights and static mesh receivers in every top-level scene under Assets/Scenes, then runs asynchronous Unity bakes one scene at a time. Lightmap assets will be generated and scenes saved. Save your work first. Cancelling stops the queue.",
                 "Bake all scenes", "Cancel")) return;
 
-        string originalScene = EditorSceneManager.GetActiveScene().path;
         string[] paths = GetScenePaths();
-        int failures = 0;
-        try
+        if (paths.Length == 0)
         {
-            for (int i = 0; i < paths.Length; i++)
-            {
-                Scene scene = EditorSceneManager.OpenScene(paths[i], OpenSceneMode.Single);
-                if (!BakeScene(scene)) failures++;
-            }
-        }
-        finally
-        {
-            if (!string.IsNullOrEmpty(originalScene) && File.Exists(originalScene))
-                EditorSceneManager.OpenScene(originalScene, OpenSceneMode.Single);
+            Debug.LogWarning("[StationaryLightBaking] No top-level scenes found in Assets/Scenes.");
+            return;
         }
 
-        Debug.Log($"[StationaryLightBaking] Bake all finished. Scenes without a successful bake: {failures}. Check the Console and inspect every scene before Play.");
+        originalScenePath = EditorSceneManager.GetActiveScene().path;
+        pendingScenes.Clear();
+        for (int i = 0; i < paths.Length; i++) pendingScenes.Enqueue(paths[i]);
+        bakeAllInProgress = true;
+        OpenNextQueuedScene();
     }
 
-    private static bool BakeScene(Scene scene)
+    private static bool CanStartBake()
     {
-        if (!RequireLoaded(scene)) return false;
-        if (Lightmapping.isRunning) return false;
+        if (activeBake == null && !Lightmapping.isRunning && !bakeAllInProgress && !queueAdvanceScheduled)
+            return true;
+        Debug.LogWarning("[StationaryLightBaking] A lighting bake or queue is already active. Use Cancel Bake to stop it.");
+        return false;
+    }
 
+    private static void BeginBake(Scene scene)
+    {
         PreparationResult result = PrepareScene(scene);
         if (result.Lights == 0 || result.Receivers == 0)
         {
             result.Restore();
             SaveScene(scene);
             Debug.LogWarning($"[StationaryLightBaking] {scene.name} skipped: no compatible stationary lights/receivers were prepared.");
-            return false;
+            ContinueBakeQueue();
+            return;
         }
         if (result.ProbeGroups == 0)
             Debug.LogWarning($"[StationaryLightBaking] {scene.name} has no LightProbeGroup. Players and mobs may lose direct baked lighting; add probes before Play.");
 
-        bool success = false;
+        BakeJob job = new BakeJob
+        {
+            Scene = scene,
+            Result = result,
+            StartedAt = Time.realtimeSinceStartup
+        };
+        activeBake = job;
+
         try
         {
             ConfigureLightingSettings(scene);
-            success = Lightmapping.Bake();
+            Lightmapping.bakeStarted += OnBakeStarted;
+            Lightmapping.bakeCompleted += OnBakeCompleted;
+            Lightmapping.bakeCancelled += OnBakeCancelled;
+            EditorApplication.update += OnEditorUpdate;
+            if (!Lightmapping.BakeAsync())
+                throw new InvalidOperationException("Unity could not start the asynchronous bake.");
         }
-        finally
+        catch (Exception exception)
         {
-            // A failed bake must not leave the scene marked as baked without
-            // valid lighting data. Successful bakes keep the prepared markers.
-            if (!success) result.Restore();
-        }
-        SaveScene(scene);
-        AssetDatabase.SaveAssets();
-        if (!success)
-        {
-            Debug.LogError($"[StationaryLightBaking] Unity could not bake {scene.name}. Prepared changes were rolled back; no successful bake is claimed.");
-            return false;
+            // Never roll back scene flags while Unity still owns a running job.
+            if (Lightmapping.isRunning)
+            {
+                RequestCancellation(job, "startup error: " + exception.Message);
+                return;
+            }
+
+            CleanupBakeJob();
+            activeBake = null;
+            result.Restore();
+            SaveScene(scene);
+            Debug.LogError($"[StationaryLightBaking] Could not start {scene.name}: {exception.Message}");
+            if (bakeAllInProgress)
+            {
+                bakeAllInProgress = false;
+                pendingScenes.Clear();
+                RestoreOriginalScene();
+            }
+            else ContinueBakeQueue();
+            return;
         }
 
-        Debug.Log($"[StationaryLightBaking] Baked {scene.name}: {result.Lights} stationary lights and {result.Receivers} compatible receivers.");
-        return true;
+        if (activeBake == job)
+            Debug.Log($"[StationaryLightBaking] Started asynchronous bake for {scene.name}. The Editor remains responsive; use Cancel Bake to stop it.");
+    }
+
+    private static void OnBakeStarted()
+    {
+        if (activeBake != null) activeBake.Started = true;
+    }
+
+    private static void OnBakeCompleted()
+    {
+        if (activeBake == null) return;
+        activeBake.Started = true;
+        activeBake.Completed = true;
+    }
+
+    private static void OnBakeCancelled()
+    {
+        if (activeBake != null) activeBake.Cancelled = true;
+    }
+
+    private static void OnEditorUpdate()
+    {
+        BakeJob job = activeBake;
+        if (job == null) return;
+
+        float now = Time.realtimeSinceStartup;
+        if (!job.Started && Lightmapping.isRunning) job.Started = true;
+
+        // Wait until Unity has completely stopped the job before saving or
+        // rolling back. A missing completion event is treated as failure.
+        if (!Lightmapping.isRunning &&
+            (job.Completed || job.Cancelled || job.Started || now - job.StartedAt > 5f))
+        {
+            FinishBake(job);
+            return;
+        }
+
+        if (now - job.StartedAt > BakeTimeoutSeconds)
+            RequestCancellation(job, "30-minute timeout");
+
+        if (now - job.LastProgressUpdate < 0.25f) return;
+        job.LastProgressUpdate = now;
+        bool cancel = EditorUtility.DisplayCancelableProgressBar(
+            "Baking stationary lighting",
+            job.Scene.name,
+            Mathf.Clamp01(Lightmapping.buildProgress));
+        if (cancel) RequestCancellation(job, "user cancel");
+    }
+
+    private static void RequestCancellation(BakeJob job, string reason)
+    {
+        if (job == null || job.CancelRequested) return;
+        job.CancelRequested = true;
+        Debug.LogWarning($"[StationaryLightBaking] Cancelling {job.Scene.name}: {reason}.");
+        try
+        {
+            Lightmapping.Cancel();
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError($"[StationaryLightBaking] Unity could not cancel the bake: {exception.Message}");
+        }
+    }
+
+    private static void FinishBake(BakeJob job)
+    {
+        if (activeBake != job) return;
+        bool completed = !Lightmapping.isRunning && job.Completed && !job.Cancelled && !job.CancelRequested;
+        CleanupBakeJob();
+        activeBake = null;
+
+        if (completed)
+        {
+            SaveScene(job.Scene);
+            Debug.Log($"[StationaryLightBaking] Unity completed the bake job for {job.Scene.name}. Inspect the Console and Game view before Play; this is not an FPS measurement.");
+        }
+        else
+        {
+            job.Result.Restore();
+            SaveScene(job.Scene);
+            if (job.Cancelled || job.CancelRequested)
+                Debug.LogWarning($"[StationaryLightBaking] Bake for {job.Scene.name} was cancelled. Prepared changes were rolled back; partial lightmap assets, if any, were not deleted.");
+            else
+                Debug.LogError($"[StationaryLightBaking] Bake for {job.Scene.name} did not complete successfully. Prepared changes were rolled back; partial lightmap assets, if any, were not deleted.");
+
+            if (bakeAllInProgress)
+            {
+                bakeAllInProgress = false;
+                pendingScenes.Clear();
+                RestoreOriginalScene();
+            }
+        }
+
+        if (bakeAllInProgress) ContinueBakeQueue();
+    }
+
+    private static void CleanupBakeJob()
+    {
+        Lightmapping.bakeStarted -= OnBakeStarted;
+        Lightmapping.bakeCompleted -= OnBakeCompleted;
+        Lightmapping.bakeCancelled -= OnBakeCancelled;
+        EditorApplication.update -= OnEditorUpdate;
+        EditorUtility.ClearProgressBar();
+    }
+
+    private static void ContinueBakeQueue()
+    {
+        if (!bakeAllInProgress || queueAdvanceScheduled) return;
+        queueAdvanceScheduled = true;
+        EditorApplication.delayCall += OpenNextQueuedScene;
+    }
+
+    private static void OpenNextQueuedScene()
+    {
+        queueAdvanceScheduled = false;
+        if (!bakeAllInProgress || activeBake != null || Lightmapping.isRunning) return;
+        if (pendingScenes.Count == 0)
+        {
+            FinishBakeAll();
+            return;
+        }
+
+        string path = pendingScenes.Dequeue();
+        try
+        {
+            Scene scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+            BeginBake(scene);
+        }
+        catch (Exception exception)
+        {
+            Debug.LogError($"[StationaryLightBaking] Could not open {path}: {exception.Message}");
+            bakeAllInProgress = false;
+            pendingScenes.Clear();
+            RestoreOriginalScene();
+        }
+    }
+
+    private static void FinishBakeAll()
+    {
+        bakeAllInProgress = false;
+        pendingScenes.Clear();
+        RestoreOriginalScene();
+        Debug.Log("[StationaryLightBaking] Bake all queue finished. Inspect every scene before Play; generated lighting assets must be included in the build.");
+    }
+
+    private static void RestoreOriginalScene()
+    {
+        string path = originalScenePath;
+        originalScenePath = null;
+        if (!string.IsNullOrEmpty(path) && File.Exists(path) && EditorSceneManager.GetActiveScene().path != path)
+            EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
     }
 
     private static PreparationResult PrepareScene(Scene scene)
