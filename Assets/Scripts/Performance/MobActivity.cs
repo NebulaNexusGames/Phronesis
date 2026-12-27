@@ -15,9 +15,6 @@ using UnityEngine;
 /// </summary>
 public static class MobActivity
 {
-    /// <summary>Mobs farther than this from the camera are hidden even inside the frustum.</summary>
-    public static float MaxRenderDistance = 140f;
-
     /// <summary>How often renderers are re-tested against the camera.</summary>
     private const float TickInterval = 0.1f;
 
@@ -136,8 +133,6 @@ public static class MobActivity
         }
 
         GeometryUtility.CalculateFrustumPlanes(camera, Frustum);
-        Vector3 cameraPosition = camera.transform.position;
-        float maxSqr = MaxRenderDistance * MaxRenderDistance;
 
         for (int i = Entries.Count - 1; i >= 0; i--)
         {
@@ -169,9 +164,9 @@ public static class MobActivity
                 continue;
             }
 
-            bool inFrustum = GeometryUtility.TestPlanesAABB(Frustum, entry.Bounds);
-            bool inRange = (entry.Bounds.center - cameraPosition).sqrMagnitude <= maxSqr;
-            bool visible = inFrustum && inRange;
+            // Distance alone must never hide a model that is still in the
+            // player's view. Frustum culling is sufficient; AI and physics keep running.
+            bool visible = GeometryUtility.TestPlanesAABB(Frustum, entry.Bounds);
 
             if (visible) entry.VisibleUntil = now + RevealHoldSeconds;
             else visible = now <= entry.VisibleUntil;

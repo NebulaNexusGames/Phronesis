@@ -20,10 +20,14 @@ public static class MobScreenVisibility
         if (attacker == null || victim == null) return true;
         Camera camera = Camera.main;
         if (camera == null) return true;
-        return IsVisible(camera, attacker) && IsVisible(camera, victim);
+
+        // Both targets use the same camera frustum. Calculate it once per
+        // damage query instead of once for the attacker and again for the victim.
+        GeometryUtility.CalculateFrustumPlanes(camera, Planes);
+        return IsVisible(attacker, Planes) && IsVisible(victim, Planes);
     }
 
-    private static bool IsVisible(Camera camera, Component target)
+    private static bool IsVisible(Component target, Plane[] planes)
     {
         Bounds bounds = new Bounds(target.transform.position, Vector3.one * 2f);
         Renderer renderer = target.GetComponentInChildren<Renderer>();
@@ -32,8 +36,6 @@ public static class MobScreenVisibility
         if (collider != null) bounds.Encapsulate(collider.bounds);
 
         bounds.Expand(Margin);
-
-        GeometryUtility.CalculateFrustumPlanes(camera, Planes);
 
         Vector3 center = bounds.center;
         Vector3 extents = bounds.extents;
@@ -45,12 +47,12 @@ public static class MobScreenVisibility
             Corners[index++] = center + new Vector3(extents.x * x, extents.y * y, extents.z * z);
         }
 
-        for (int p = 0; p < Planes.Length; p++)
+        for (int p = 0; p < planes.Length; p++)
         {
             bool anyInside = false;
             for (int c = 0; c < Corners.Length; c++)
             {
-                if (Planes[p].GetDistanceToPoint(Corners[c]) > 0f)
+                if (planes[p].GetDistanceToPoint(Corners[c]) > 0f)
                 {
                     anyInside = true;
                     break;

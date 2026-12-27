@@ -15,6 +15,7 @@ public class MouthDamageTrigger : MonoBehaviour
     private float releaseTimer;
     private readonly Dictionary<GameObject, bool> modelActiveStates = new Dictionary<GameObject, bool>();
     private readonly HashSet<GameObject> overlappingModels = new HashSet<GameObject>();
+    private Collider[] overlapBuffer = new Collider[64];
 
     private void Reset()
     {
@@ -48,11 +49,11 @@ public class MouthDamageTrigger : MonoBehaviour
         {
             Bounds bounds = mouthCollider.bounds;
             Vector3 half = bounds.extents + new Vector3(0.02f, 0.02f, 0.02f);
-            Collider[] hits = Physics.OverlapBox(bounds.center, half, mouthCollider.transform.rotation,
-                ~0, QueryTriggerInteraction.Ignore);
-            for (int i = 0; i < hits.Length; i++)
+            int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(bounds.center, half,
+                mouthCollider.transform.rotation, ~0, QueryTriggerInteraction.Ignore, ref overlapBuffer);
+            for (int i = 0; i < hitCount; i++)
             {
-                Collider hit = hits[i];
+                Collider hit = overlapBuffer[i];
                 if (hit == null || hit == mouthCollider || hit.transform == transform || hit.transform.IsChildOf(transform)) continue;
                 CharacterBody capturedBody = frog.GrabbedCharacter;
                 if (capturedBody != null && hit.GetComponentInParent<CharacterBody>() == capturedBody)
