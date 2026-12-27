@@ -54,6 +54,8 @@ public class Corpse : MonoBehaviour
     private float spitElapsed;
     private bool noMobBounce;
     private Vector3 bodyCenterOffset;
+    private Collider[] mobOverlapBuffer = new Collider[64];
+    private readonly RaycastHit[] floorProbeHits = new RaycastHit[32];
 
     // Single animated rig copied from the fallen character; reused on later deaths
     // so corpse GameObjects never accumulate extra "Model" copies.
@@ -525,13 +527,13 @@ public class Corpse : MonoBehaviour
         Collider bodyCollider = GetComponent<Collider>();
         if (bodyCollider == null) return;
         Bounds bounds = bodyCollider.bounds;
-        Collider[] overlaps = Physics.OverlapBox(bounds.center, bounds.extents * 0.9f,
-            transform.rotation, ~0, QueryTriggerInteraction.Ignore);
+        int overlapCount = DamageQueryFilter.OverlapBoxNonAlloc(bounds.center, bounds.extents * 0.9f,
+            transform.rotation, ~0, QueryTriggerInteraction.Ignore, ref mobOverlapBuffer);
         MobHealth hitMob = null;
         float nearest = float.PositiveInfinity;
-        for (int i = 0; i < overlaps.Length; i++)
+        for (int i = 0; i < overlapCount; i++)
         {
-            Collider other = overlaps[i];
+            Collider other = mobOverlapBuffer[i];
             if (other == null || other.transform == transform || other.transform.IsChildOf(transform)) continue;
             MobHealth mob = other.GetComponentInParent<MobHealth>();
             if (mob == null || mob.IsDead || !mob.gameObject.activeInHierarchy) continue;
@@ -643,11 +645,19 @@ public class Corpse : MonoBehaviour
         Vector3 origin = new Vector3(worldX, top, worldZ);
         float range = Mathf.Max(5f, groundProbeDistance) + Mathf.Max(0f, top - maxSurfaceY);
 
-        RaycastHit[] hits = Physics.RaycastAll(
-            origin, Vector3.down, range, groundMask, QueryTriggerInteraction.Ignore);
+        RaycastHit[] hits = floorProbeHits;
+        int count = Physics.RaycastNonAlloc(origin, Vector3.down, hits, range, groundMask,
+            QueryTriggerInteraction.Ignore);
+        if (count == hits.Length)
+        {
+            // Keep the original all-hits result if the reusable buffer is full.
+            hits = Physics.RaycastAll(origin, Vector3.down, range, groundMask,
+                QueryTriggerInteraction.Ignore);
+            count = hits.Length;
+        }
         float bestY = float.NegativeInfinity;
         bool found = false;
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             Collider collider = hits[i].collider;
             if (collider == null) continue;
@@ -810,12 +820,16 @@ public class Corpse : MonoBehaviour
         float top = transform.position.y + 4f;
         Vector3 origin = new Vector3(transform.position.x, top, transform.position.z);
 
-        RaycastHit[] hits = Physics.RaycastAll(
-            origin,
-            Vector3.down,
-            Mathf.Max(0.1f, groundProbeDistance) + 4f,
-            groundMask,
+        float range = Mathf.Max(0.1f, groundProbeDistance) + 4f;
+        RaycastHit[] hits = floorProbeHits;
+        int count = Physics.RaycastNonAlloc(origin, Vector3.down, hits, range, groundMask,
             QueryTriggerInteraction.Ignore);
+        if (count == hits.Length)
+        {
+            hits = Physics.RaycastAll(origin, Vector3.down, range, groundMask,
+                QueryTriggerInteraction.Ignore);
+            count = hits.Length;
+        }
 
         // Candidate floors are judged against the visible body: any surface
         // between the soles and the top of the body is a landing (even when the
@@ -825,7 +839,7 @@ public class Corpse : MonoBehaviour
         float maxSurfaceY = bodyBottom + Mathf.Max(0.2f, bodyHeight) + 0.05f;
         float bestY = float.NegativeInfinity;
 
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             Collider collider = hits[i].collider;
             if (collider == null) continue;
