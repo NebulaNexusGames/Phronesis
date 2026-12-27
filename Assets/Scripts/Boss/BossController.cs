@@ -472,19 +472,7 @@ public class BossController : MonoBehaviour
 
     private bool ThreatNearby()
     {
-        WeaponProjectile[] shots = FindObjectsByType<WeaponProjectile>();
-        for (int i = 0; i < shots.Length; i++)
-        {
-            WeaponProjectile shot = shots[i];
-            if (shot == null) continue;
-            if (shot.Source == transform) continue;
-            if (shot.IsParried) continue;
-
-            Vector3 delta = shot.transform.position - Position;
-            delta.z = 0f;
-            if (delta.sqrMagnitude <= 25f) return true;
-        }
-        return false;
+        return WeaponProjectile.AnyThreatNear(Position, 5f, transform);
     }
 
     private WeaponDefinition ChooseWeapon(float distance)

@@ -12,6 +12,13 @@ public class WeaponProjectile : ParryableProjectile
 {
     private static int activeScythes;
 
+    // Keep the live set instead of allocating a scene-wide array every time the
+    // boss checks for nearby threats. The list is pruned by activeInHierarchy,
+    // matching FindObjectsByType's default GameObject filtering; a disabled
+    // component on an active GameObject remains visible to the old query too.
+    private static readonly List<WeaponProjectile> ActiveProjectiles =
+        new List<WeaponProjectile>(16);
+
     private Vector3 velocity;
     private GameObject owner;
     private WeaponKind kind;
@@ -66,6 +73,55 @@ public class WeaponProjectile : ParryableProjectile
 
     public static bool HasActiveScythe => activeScythes > 0;
 
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetStatics()
+    {
+        ActiveProjectiles.Clear();
+    }
+
+    private void RegisterActive()
+    {
+        if (!gameObject.activeInHierarchy) return;
+        for (int i = 0; i < ActiveProjectiles.Count; i++)
+            if (ActiveProjectiles[i] == this) return;
+        ActiveProjectiles.Add(this);
+    }
+
+    private void UnregisterActive()
+    {
+        ActiveProjectiles.Remove(this);
+    }
+
+    /// <summary>
+    /// Non-allocating equivalent of the boss's old scene query. Only active
+    /// GameObjects participate; projectile behaviour, physics and AI are untouched.
+    /// </summary>
+    public static bool AnyThreatNear(Vector3 position, float radius, Transform source)
+    {
+        float radiusSqr = radius * radius;
+        for (int i = ActiveProjectiles.Count - 1; i >= 0; i--)
+        {
+            WeaponProjectile shot = ActiveProjectiles[i];
+            if (shot == null || !shot.gameObject.activeInHierarchy)
+            {
+                ActiveProjectiles.RemoveAt(i);
+                continue;
+            }
+            if (shot.Source == source || shot.IsParried) continue;
+
+            Vector3 delta = shot.transform.position - position;
+            delta.z = 0f;
+            if (delta.sqrMagnitude <= radiusSqr) return true;
+        }
+        return false;
+    }
+
+    protected override void OnEnable()
+    {
+        base.OnEnable();
+        RegisterActive();
+    }
+
     public void Initialize(Vector3 initialVelocity, GameObject ownerObject, WeaponDefinition def,
         ParryType mode = ParryType.NoParry, Vector3 memorizedTarget = default)
     {
@@ -107,6 +163,7 @@ public class WeaponProjectile : ParryableProjectile
         if (memorizedTarget.sqrMagnitude < 0.0001f)
             memorizedTarget = start + velocity.normalized * Mathf.Max(8f, initialSpeed * 1.2f);
         BeginParry(owner != null ? owner.transform : null, memorizedTarget);
+        RegisterActive();
     }
 
     /// <summary>Compatibility overload used by simple dummy shots.</summary>
@@ -148,6 +205,7 @@ public class WeaponProjectile : ParryableProjectile
         if (memorizedTarget.sqrMagnitude < 0.0001f)
             memorizedTarget = start + velocity.normalized * Mathf.Max(8f, initialSpeed * 1.2f);
         BeginParry(owner != null ? owner.transform : null, memorizedTarget);
+        RegisterActive();
     }
 
     /// <summary>
@@ -599,8 +657,17 @@ public class WeaponProjectile : ParryableProjectile
         return other.gameObject == shooter.gameObject || other.transform.IsChildOf(shooter);
     }
 
+    protected override void OnDisable()
+    {
+        // A disabled component on an active GameObject was returned by the old
+        // query too. Only remove it when the whole GameObject becomes inactive.
+        if (!gameObject.activeInHierarchy) UnregisterActive();
+        base.OnDisable();
+    }
+
     protected override void OnDestroy()
     {
+        UnregisterActive();
         base.OnDestroy();
         if (flightSource != null) flightSource.Stop();
         if (kind == WeaponKind.Scythe) ReleaseScythe();
