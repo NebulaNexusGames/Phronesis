@@ -34,6 +34,9 @@ public static class InteriorLightShadows
             Light light = lights[i];
             if (light == null || !light.enabled) continue;
             if (light.type != LightType.Point && light.type != LightType.Spot) continue;
+            // Interior shadow policy is for realtime lights only. Baked
+            // shadows are produced by the Editor bake and must not be rewritten.
+            if (BakedLightMarker.IsBaked(light)) continue;
 
             Transform root = light.transform;
             while (root.parent != null) root = root.parent;
