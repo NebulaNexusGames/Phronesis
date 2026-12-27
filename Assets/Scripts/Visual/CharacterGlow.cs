@@ -350,6 +350,10 @@ public class CharacterGlow : MonoBehaviour
             }
             sceneLightSkip[i] = false;
 
+            // Baked lights keep their authored rendering layers. They still
+            // count in MeasureLight, but must not be modified at runtime.
+            if (BakedLightMarker.IsBaked(light)) continue;
+
             UniversalAdditionalLightData data = light.GetUniversalAdditionalLightData();
             if (data == null) continue;
             if ((data.renderingLayers.value & CharacterRenderingLayer) == 0)

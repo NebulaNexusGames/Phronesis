@@ -3,11 +3,10 @@ using UnityEngine;
 using UnityEngine.Rendering;
 
 /// <summary>
-/// Visibility-driven lighting budget. Shadows are only cast by renderers that
-/// intersect the active camera frustum, and point/spot lights whose influence
-/// sphere is completely outside the view stop rendering and casting shadows.
-/// The test follows Camera.main, which is also the free camera in photo mode,
-/// so panning the photo camera immediately updates what is lit and shadowed.
+/// Visibility-driven renderer budget. Shadow casting is limited to renderers
+/// that intersect the active camera frustum. Authored lights are deliberately
+/// not toggled here: stationary lights are baked, and runtime light switching
+/// would invalidate their lighting data and add URP work.
 ///
 /// The work is spread over frames (a chunk of renderers per tick) and all
 /// timing uses unscaled time so it keeps running while the game is paused.
@@ -16,7 +15,6 @@ public static class VisibilityCulling
 {
     private const float TickInterval = 0.2f;
     private const float RendererScanInterval = 3f;
-    private const float LightScanInterval = 2f;
     private const float Margin = 12f;
     private const int RendererChunk = 400;
 
@@ -27,26 +25,13 @@ public static class VisibilityCulling
         public bool Hidden;
     }
 
-    private sealed class LightEntry
-    {
-        public Light Light;
-        public LightShadows OriginalShadows;
-        public bool OriginalEnabled;
-        public bool DisabledByUs;
-        public bool ShadowsForcedOff;
-    }
-
     private static readonly Plane[] Frustum = new Plane[6];
     private static readonly List<RendererEntry> Renderers = new List<RendererEntry>(2048);
-    private static readonly List<LightEntry> Lights = new List<LightEntry>(64);
     private static readonly Dictionary<Renderer, RendererEntry> RendererLookup =
         new Dictionary<Renderer, RendererEntry>();
-    private static readonly Dictionary<Light, LightEntry> LightLookup =
-        new Dictionary<Light, LightEntry>();
 
     private static float nextTick;
     private static float nextRendererScan;
-    private static float nextLightScan;
     private static int cursor;
     private static Camera cachedCamera;
     private static bool replayMode;
@@ -57,19 +42,15 @@ public static class VisibilityCulling
         if (active) RestoreAll();
         nextTick = 0f;
         nextRendererScan = 0f;
-        nextLightScan = 0f;
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
     {
         Renderers.Clear();
-        Lights.Clear();
         RendererLookup.Clear();
-        LightLookup.Clear();
         nextTick = 0f;
         nextRendererScan = 0f;
-        nextLightScan = 0f;
         cursor = 0;
         cachedCamera = null;
         replayMode = false;
@@ -111,13 +92,6 @@ public static class VisibilityCulling
             nextRendererScan = now + RendererScanInterval;
             ScanRenderers();
         }
-        if (now >= nextLightScan)
-        {
-            nextLightScan = now + LightScanInterval;
-            ScanLights();
-        }
-
-        UpdateLights();
         UpdateRendererChunk();
     }
 
@@ -192,89 +166,6 @@ public static class VisibilityCulling
         cursor = end >= count ? 0 : end;
     }
 
-    private static void ScanLights()
-    {
-        for (int i = Lights.Count - 1; i >= 0; i--)
-        {
-            LightEntry entry = Lights[i];
-            if (entry.Light != null) continue;
-            LightLookup.Remove(entry.Light);
-            Lights.RemoveAt(i);
-        }
-
-        Light[] found = Object.FindObjectsByType<Light>(FindObjectsInactive.Exclude);
-        for (int i = 0; i < found.Length; i++)
-        {
-            Light light = found[i];
-            if (light == null) continue;
-            if (light.type != LightType.Point && light.type != LightType.Spot) continue;
-            if (LightLookup.ContainsKey(light)) continue;
-            if (IsExcluded(light.transform)) continue;
-
-            LightEntry entry = new LightEntry
-            {
-                Light = light,
-                OriginalShadows = light.shadows,
-                OriginalEnabled = light.enabled,
-                DisabledByUs = false,
-                ShadowsForcedOff = false
-            };
-            Lights.Add(entry);
-            LightLookup.Add(light, entry);
-        }
-    }
-
-    private static void UpdateLights()
-    {
-        for (int i = 0; i < Lights.Count; i++)
-        {
-            LightEntry entry = Lights[i];
-            Light light = entry.Light;
-            if (light == null) continue;
-            if (!light.gameObject.activeInHierarchy) continue;
-
-            // The whole influence sphere is tested, not just the light's
-            // position: a nearby big-range lamp must stay on while it lights
-            // something that is still in view.
-            Bounds influence = new Bounds(light.transform.position,
-                Vector3.one * Mathf.Max(0.5f, light.range) * 2f);
-            bool visible = GeometryUtility.TestPlanesAABB(Frustum, influence);
-
-            if (visible)
-            {
-                if (entry.DisabledByUs)
-                {
-                    light.enabled = entry.OriginalEnabled;
-                    entry.DisabledByUs = false;
-                }
-                if (entry.ShadowsForcedOff)
-                {
-                    light.shadows = entry.OriginalShadows;
-                    entry.ShadowsForcedOff = false;
-                }
-                else
-                {
-                    // Keep tracking whatever the authored lighting policy chose.
-                    entry.OriginalShadows = light.shadows;
-                    entry.OriginalEnabled = light.enabled;
-                }
-            }
-            else
-            {
-                if (light.enabled)
-                {
-                    light.enabled = false;
-                    entry.DisabledByUs = true;
-                }
-                if (light.shadows != LightShadows.None)
-                {
-                    light.shadows = LightShadows.None;
-                    entry.ShadowsForcedOff = true;
-                }
-            }
-        }
-    }
-
     private static bool IsExcluded(Transform transform)
     {
         Transform current = transform;
@@ -298,22 +189,6 @@ public static class VisibilityCulling
             if (entry.Renderer == null) continue;
             entry.Hidden = false;
             entry.Renderer.shadowCastingMode = entry.Original;
-        }
-
-        for (int i = 0; i < Lights.Count; i++)
-        {
-            LightEntry entry = Lights[i];
-            if (entry.Light == null) continue;
-            if (entry.DisabledByUs)
-            {
-                entry.Light.enabled = entry.OriginalEnabled;
-                entry.DisabledByUs = false;
-            }
-            if (entry.ShadowsForcedOff)
-            {
-                entry.Light.shadows = entry.OriginalShadows;
-                entry.ShadowsForcedOff = false;
-            }
         }
     }
 }

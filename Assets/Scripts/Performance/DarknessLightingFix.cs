@@ -84,6 +84,9 @@ public sealed class DarknessLightingFix : MonoBehaviour
             Light light = lights[i];
             if (light == null) continue;
             if (light.type != LightType.Point && light.type != LightType.Spot) continue;
+            // Baked lights must keep their authored bake settings. Runtime
+            // shadow writes invalidate the lighting data and add URP work.
+            if (BakedLightMarker.IsBaked(light)) continue;
             if (IsUnder(light.transform, "NeonLighting")) continue;
             if (IsUnder(light.transform, "WeaponPreviewRig")) continue;
 
