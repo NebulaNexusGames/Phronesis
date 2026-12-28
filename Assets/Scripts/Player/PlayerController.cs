@@ -260,7 +260,8 @@ public class PlayerController : MonoBehaviour
 
         // Love is rooted while the shield is up or a parry is playing. The lock
         // also cancels any knife dash that was already in progress.
-        bool shieldLock = PlayerShield.IsShieldHeld || PlayerShield.IsParrying;
+        bool shieldLock = PlayerShield.IsShieldHeld || PlayerShield.IsParrying ||
+                          PlayerShield.IsAnimationActiveFor(b);
         if (shieldLock)
         {
             b.jumpQueued = false;
