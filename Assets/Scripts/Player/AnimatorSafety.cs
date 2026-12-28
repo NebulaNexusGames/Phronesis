@@ -125,14 +125,31 @@ public static class AnimatorSafety
         }
     }
 
+    private static bool IsShieldTrigger(string triggerName)
+    {
+        return triggerName == "ShieldStart" || triggerName == "ShieldEnd" ||
+            triggerName == "ShieldParry" || triggerName == "ShieldPerfectParry";
+    }
+
     /// <summary>Resets every trigger parameter using the cached hash list.</summary>
     public static void ResetTriggers(Animator animator)
+    {
+        ResetTriggers(animator, false);
+    }
+
+    private static void ResetTriggers(Animator animator, bool preserveShieldTriggers)
     {
         if (animator == null) return;
         ParameterCache cache = GetCache(animator);
         int[] hashes = cache.triggerHashes;
         for (int i = 0; i < hashes.Length; i++)
+        {
+            // Locomotion and weapon actions share the controller with the shield.
+            // Resetting those actions must not erase a shield action queued in
+            // the same frame; PlayerShield clears its own triggers explicitly.
+            if (preserveShieldTriggers && IsShieldTrigger(cache.triggerNames[i])) continue;
             animator.ResetTrigger(hashes[i]);
+        }
     }
 
     /// <summary>Resets one trigger without disturbing unrelated parameters.</summary>
@@ -231,16 +248,19 @@ public static class AnimatorSafety
     /// Sets the given trigger and (optionally) updates immediately. By default
     /// older one-shots are cleared; shield code can preserve unrelated triggers
     /// by clearing its own triggers and passing resetOtherTriggers: false.
+    /// Gameplay actions can preserve shield triggers while clearing their own
+    /// stale one-shots with preserveShieldTriggers: true.
     /// </summary>
     public static bool SetTrigger(Animator animator, string triggerName,
-        bool updateImmediately = false, bool resetOtherTriggers = true)
+        bool updateImmediately = false, bool resetOtherTriggers = true,
+        bool preserveShieldTriggers = false)
     {
         if (animator == null || string.IsNullOrEmpty(triggerName)) return false;
         if (!EnsureReady(animator)) return false;
 
         try
         {
-            if (resetOtherTriggers) ResetTriggers(animator);
+            if (resetOtherTriggers) ResetTriggers(animator, preserveShieldTriggers);
             else animator.ResetTrigger(triggerName);
             animator.SetTrigger(triggerName);
             if (updateImmediately) animator.Update(0f);

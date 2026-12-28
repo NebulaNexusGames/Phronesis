@@ -837,6 +837,8 @@ public class PlayerAnimator : MonoBehaviour
     {
         if (!HasController) return;
         ReplayManager.RecordActorAction(this, "AnimationTrigger", param);
-        AnimatorSafety.SetTrigger(animator, param);
+        // Do not let landing, jumping or a weapon action erase a shield action
+        // queued in the same frame on the shared Love controller.
+        AnimatorSafety.SetTrigger(animator, param, preserveShieldTriggers: true);
     }
 }

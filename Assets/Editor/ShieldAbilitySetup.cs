@@ -10,7 +10,8 @@ using UnityEngine.SceneManagement;
 
 /// <summary>
 /// Wires the already-authored Shield clips into Love's controller and adds the
-/// runtime RMB shield component. The .anim files themselves are never touched.
+/// runtime RMB shield component. Clip curves are preserved; only their loop
+/// settings and the controller transitions are configured here.
 /// </summary>
 internal static class ShieldAbilitySetup
 {
@@ -46,6 +47,13 @@ internal static class ShieldAbilitySetup
                 states[i] = machine.AddState(ClipNames[i], new Vector3(420f, 120f + i * 70f, 0f));
             states[i].motion = clip;
             states[i].writeDefaultValues = true;
+
+            // Only the held pose is cyclic. Start/end/parry are one-shots and
+            // must reach the exit-time transitions instead of looping forever.
+            AnimationClipSettings clipSettings = AnimationUtility.GetAnimationClipSettings(clip);
+            clipSettings.loopTime = ClipNames[i] == "ShieldHold";
+            AnimationUtility.SetAnimationClipSettings(clip, clipSettings);
+            EditorUtility.SetDirty(clip);
             EditorUtility.SetDirty(states[i]);
         }
 
@@ -97,6 +105,9 @@ internal static class ShieldAbilitySetup
             AnimatorState state = FindState(machine, ClipNames[i]);
             Require(state != null, "Love controller has no shield state: " + ClipNames[i]);
             Require(state.motion == clip, "Shield state uses the wrong clip: " + ClipNames[i]);
+            bool shouldLoop = ClipNames[i] == "ShieldHold";
+            Require(AnimationUtility.GetAnimationClipSettings(clip).loopTime == shouldLoop,
+                "Shield clip has the wrong loop setting: " + ClipNames[i]);
         }
 
         for (int i = 0; i < triggers.Length; i++)
@@ -261,20 +272,26 @@ internal static class ShieldAbilitySetup
         string boolParameter, float exitTime, bool boolValue = true)
     {
         AnimatorStateTransition[] transitions = from.transitions;
+        AnimatorStateTransition transition = null;
         for (int i = 0; i < transitions.Length; i++)
         {
-            if (transitions[i].destinationState != to) continue;
-            if (string.IsNullOrEmpty(boolParameter)) return;
-
-            AnimatorConditionMode mode = boolValue ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot;
-            if (HasCondition(transitions[i], boolParameter, mode)) return;
+            if (transitions[i].destinationState == to)
+            {
+                transition = transitions[i];
+                break;
+            }
         }
 
-        AnimatorStateTransition transition = from.AddTransition(to);
+        // Update an existing transition as well as creating a missing one.
+        // Returning early here leaves the authored exitTime=1 in place even
+        // when the setup requests a shorter, reliable one-shot exit.
+        if (transition == null) transition = from.AddTransition(to);
         transition.hasExitTime = true;
         transition.exitTime = exitTime;
         transition.duration = 0.05f;
         transition.hasFixedDuration = true;
+        transition.canTransitionToSelf = false;
+        transition.conditions = new AnimatorCondition[0];
         if (!string.IsNullOrEmpty(boolParameter))
         {
             transition.AddCondition(boolValue ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot,
