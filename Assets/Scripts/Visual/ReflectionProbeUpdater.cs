@@ -27,7 +27,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
     [SerializeField] private float boundsMargin = 4f;
 
     [Header("Отражения")]
-    [Tooltip("Оставить только блики от источников света. Поверхность блестит лишь с освещённой стороны и не отражает то, что находится за ней.")]
+    [Tooltip("Оставить только блики от источников света. Запечённые и custom reflection probes сохраняют authored reflections.")]
     [SerializeField] private bool lightOnlyReflections = true;
 
     [Header("Отсечение невидимого")]
@@ -50,6 +50,11 @@ public class ReflectionProbeUpdater : MonoBehaviour
     private bool ready;
     private Vector3 lastFocus;
 
+    private static bool lightOnlyReflectionsEnabled = true;
+
+    /// <summary>Whether the scene-wide light-only reflection policy is active.</summary>
+    public static bool LightOnlyReflectionsEnabled => lightOnlyReflectionsEnabled;
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Bootstrap()
     {
@@ -64,6 +69,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
     private void OnEnable()
     {
+        lightOnlyReflectionsEnabled = lightOnlyReflections;
         SceneManager.sceneLoaded += OnSceneLoaded;
     }
 
@@ -86,6 +92,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        lightOnlyReflectionsEnabled = lightOnlyReflections;
         StopAllCoroutines();
         ready = false;
         probes = System.Array.Empty<ReflectionProbe>();
@@ -157,24 +164,54 @@ public class ReflectionProbeUpdater : MonoBehaviour
     }
 
     /// <summary>
-    /// Removes environment (cubemap) reflections from every scene material and
-    /// keeps only direct light specular. A lit face can still produce a bright
-    /// highlight, but an unlit face stays matte and no surface mirrors geometry
-    /// that is behind it. Runtime reflection probes are disabled as well: with
-    /// environment reflections off they would only cost frames.
+    /// True when the loaded scenes contain Baked or Custom reflection probes.
+    /// Other lighting systems use this to avoid disabling their reflections.
+    /// </summary>
+    public static bool HasPrecomputedReflectionProbes()
+    {
+        ReflectionProbe[] probes = FindObjectsByType<ReflectionProbe>(FindObjectsInactive.Include);
+        for (int i = 0; i < probes.Length; i++)
+        {
+            ReflectionProbe probe = probes[i];
+            if (probe != null && probe.mode != ReflectionProbeMode.Realtime) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Disables runtime reflection probes and, when no precomputed probes are
+    /// present, removes environment (cubemap) reflections from every scene
+    /// material and keeps only direct light specular. Baked and Custom probes
+    /// stay enabled and their authored reflections are preserved.
     /// </summary>
     private void ApplyLightOnlyMode()
     {
         ready = false;
         QualitySettings.realtimeReflectionProbes = false;
-        RenderSettings.reflectionIntensity = 0f;
 
         ReflectionProbe[] existing = FindObjectsByType<ReflectionProbe>(
             FindObjectsInactive.Include);
+        bool hasPrecomputedProbes = false;
         for (int i = 0; i < existing.Length; i++)
         {
-            if (existing[i] != null) existing[i].enabled = false;
+            ReflectionProbe probe = existing[i];
+            if (probe == null) continue;
+            if (probe.mode == ReflectionProbeMode.Realtime)
+            {
+                if (probe.enabled) probe.enabled = false;
+            }
+            else
+            {
+                hasPrecomputedProbes = true;
+            }
         }
+
+        // Do not erase the contribution of precomputed probes with the
+        // light-only material and global reflection policy.
+        if (hasPrecomputedProbes) return;
+
+        if (RenderSettings.reflectionIntensity != 0f)
+            RenderSettings.reflectionIntensity = 0f;
 
         HashSet<Material> seen = new HashSet<Material>();
         Renderer[] renderers = FindObjectsByType<Renderer>(
@@ -190,15 +227,22 @@ public class ReflectionProbeUpdater : MonoBehaviour
                 Material material = materials[m];
                 if (material == null || !seen.Add(material)) continue;
 
-                if (material.HasProperty("_EnvironmentReflections"))
+                // Avoid invalidating URP shader variants when the authored
+                // material already has the requested light-only values.
+                if (material.HasProperty("_EnvironmentReflections") &&
+                    material.GetFloat("_EnvironmentReflections") != 0f)
                     material.SetFloat("_EnvironmentReflections", 0f);
-                if (material.HasProperty("_SpecularHighlights"))
+                if (material.HasProperty("_SpecularHighlights") &&
+                    material.GetFloat("_SpecularHighlights") != 1f)
                     material.SetFloat("_SpecularHighlights", 1f);
-                if (material.HasProperty("_GlossyReflections"))
+                if (material.HasProperty("_GlossyReflections") &&
+                    material.GetFloat("_GlossyReflections") != 0f)
                     material.SetFloat("_GlossyReflections", 0f);
 
-                material.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
-                material.DisableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                if (!material.IsKeywordEnabled("_ENVIRONMENTREFLECTIONS_OFF"))
+                    material.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+                if (material.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF"))
+                    material.DisableKeyword("_SPECULARHIGHLIGHTS_OFF");
             }
         }
     }
