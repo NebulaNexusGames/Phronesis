@@ -159625,7 +159625,6 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 1162225721}
-  - component: {fileID: 1162225723}
   - component: {fileID: 1162225724}
   m_Layer: 0
   m_Name: Platform
@@ -159652,36 +159651,6 @@ Transform:
   - {fileID: 2688722966065210867}
   m_Father: {fileID: 1455290634}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!114 &1162225723
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1162225720}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: c3718f78a5d020144a6994b22c0354e0, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::MovingWaypointObject
-  waypoints:
-  - {fileID: 415289674}
-  - {fileID: 409035065}
-  speed: 3
-  loopMovement: 0
-  arriveDistance: 0.05
-  startActiveWithoutActivators: 0
-  requireAllWithinTimer: 0
-  timerDuration: 5
-  activators:
-  - {fileID: 4951175979959498871}
-  moveStartSound: ElevatorStart
-  moveLoopSound: ElevatorLoop
-  moveStopSound: 
-  moveStartVolume: 0.55
-  moveLoopVolume: 0.3
-  moveStopVolume: 0.45
-  moveLoopMaxDistance: 30
 --- !u!114 &1162225724
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -159703,8 +159672,21 @@ MonoBehaviour:
   startActiveWithoutActivators: 0
   requireAllWithinTimer: 0
   timerDuration: 5
-  activators:
-  - {fileID: 5678745702691501859}
+  activators: []
+  activationStages:
+  - activators:
+    - {fileID: 5678745702691501859}
+    targetWaypointIndex: 1
+    requireAllActivators: 1
+    latchWhenActivated: 0
+    resetLatchWhenPreviousStageInactive: 1
+  - activators:
+    - {fileID: 4951175979959498871}
+    targetWaypointIndex: 0
+    requireAllActivators: 1
+    latchWhenActivated: 1
+    resetLatchWhenPreviousStageInactive: 1
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -302921,7 +302903,7 @@ MonoBehaviour:
   requireAllWithinTimer: 0
   timerDuration: 5
   activators:
-  - {fileID: 0}
+  - {fileID: 5678745702691501859}
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
