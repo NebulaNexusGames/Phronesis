@@ -17,6 +17,8 @@ public static class GameplayFx
     private static readonly HashSet<string> MissingAssets = new HashSet<string>();
     private static readonly Dictionary<string, float> NextHitSoundTimes = new Dictionary<string, float>();
     private static PhysicsMaterial debrisBounce;
+    private static Collider[] debrisOverlapBuffer;
+    private static readonly List<MonoBehaviour> GameplayBehaviourBuffer = new List<MonoBehaviour>();
 
     private const int SourceCount = 5;
 
@@ -208,7 +210,8 @@ public static class GameplayFx
         }
 
         Vector3 spawn = new Vector3(position.x, position.y, position.z - 0.2f);
-        Collider[] nearby = Physics.OverlapSphere(spawn, 1.5f, ~0, QueryTriggerInteraction.Ignore);
+        int nearbyCount = DamageQueryFilter.OverlapSphereNonAlloc(spawn, 1.5f, ~0,
+            QueryTriggerInteraction.Ignore, ref debrisOverlapBuffer);
 
         for (int i = 0; i < count; i++)
         {
@@ -236,10 +239,12 @@ public static class GameplayFx
             body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
 
             // Debris must not shove characters or register as hits; it only bounces on scenery.
-            for (int n = 0; n < nearby.Length; n++)
+            for (int n = 0; n < nearbyCount; n++)
             {
-                if (nearby[n] == null || nearby[n] == collider) continue;
-                if (IsGameplayCollider(nearby[n])) Physics.IgnoreCollision(collider, nearby[n], true);
+                Collider nearbyCollider = debrisOverlapBuffer[n];
+                if (nearbyCollider == null || nearbyCollider == collider) continue;
+                if (IsGameplayCollider(nearbyCollider))
+                    Physics.IgnoreCollision(collider, nearbyCollider, true);
             }
 
             Vector2 direction = Random.insideUnitCircle;
@@ -262,11 +267,12 @@ public static class GameplayFx
 
     private static bool IsGameplayCollider(Collider c)
     {
-        MonoBehaviour[] behaviours = c.GetComponentsInParent<MonoBehaviour>();
-        for (int i = 0; i < behaviours.Length; i++)
+        DamageQueryFilter.GetBehaviours(c, GameplayBehaviourBuffer);
+        for (int i = 0; i < GameplayBehaviourBuffer.Count; i++)
         {
-            if (behaviours[i] is PlayerHealth || behaviours[i] is CharacterBody ||
-                behaviours[i] is MobHealth || behaviours[i] is IDamageable) return true;
+            MonoBehaviour behaviour = GameplayBehaviourBuffer[i];
+            if (behaviour is PlayerHealth || behaviour is CharacterBody ||
+                behaviour is MobHealth || behaviour is IDamageable) return true;
         }
         return false;
     }

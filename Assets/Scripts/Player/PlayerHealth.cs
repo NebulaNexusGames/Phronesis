@@ -72,6 +72,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     private float corpseTimer;
     private bool corpseQueued;
     private CharacterBody deadBody;
+    private Collider[] crushOverlapBuffer;
     private GameObject activeCorpse;
     private float reviveTimer;
     private bool reviving;
@@ -312,19 +313,20 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         {
             Bounds bounds = body.ActiveCollider.bounds;
             bounds.Expand(0.35f);
-            Collider[] nearby = Physics.OverlapBox(bounds.center, bounds.extents,
-                Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
-            for (int i = 0; i < nearby.Length; i++)
+            int nearbyCount = DamageQueryFilter.OverlapBoxNonAlloc(bounds.center, bounds.extents,
+                Quaternion.identity, ~0, QueryTriggerInteraction.Ignore, ref crushOverlapBuffer);
+            for (int i = 0; i < nearbyCount; i++)
             {
-                if (nearby[i] == null) continue;
-                CrystalFrog frog = nearby[i].GetComponentInParent<CrystalFrog>();
+                Collider nearby = crushOverlapBuffer[i];
+                if (nearby == null) continue;
+                CrystalFrog frog = nearby.GetComponentInParent<CrystalFrog>();
                 if (frog != null)
                 {
                     DeathLog.SetPendingCause(frog.IsMother ? DeathLog.CrystalFrogMother : DeathLog.CrystalFrog);
                     mobCause = true;
                     break;
                 }
-                if (nearby[i].GetComponentInParent<CrystalRoller>() != null)
+                if (nearby.GetComponentInParent<CrystalRoller>() != null)
                 {
                     DeathLog.SetPendingCause(DeathLog.CrystalRoller);
                     mobCause = true;
