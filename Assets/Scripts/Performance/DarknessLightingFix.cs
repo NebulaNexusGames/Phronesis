@@ -66,7 +66,11 @@ public sealed class DarknessLightingFix : MonoBehaviour
 
         // Smooth authored materials (smoothness 0.5..1) otherwise mirror the
         // blue skybox and stay clearly visible in completely unlit rooms.
-        if (RenderSettings.reflectionIntensity != 0f)
+        // Precomputed reflection probes are part of the baked lighting result.
+        // Keep their authored contribution instead of erasing it every scan.
+        if (RenderSettings.reflectionIntensity != 0f &&
+            (!ReflectionProbeUpdater.LightOnlyReflectionsEnabled ||
+             !ReflectionProbeUpdater.HasPrecomputedReflectionProbes()))
             RenderSettings.reflectionIntensity = 0f;
 
         if (RenderSettings.fog) RenderSettings.fog = false;

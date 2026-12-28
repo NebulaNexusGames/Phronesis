@@ -131,6 +131,9 @@ public static class VisibilityCulling
             // Renderers authored without shadows stay untouched.
             if (renderer.shadowCastingMode == ShadowCastingMode.Off) continue;
             if (IsExcluded(renderer.transform)) continue;
+            // A lightmapped renderer already has its static shadow contribution
+            // in the bake. Do not rewrite its shadow-casting mode at runtime.
+            if (IsLightmapped(renderer)) continue;
 
             RendererEntry entry = new RendererEntry
             {
@@ -156,6 +159,17 @@ public static class VisibilityCulling
             Renderer renderer = entry.Renderer;
             if (renderer == null) continue;
             if (!renderer.enabled || !renderer.gameObject.activeInHierarchy) continue;
+            if (IsLightmapped(renderer))
+            {
+                // The renderer may have received a lightmap after the scan.
+                // Restore only a mode changed by this class, then leave it alone.
+                if (entry.Hidden)
+                {
+                    renderer.shadowCastingMode = entry.Original;
+                    entry.Hidden = false;
+                }
+                continue;
+            }
 
             bool visible = GeometryUtility.TestPlanesAABB(Frustum, renderer.bounds);
             if (visible == !entry.Hidden) continue;
@@ -164,6 +178,14 @@ public static class VisibilityCulling
             renderer.shadowCastingMode = visible ? entry.Original : ShadowCastingMode.Off;
         }
         cursor = end >= count ? 0 : end;
+    }
+
+    private static bool IsLightmapped(Renderer renderer)
+    {
+        int index = renderer.lightmapIndex;
+        // Unity reserves 0xFFFF for no lightmap and 0xFFFE for lightmap
+        // scale-zero objects. Valid baked lightmap indices end at 0xFFFD.
+        return index >= 0 && index < 0xFFFE;
     }
 
     private static bool IsExcluded(Transform transform)
@@ -186,9 +208,18 @@ public static class VisibilityCulling
         for (int i = 0; i < Renderers.Count; i++)
         {
             RendererEntry entry = Renderers[i];
-            if (entry.Renderer == null) continue;
+            Renderer renderer = entry.Renderer;
+            if (renderer == null) continue;
+            if (IsLightmapped(renderer))
+            {
+                // If this renderer became lightmapped while hidden, undo only
+                // our earlier change and leave the baked renderer alone now.
+                if (entry.Hidden) renderer.shadowCastingMode = entry.Original;
+                entry.Hidden = false;
+                continue;
+            }
             entry.Hidden = false;
-            entry.Renderer.shadowCastingMode = entry.Original;
+            renderer.shadowCastingMode = entry.Original;
         }
     }
 }
