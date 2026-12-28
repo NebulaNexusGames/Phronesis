@@ -150,7 +150,12 @@ public sealed class PauseMenu : MonoBehaviour
 
         ShowSettings();
 
-        if (root != null) root.SetActive(true);
+        if (root != null)
+        {
+            root.SetActive(true);
+            UpdateAceReplayButtonState();
+            RefreshToggleVisuals();
+        }
         SetGameCanvasVisible(false);
 
         // The main menu keeps its real background: no screenshot, no blur and
@@ -210,8 +215,11 @@ public sealed class PauseMenu : MonoBehaviour
     private void Update()
     {
         GameAudio.Tick(Time.unscaledTime);
-        UpdateAceReplayButtonState();
-        UpdateToggleAnimations(Time.unscaledDeltaTime);
+        // The component host survives scene loads while its canvas is closed.
+        // Advance toggle state while hidden, but do not dirty inactive graphics.
+        bool uiActive = root != null && root.activeInHierarchy;
+        if (uiActive) UpdateAceReplayButtonState();
+        UpdateToggleAnimations(Time.unscaledDeltaTime, uiActive);
         if (ReplayManager.IsPlaying || LoadingProgressUI.IsVisible ||
             ACEReplayIntegration.BlocksPauseMenu ||
             ACEReplayIntegration.EscapeConsumedFrame == Time.frameCount) return;
@@ -294,7 +302,12 @@ public sealed class PauseMenu : MonoBehaviour
     {
         state = MenuState.Main;
         ShowMainPanels();
-        if (root != null) root.SetActive(true);
+        if (root != null)
+        {
+            root.SetActive(true);
+            UpdateAceReplayButtonState();
+            RefreshToggleVisuals();
+        }
         SetGameCanvasVisible(false);
 
         if (captureRoutine != null) StopCoroutine(captureRoutine);
@@ -885,12 +898,17 @@ public sealed class PauseMenu : MonoBehaviour
         if (available)
         {
             bool recording = ACEReplayIntegration.IsRecording;
-            aceReplayButton.interactable = recording || ACEReplayIntegration.IsAvailable;
+            bool interactable = recording || ACEReplayIntegration.IsAvailable;
+            if (aceReplayButton.interactable != interactable)
+                aceReplayButton.interactable = interactable;
             TMP_Text label = aceReplayButton.GetComponentInChildren<TMP_Text>(true);
             if (label != null)
-                label.text = Localization.T(recording
+            {
+                string text = Localization.T(recording
                     ? "Остановить и сохранить (F5)"
                     : "Начать запись (F5)");
+                if (label.text != text) label.text = text;
+            }
         }
     }
 
@@ -1325,7 +1343,7 @@ public sealed class PauseMenu : MonoBehaviour
         RefreshToggleVisual(toggleRow, toggleRow.Amount);
     }
 
-    private void UpdateToggleAnimations(float deltaTime)
+    private void UpdateToggleAnimations(float deltaTime, bool updateVisuals)
     {
         if (toggleRows.Count == 0) return;
         float step = Mathf.Max(0.0001f, deltaTime) * 9f;
@@ -1336,7 +1354,17 @@ public sealed class PauseMenu : MonoBehaviour
             float target = row.Get() != 0 ? 1f : 0f;
             row.Target = target;
             row.Amount = Mathf.MoveTowards(row.Amount, target, step);
-            RefreshToggleVisual(row, row.Amount);
+            if (updateVisuals) RefreshToggleVisual(row, row.Amount);
+        }
+    }
+
+    private void RefreshToggleVisuals()
+    {
+        for (int i = 0; i < toggleRows.Count; i++)
+        {
+            ToggleRow row = toggleRows[i];
+            if (row != null && row.Track != null)
+                RefreshToggleVisual(row, row.Amount);
         }
     }
 
@@ -1348,16 +1376,18 @@ public sealed class PauseMenu : MonoBehaviour
         {
             Color track = Color.Lerp(ToggleOffColor, ToggleOnColor, eased);
             track.a = 1f;
-            row.Track.color = track;
+            if (!row.Track.color.Equals(track)) row.Track.color = track;
         }
         if (row.Knob != null)
         {
-            row.Knob.anchoredPosition = new Vector2(Mathf.Lerp(-54f, 54f, eased), 0f);
+            Vector2 position = new Vector2(Mathf.Lerp(-54f, 54f, eased), 0f);
+            if (!row.Knob.anchoredPosition.Equals(position)) row.Knob.anchoredPosition = position;
             Image knobImage = row.Knob.GetComponent<Image>();
             if (knobImage != null)
             {
                 float tone = Mathf.Lerp(0.82f, 1f, eased);
-                knobImage.color = new Color(tone, tone, tone, 1f);
+                Color color = new Color(tone, tone, tone, 1f);
+                if (!knobImage.color.Equals(color)) knobImage.color = color;
             }
         }
     }

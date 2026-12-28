@@ -266,12 +266,14 @@ public sealed class SaveSlotView : MonoBehaviour, IPointerEnterHandler, IPointer
 
         bool active = hovered && Status != SaveSlotStatus.Broken;
         hoverAmount = Mathf.MoveTowards(hoverAmount, active ? 1f : 0f, 6f * Time.unscaledDeltaTime);
-        icon.localScale = iconBaseScale * Mathf.Lerp(1f, 1.18f, hoverAmount);
+        Vector3 scale = iconBaseScale * Mathf.Lerp(1f, 1.18f, hoverAmount);
+        if (!icon.localScale.Equals(scale)) icon.localScale = scale;
 
         if (active && (Status == SaveSlotStatus.Launched || Status == SaveSlotStatus.Completed))
             spinAngle -= 220f * Time.unscaledDeltaTime;
 
-        icon.localRotation = Quaternion.Euler(0f, 0f, spinAngle);
+        Quaternion rotation = Quaternion.Euler(0f, 0f, spinAngle);
+        if (!icon.localRotation.Equals(rotation)) icon.localRotation = rotation;
     }
 
     private void OnDisable()

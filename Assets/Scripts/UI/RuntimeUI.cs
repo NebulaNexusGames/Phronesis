@@ -664,18 +664,21 @@ public sealed class RuntimeSliderVisuals : MonoBehaviour,
     private void Apply()
     {
         if (handle != null)
-            handle.localScale = Vector3.one * Mathf.Lerp(1f, 1.12f, amount);
+        {
+            Vector3 scale = Vector3.one * Mathf.Lerp(1f, 1.12f, amount);
+            if (!handle.localScale.Equals(scale)) handle.localScale = scale;
+        }
         if (halo != null)
         {
             Color c = haloColor;
             c.a = Mathf.Lerp(0.18f, 0.42f, amount);
-            halo.color = c;
+            if (!halo.color.Equals(c)) halo.color = c;
         }
         if (glow != null)
         {
             Color c = glowColor;
             c.a = Mathf.Lerp(0.14f, 0.28f, amount);
-            glow.color = c;
+            if (!glow.color.Equals(c)) glow.color = c;
         }
     }
 }

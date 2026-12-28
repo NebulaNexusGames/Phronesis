@@ -167,7 +167,8 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
     {
         float target = hovered ? 1f : 0f;
         amount = Mathf.MoveTowards(amount, target, fadeSpeed * Time.unscaledDeltaTime);
-        transform.localScale = baseScale * Mathf.Lerp(1f, hoverScale, amount);
+        Vector3 scale = baseScale * Mathf.Lerp(1f, hoverScale, amount);
+        if (!transform.localScale.Equals(scale)) transform.localScale = scale;
         Apply();
         UpdateIconAnimation();
     }
@@ -187,7 +188,7 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
 
         // The hover colour comes from the glyph material itself; the vertex
         // colour only carries the original alpha.
-        label.enableVertexGradient = false;
+        if (label.enableVertexGradient) label.enableVertexGradient = false;
         if (label.color != baseColor) label.color = baseColor;
     }
 
@@ -386,8 +387,8 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
     {
         if (iconBase != null)
         {
-            iconBase.enabled = true;
-            iconBase.color = Color.white;
+            if (!iconBase.enabled) iconBase.enabled = true;
+            if (!iconBase.color.Equals(Color.white)) iconBase.color = Color.white;
             if (lavaLamp && hovered)
                 ApplyIconLava();
             else
@@ -397,8 +398,9 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
         // with the same PinkBlue lava as the label while hovered.
         if (iconHover != null)
         {
-            iconHover.enabled = false;
-            iconHover.color = new Color(1f, 1f, 1f, 0f);
+            if (iconHover.enabled) iconHover.enabled = false;
+            Color hidden = new Color(1f, 1f, 1f, 0f);
+            if (!iconHover.color.Equals(hidden)) iconHover.color = hidden;
         }
     }
 
@@ -537,8 +539,9 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
             // Icon-only buttons (for example the replay delete button) keep the
             // glyph perfectly centered instead of shifting it by the gap.
             ApplyLabelShift(labelRect, 0f);
-            iconRoot.sizeDelta = new Vector2(size, size);
-            iconRoot.anchoredPosition = Vector2.zero;
+            Vector2 desiredSize = new Vector2(size, size);
+            if (!iconRoot.sizeDelta.Equals(desiredSize)) iconRoot.sizeDelta = desiredSize;
+            if (!iconRoot.anchoredPosition.Equals(Vector2.zero)) iconRoot.anchoredPosition = Vector2.zero;
             return;
         }
 
@@ -565,8 +568,10 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
         Rect rect = buttonRect.rect;
         float anchorRefX = (-buttonRect.pivot.x + 0.5f) * rect.width;
         float anchorRefY = (-buttonRect.pivot.y + 0.5f) * rect.height;
-        iconRoot.sizeDelta = new Vector2(size, size);
-        iconRoot.anchoredPosition = new Vector2(x - anchorRefX, y - anchorRefY);
+        Vector2 desiredSize = new Vector2(size, size);
+        if (!iconRoot.sizeDelta.Equals(desiredSize)) iconRoot.sizeDelta = desiredSize;
+        Vector2 iconPosition = new Vector2(x - anchorRefX, y - anchorRefY);
+        if (!iconRoot.anchoredPosition.Equals(iconPosition)) iconRoot.anchoredPosition = iconPosition;
     }
 
     private void ApplyLabelShift(RectTransform labelRect, float shift)
