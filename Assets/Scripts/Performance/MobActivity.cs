@@ -124,7 +124,7 @@ public static class MobActivity
         if (now < nextTick) return;
         nextTick = now + interval;
 
-        Camera camera = ResolveCamera();
+        Camera camera = CameraVisibility.ResolveCamera(ref cachedCamera);
         if (camera == null)
         {
             // No camera means no reliable visibility information: show everything.
@@ -132,7 +132,7 @@ public static class MobActivity
             return;
         }
 
-        GeometryUtility.CalculateFrustumPlanes(camera, Frustum);
+        CameraVisibility.CalculateFrustum(camera, Frustum);
 
         for (int i = Entries.Count - 1; i >= 0; i--)
         {
@@ -239,19 +239,4 @@ public static class MobActivity
         SetHidden(entry, false);
     }
 
-    private static Camera ResolveCamera()
-    {
-        Camera camera = Camera.main;
-        if (camera != null && camera.isActiveAndEnabled)
-        {
-            cachedCamera = camera;
-            return camera;
-        }
-
-        if (cachedCamera != null && cachedCamera.isActiveAndEnabled) return cachedCamera;
-
-        Camera[] cameras = Camera.allCameras;
-        cachedCamera = cameras.Length > 0 ? cameras[0] : null;
-        return cachedCamera;
-    }
 }

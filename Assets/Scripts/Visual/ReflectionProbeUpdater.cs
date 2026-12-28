@@ -44,6 +44,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
     private ReflectionProbe[] probes = System.Array.Empty<ReflectionProbe>();
     private Renderer[] cachedRenderers;
+    private readonly Plane[] viewFrustum = new Plane[6];
     private float nextRendererRefresh;
     private float movingTimer;
     private float slowTimer;
@@ -409,10 +410,15 @@ public class ReflectionProbeUpdater : MonoBehaviour
 
     private void RenderProbe(ReflectionProbe probe)
     {
-        probe.mode = ReflectionProbeMode.Realtime;
-        probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
-        probe.boxProjection = true;
-        probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+        // These values are required for the scripted capture, but avoid
+        // invalidating probe state when they already have the requested values.
+        if (probe.mode != ReflectionProbeMode.Realtime)
+            probe.mode = ReflectionProbeMode.Realtime;
+        if (probe.refreshMode != ReflectionProbeRefreshMode.ViaScripting)
+            probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+        if (!probe.boxProjection) probe.boxProjection = true;
+        if (probe.timeSlicingMode != ReflectionProbeTimeSlicingMode.NoTimeSlicing)
+            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
 
         bool culled = cullToPlayerView && BeginViewCull();
         probe.RenderProbe();
@@ -429,9 +435,9 @@ public class ReflectionProbeUpdater : MonoBehaviour
         Camera camera = Camera.main;
         if (camera == null) return false;
 
-        Plane[] planes = GeometryUtility.CalculateFrustumPlanes(camera);
-        for (int i = 0; i < planes.Length; i++)
-            planes[i].distance += viewCullMargin;
+        CameraVisibility.CalculateFrustum(camera, viewFrustum);
+        for (int i = 0; i < viewFrustum.Length; i++)
+            viewFrustum[i].distance += viewCullMargin;
 
         if (cachedRenderers == null || Time.unscaledTime >= nextRendererRefresh)
         {
@@ -447,7 +453,7 @@ public class ReflectionProbeUpdater : MonoBehaviour
             if (renderer == null || !renderer.enabled) continue;
             if (renderer is SpriteRenderer || renderer is LineRenderer || renderer is TrailRenderer)
                 continue;
-            if (GeometryUtility.TestPlanesAABB(planes, renderer.bounds)) continue;
+            if (GeometryUtility.TestPlanesAABB(viewFrustum, renderer.bounds)) continue;
 
             renderer.enabled = false;
             HiddenRenderers.Add(renderer);
