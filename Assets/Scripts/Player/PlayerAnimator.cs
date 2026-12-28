@@ -131,7 +131,8 @@ public class PlayerAnimator : MonoBehaviour
             if (body != null) body.SetModelVisible(true);
         }
 
-        if (HasController)
+        // Do not replace ACE's archived final pose when Record restores scripts.
+        if (!ReplayManager.IsPlaying && HasController && !ShieldOwnsAnimation)
         {
             AnimatorSafety.PlayIdle(animator);
             HideWeaponVisuals();
@@ -152,7 +153,12 @@ public class PlayerAnimator : MonoBehaviour
     /// </summary>
     public void ResetForRespawn()
     {
+        if (ReplayManager.IsPlaying) return;
         CancelLongIdle();
+        // Respawn/split is a hard animation reset. Cancel the shield first so
+        // its old state cannot survive on an inactive or newly activated body.
+        if (body != null && PlayerShield.Instance != null)
+            PlayerShield.Instance.CancelForCharacter(body);
 
         interactLock = false;
         lockTimer = 0f;
@@ -199,6 +205,9 @@ public class PlayerAnimator : MonoBehaviour
     /// </summary>
     public void HideWeaponVisuals()
     {
+        // This is a hard reset operation. Its callers cancel shield ownership
+        // explicitly through ResetForRespawn; hiding a weapon must not silently
+        // cancel an unrelated animation owned by another system.
         Transform[] all = GetComponentsInChildren<Transform>(true);
         for (int i = 0; i < all.Length; i++)
         {
@@ -215,6 +224,10 @@ public class PlayerAnimator : MonoBehaviour
 
     private void Update()
     {
+        // ACE writes the archived parameters and state directly. Gameplay
+        // animation updates must not fight that snapshot.
+        if (ReplayManager.IsPlaying) return;
+
         // Crash has no outgoing transition in Love.controller. Even if the
         // stasis coroutine was cancelled or the death-scene path interrupted,
         // the pose must always hand control back once its clip has played.
@@ -344,12 +357,19 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>
     /// Counts quiet gameplay time and drives the LongIdle1Start -> LongIdle1 ->
     /// LongIdle1End chain. Once the chain starts the character's layout is gated
-    /// in PlayerInput, so the first control press can only play the exit clip;
-    /// normal movement returns after that clip has finished.
+    /// in PlayerInput, so the first non-shield control press can only play the
+    /// exit clip. RMB is an explicit shield interrupt; normal movement returns
+    /// after that clip has finished.
     /// </summary>
     private void UpdateLongIdle()
     {
-        if (body == null || !HasController) return;
+        // The death walk is a scripted locomotion sequence, not a quiet gameplay
+        // idle. Never start or continue LongIdle there (or during ACE playback).
+        if (ReplayManager.IsPlaying || DeathRunMode.Active || body == null || !HasController)
+        {
+            if (DeathRunMode.Active && longIdlePhase != LongIdlePhase.None) CancelLongIdle();
+            return;
+        }
 
         // Pause, photo mode and parry all stop time. The chain simply holds its
         // current frame and continues when time resumes.
@@ -430,15 +450,16 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Gameplay conditions that allow the long idle to keep playing.</summary>
     private bool CanStayInLongIdle()
     {
-        if (body == null || !HasController) return false;
+        if (DeathRunMode.Active || ReplayManager.IsPlaying || body == null || !HasController) return false;
         if (PlayerInput.StasisLocked || body.frozen) return false;
         if (!body.gameObject.activeInHierarchy || !body.groundedNow) return false;
         if (body.IsCrouched || body.dashing) return false;
         if (body.scriptedMove || body.dialogueControl || body.tongueFrozen) return false;
         if (body.attackMoveLock > 0f || body.attackFacingLock > 0f) return false;
         if (dialLock || interactLock || attackAnimLock > 0f || hammerFallLock) return false;
-        if (PlayerShield.IsShieldHeld || PlayerShield.IsParrying || PlayerShield.WorldFrozen ||
-            ShieldOwnsAnimation) return false;
+        // ShieldOwnsAnimation is body-specific; WorldFrozen still stops every
+        // character during a parry. A Love shield must not idle-lock Blu/Rose.
+        if (ShieldOwnsAnimation || PlayerShield.WorldFrozen) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
 
         if (inventory == null) inventory = FindAnyObjectByType<PlayerInventory>();
@@ -472,7 +493,8 @@ public class PlayerAnimator : MonoBehaviour
         longIdlePhaseTimer = Mathf.Max(0.01f, ClipLength(longIdleStartState));
 
         // Claim the layout before the first frame of the start clip, so the wake
-        // up press can never leak into jump/dash/attack/shield in the same frame.
+        // up press cannot leak into jump/dash/attack in the same frame. Shield
+        // is handled separately as an explicit LongIdle interrupt.
         PlayerInput.SetLongIdleInputBlocked(layout, true);
         PlayLongIdleState(longIdleStartState);
     }
@@ -540,6 +562,7 @@ public class PlayerAnimator : MonoBehaviour
 
     private float PlayTransitionState(string stateName, string sfx, float fallbackDuration)
     {
+        if (ReplayManager.IsPlaying || ShieldOwnsAnimation) return 0f;
         float length = ClipLength(stateName);
         if (length <= 0.001f) length = Mathf.Max(0.1f, fallbackDuration);
 
@@ -565,7 +588,7 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Hands a merged body back to the locomotion state machine.</summary>
     public void EndMergePose()
     {
-        if (!HasController) return;
+        if (ReplayManager.IsPlaying || !HasController || ShieldOwnsAnimation) return;
         ReplayManager.RecordActorAction(this, "AnimationState", "Idle");
         AnimatorSafety.PlayIdle(animator);
     }
@@ -577,7 +600,11 @@ public class PlayerAnimator : MonoBehaviour
     /// </summary>
     public float PlayCrash()
     {
-        if (!HasController) return 0f;
+        if (ReplayManager.IsPlaying || !HasController) return 0f;
+        // Breaking the spawn crystal is a forced scene ownership transfer, not
+        // a weapon request. Release a shield before playing Crash.
+        if (ShieldOwnsAnimation && body != null && PlayerShield.Instance != null)
+            PlayerShield.Instance.CancelForCharacter(body);
 
         float length = Mathf.Max(0.1f, ClipLength("Crash"));
         crashTimer = length;
@@ -595,7 +622,8 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Fires an attack animation: Sword, HammerAttack, Frisbee, Acid, Scythe or Knife.</summary>
     public void PlayAttack(string trigger, float lockDuration = 0f)
     {
-        if (string.IsNullOrWhiteSpace(trigger) || dialLock || healLock || attackAnimLock > 0f || ShieldOwnsAnimation) return;
+        if (ReplayManager.IsPlaying || string.IsNullOrWhiteSpace(trigger) ||
+            dialLock || healLock || attackAnimLock > 0f || ShieldOwnsAnimation) return;
         if (lockDuration > 0f) LockAnimationFor(lockDuration);
         SetTriggerSafe(trigger);
     }
@@ -605,7 +633,8 @@ public class PlayerAnimator : MonoBehaviour
     {
         // Ignored presses must not keep refreshing the movement lock while a
         // previous swing is still playing or dialogue owns the input.
-        if (dialLock || healLock || attackAnimLock > 0f || ShieldOwnsAnimation) return;
+        if (ReplayManager.IsPlaying || dialLock || healLock || attackAnimLock > 0f ||
+            ShieldOwnsAnimation) return;
 
         string trigger = SwordTriggerFor(direction);
 
@@ -641,7 +670,18 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Plays an existing state directly, so hammer stages keep their requested order.</summary>
     public void PlayStateNow(string stateName)
     {
-        if (string.IsNullOrWhiteSpace(stateName) || !HasController || ShieldOwnsAnimation) return;
+        if (ReplayManager.IsPlaying || string.IsNullOrWhiteSpace(stateName) || !HasController) return;
+        if (ShieldOwnsAnimation)
+        {
+            // Ordinary weapon/hammer requests may not cut a shield. A scripted
+            // route, frog capture or death sequence is an explicit ownership
+            // transfer instead: cancel the shield once, then play that state.
+            bool scriptedOwnership = DeathRunMode.Active || body != null &&
+                (body.scriptedMove || body.tongueFrozen);
+            if (!scriptedOwnership) return;
+            if (body != null && PlayerShield.Instance != null)
+                PlayerShield.Instance.CancelForCharacter(body);
+        }
         // Clear movement triggers and stale one-shots so an AnyState Land/Jump
         // transition cannot cut in between the direct states.
         ReplayManager.RecordActorAction(this, "AnimationState", stateName);
@@ -656,7 +696,7 @@ public class PlayerAnimator : MonoBehaviour
     /// </summary>
     public void PlayHealStart()
     {
-        if (!HasController) return;
+        if (ReplayManager.IsPlaying || !HasController || ShieldOwnsAnimation) return;
         healLock = true;
         healEndTimer = 0f;
 
@@ -669,6 +709,16 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Ends the heal chain with the authored HealEnd one-shot.</summary>
     public void PlayHealEnd()
     {
+        if (ReplayManager.IsPlaying) return;
+        if (ShieldOwnsAnimation)
+        {
+            // A shield took ownership while the heal was ending. Do not leave a
+            // stale heal lock that would restart Heal after the shield exits.
+            healLock = false;
+            healLoopTimer = 0f;
+            healEndTimer = 0f;
+            return;
+        }
         healLoopTimer = 0f;
         if (!HasController)
         {
@@ -689,6 +739,7 @@ public class PlayerAnimator : MonoBehaviour
 
     private void TickHealLoop()
     {
+        if (ShieldOwnsAnimation) return;
         if (healEndTimer > 0f)
         {
             healEndTimer -= Time.deltaTime;
@@ -716,7 +767,8 @@ public class PlayerAnimator : MonoBehaviour
     /// </summary>
     public bool PlayStunned()
     {
-        if (!HasController || ClipLength("MechaLoveStanned") <= 0f) return false;
+        if (ReplayManager.IsPlaying || !HasController || ShieldOwnsAnimation ||
+            ClipLength("MechaLoveStanned") <= 0f) return false;
 
         // A leftover Land/Jump/Sword trigger must not be able to fire from the
         // stun loop while the boss is helpless.
@@ -730,7 +782,7 @@ public class PlayerAnimator : MonoBehaviour
     public void EndStunned()
     {
         stunLock = false;
-        if (!HasController) return;
+        if (ReplayManager.IsPlaying || !HasController || ShieldOwnsAnimation) return;
         AnimatorSafety.PlayIdle(animator);
     }
 
@@ -742,7 +794,15 @@ public class PlayerAnimator : MonoBehaviour
     /// </summary>
     public void SetCutsceneLocomotion(float planarSpeed, bool grounded, float verticalSpeed)
     {
-        if (!HasController) return;
+        if (ReplayManager.IsPlaying || !HasController) return;
+        if (ShieldOwnsAnimation)
+        {
+            bool scriptedOwnership = DeathRunMode.Active || body != null &&
+                (body.scriptedMove || body.tongueFrozen);
+            if (!scriptedOwnership) return;
+            if (body != null && PlayerShield.Instance != null)
+                PlayerShield.Instance.CancelForCharacter(body);
+        }
 
         SetBool(groundParam, grounded);
         SetFloat(speedParam, Mathf.Abs(planarSpeed));
@@ -757,12 +817,14 @@ public class PlayerAnimator : MonoBehaviour
 
     public void PlayHammerStart()
     {
+        if (ReplayManager.IsPlaying || ShieldOwnsAnimation) return;
         hammerFallLock = false;
         PlayStateNow("HammerStart");
     }
 
     public void PlayHammerFalling()
     {
+        if (ReplayManager.IsPlaying || ShieldOwnsAnimation) return;
         hammerFallLock = true;
         PlayStateNow("HammerFly");
     }
@@ -770,22 +832,25 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Released by WeaponBehaviour only after the hammer fall has stopped.</summary>
     public void ReleaseHammerFall() => hammerFallLock = false;
 
-    public void CancelHammerFall()
+    public void CancelHammerFall() => hammerFallLock = false;
+
+    /// <summary>Leaves a cancelled hammer chain at the authored idle pose.</summary>
+    public void EndHammerPose()
     {
         hammerFallLock = false;
-        attackAnimLock = 0f;
-        stunLock = false;
-        healLock = false;
-        if (HasController) AnimatorSafety.PlayIdle(animator);
+        // CancelForShield only clears the weapon request; the shield owns the
+        // pose now and must not be overwritten by a generic Idle reset. An
+        // inactive body will be reset explicitly when it becomes active again.
+        if (ReplayManager.IsPlaying || !HasController || ShieldOwnsAnimation ||
+            (body != null && !body.gameObject.activeInHierarchy)) return;
+        AnimatorSafety.PlayIdle(animator);
     }
-
-    /// <summary>Always leaves the hammer chain at the authored idle pose.</summary>
-    public void EndHammerPose() => CancelHammerFall();
 
     public void PlayHammerAttack()
     {
-        // Hard guard: an early HammerAttack can never replace HammerFalling.
-        if (hammerFallLock) return;
+        // Hard guard: an early HammerAttack can never replace HammerFalling,
+        // and a shield-owned pose cannot be replaced by a late hammer request.
+        if (ReplayManager.IsPlaying || ShieldOwnsAnimation || hammerFallLock) return;
         PlayStateNow("HammerAttack");
     }
 
@@ -840,17 +905,17 @@ public class PlayerAnimator : MonoBehaviour
 
     private void SetBool(string param, bool value)
     {
-        if (HasController) AnimatorSafety.SetBool(animator, param, value);
+        if (!ReplayManager.IsPlaying && HasController) AnimatorSafety.SetBool(animator, param, value);
     }
 
     private void SetFloat(string param, float value)
     {
-        if (HasController) AnimatorSafety.SetFloat(animator, param, value);
+        if (!ReplayManager.IsPlaying && HasController) AnimatorSafety.SetFloat(animator, param, value);
     }
 
     private void SetTriggerSafe(string param)
     {
-        if (!HasController || ShieldOwnsAnimation) return;
+        if (ReplayManager.IsPlaying || !HasController || ShieldOwnsAnimation) return;
         ReplayManager.RecordActorAction(this, "AnimationTrigger", param);
         // Do not let landing, jumping or a weapon action erase a shield action
         // queued in the same frame on the shared Love controller.

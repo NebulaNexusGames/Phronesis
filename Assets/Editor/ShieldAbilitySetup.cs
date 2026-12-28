@@ -75,16 +75,25 @@ internal static class ShieldAbilitySetup
             EnsureAnyStateTrigger(machine, target, triggerNames[i]);
         }
         ConfigureShieldTransitions(machine, states);
+        ConfigureOrdinaryStateTransitions(machine, states);
         EnsureShieldWalkBlend(controller, states[1]);
 
-        EnsureExitTransition(states[0], shieldState, "ShieldHeld", 0.9f, true);
+        // One-shot clips use their authored full length. Start can fall back to
+        // ShieldEnd if RMB is released before the raise has finished.
+        EnsureExitTransition(states[0], shieldState, "ShieldHeld", 1f, true);
+        EnsureExitTransition(states[0], states[2], "ShieldHeld", 1f, false);
         // Let ShieldEnd finish its authored lowering/visibility curve before
-        // blending to Idle, which also hides the shield.
+        // blending to Idle, which also hides the shield. A parry follows the
+        // same recovery path when RMB was released during the freeze.
         EnsureExitTransition(states[2], idle, null, 1f);
-        EnsureExitTransition(states[3], shieldState, "ShieldHeld", 0.8f, true);
-        EnsureExitTransition(states[3], idle, "ShieldHeld", 0.8f, false);
-        EnsureExitTransition(states[4], shieldState, "ShieldHeld", 0.8f, true);
-        EnsureExitTransition(states[4], idle, "ShieldHeld", 0.8f, false);
+        // Older setup versions returned a released parry straight to Idle.
+        // Remove that competing exit before installing the ShieldEnd recovery.
+        RemoveExitTransition(states[3], idle);
+        RemoveExitTransition(states[4], idle);
+        EnsureExitTransition(states[3], shieldState, "ShieldHeld", 1f, true);
+        EnsureExitTransition(states[3], states[2], "ShieldHeld", 1f, false);
+        EnsureExitTransition(states[4], shieldState, "ShieldHeld", 1f, true);
+        EnsureExitTransition(states[4], states[2], "ShieldHeld", 1f, false);
 
         EditorUtility.SetDirty(machine);
         EditorUtility.SetDirty(controller);
@@ -136,6 +145,19 @@ internal static class ShieldAbilitySetup
                 "Missing AnyState trigger transition to: " + triggers[i]);
         }
 
+        AnimatorState start = FindState(machine, "ShieldStart");
+        AnimatorState hold = FindState(machine, "ShieldHold");
+        AnimatorState end = FindState(machine, "ShieldEnd");
+        AnimatorState parry = FindState(machine, "ShieldParry");
+        AnimatorState perfectParry = FindState(machine, "ShieldPerfectParry");
+        Require(HasExitTransition(start, hold, "ShieldHeld", AnimatorConditionMode.If),
+            "ShieldStart must finish into ShieldHold while RMB is held.");
+        Require(HasExitTransition(start, end, "ShieldHeld", AnimatorConditionMode.IfNot),
+            "ShieldStart needs a release fallback into ShieldEnd.");
+        Require(HasExitTransition(parry, end, "ShieldHeld", AnimatorConditionMode.IfNot) &&
+                HasExitTransition(perfectParry, end, "ShieldHeld", AnimatorConditionMode.IfNot),
+            "A released parry must recover through ShieldEnd, not skip it.");
+
         AnimatorStateTransition[] anyState = machine.anyStateTransitions;
         for (int i = 0; i < anyState.Length; i++)
         {
@@ -162,6 +184,18 @@ internal static class ShieldAbilitySetup
                 Require(HasCondition(anyState[i], "ShieldAnimating", AnimatorConditionMode.IfNot),
                     "Ordinary AnyState transition can interrupt a shield clip.");
             }
+        }
+
+        ChildAnimatorState[] ordinaryStates = machine.states;
+        for (int i = 0; i < ordinaryStates.Length; i++)
+        {
+            AnimatorState state = ordinaryStates[i].state;
+            if (state == null || state == start || state == hold || state == end ||
+                state == parry || state == perfectParry) continue;
+            AnimatorStateTransition[] transitions = state.transitions;
+            for (int j = 0; j < transitions.Length; j++)
+                Require(HasCondition(transitions[j], "ShieldAnimating", AnimatorConditionMode.IfNot),
+                    "Ordinary state transition can interrupt a shield clip: " + state.name);
         }
 
         Require(typeof(DummyProjectile).GetField("parryType") != null,
@@ -315,6 +349,13 @@ internal static class ShieldAbilitySetup
             transition = machine.AddAnyStateTransition(target);
             transition.AddCondition(AnimatorConditionMode.If, 0f, trigger);
         }
+        // Shield entry transitions must remain able to interrupt an ordinary
+        // action. Remove only a stale ownership guard; keep the trigger itself.
+        List<AnimatorCondition> conditions = new List<AnimatorCondition>();
+        AnimatorCondition[] existing = transition.conditions;
+        for (int i = 0; i < existing.Length; i++)
+            if (existing[i].parameter != "ShieldAnimating") conditions.Add(existing[i]);
+        transition.conditions = conditions.ToArray();
         transition.hasExitTime = false;
         transition.duration = 0.05f;
         // A trigger is consumed by the transition. Allowing AnyState to re-enter
@@ -333,6 +374,19 @@ internal static class ShieldAbilitySetup
         return -1;
     }
 
+    private static int ShieldTransitionPriority(AnimatorStateTransition transition,
+        AnimatorState[] states)
+    {
+        string[] triggerNames = { "ShieldStart", "ShieldEnd", "ShieldParry", "ShieldPerfectParry" };
+        // states is Start, Hold, End, Parry, PerfectParry. Hold has no trigger.
+        int[] stateIndices = { 0, 2, 3, 4 };
+        for (int i = 0; i < triggerNames.Length; i++)
+            if (transition.destinationState == states[stateIndices[i]] &&
+                HasCondition(transition, triggerNames[i], AnimatorConditionMode.If))
+                return ShieldPriority(states[stateIndices[i]], states);
+        return -1;
+    }
+
     private static void ConfigureShieldTransitions(AnimatorStateMachine machine, AnimatorState[] states)
     {
         AnimatorStateTransition[] source = machine.anyStateTransitions;
@@ -340,7 +394,7 @@ internal static class ShieldAbilitySetup
         List<AnimatorStateTransition> ordinary = new List<AnimatorStateTransition>();
         for (int i = 0; i < source.Length; i++)
         {
-            if (ShieldPriority(source[i].destinationState, states) >= 0)
+            if (ShieldTransitionPriority(source[i], states) >= 0)
             {
                 shield.Add(source[i]);
                 continue;
@@ -358,6 +412,23 @@ internal static class ShieldAbilitySetup
         ordered.AddRange(shield);
         ordered.AddRange(ordinary);
         machine.anyStateTransitions = ordered.ToArray();
+    }
+
+    private static void ConfigureOrdinaryStateTransitions(AnimatorStateMachine machine,
+        AnimatorState[] shieldStates)
+    {
+        ChildAnimatorState[] states = machine.states;
+        for (int i = 0; i < states.Length; i++)
+        {
+            AnimatorState state = states[i].state;
+            // Hold is a shield state too, even though it has no entry trigger.
+            // Its authored Hold -> End recovery must remain unguarded.
+            if (state == null || ShieldPriority(state, shieldStates) >= 0 ||
+                state == shieldStates[1]) continue;
+            AnimatorStateTransition[] transitions = state.transitions;
+            for (int j = 0; j < transitions.Length; j++)
+                EnsureCondition(transitions[j], "ShieldAnimating", AnimatorConditionMode.IfNot);
+        }
     }
 
     private static void EnsureCondition(AnimatorStateTransition transition, string parameter,
@@ -504,6 +575,16 @@ internal static class ShieldAbilitySetup
         machine.anyStateTransitions = kept.ToArray();
     }
 
+    private static void RemoveExitTransition(AnimatorState from, AnimatorState to)
+    {
+        if (from == null || to == null) return;
+        AnimatorStateTransition[] transitions = from.transitions;
+        List<AnimatorStateTransition> kept = new List<AnimatorStateTransition>(transitions.Length);
+        for (int i = 0; i < transitions.Length; i++)
+            if (transitions[i].destinationState != to) kept.Add(transitions[i]);
+        from.transitions = kept.ToArray();
+    }
+
     private static void EnsureExitTransition(AnimatorState from, AnimatorState to,
         string boolParameter, float exitTime, bool boolValue = true)
     {
@@ -533,6 +614,21 @@ internal static class ShieldAbilitySetup
             transition.AddCondition(boolValue ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot,
                 0f, boolParameter);
         }
+    }
+
+    private static bool HasExitTransition(AnimatorState from, AnimatorState to,
+        string parameter, AnimatorConditionMode mode)
+    {
+        if (from == null || to == null) return false;
+        AnimatorStateTransition[] transitions = from.transitions;
+        for (int i = 0; i < transitions.Length; i++)
+        {
+            AnimatorStateTransition transition = transitions[i];
+            if (transition.destinationState != to || !transition.hasExitTime ||
+                !Mathf.Approximately(transition.exitTime, 1f)) continue;
+            if (HasCondition(transition, parameter, mode)) return true;
+        }
+        return false;
     }
 
     private static bool HasCondition(AnimatorStateTransition transition, string parameter,
@@ -572,12 +668,16 @@ internal static class ShieldAbilitySetup
         PlayerShield shield = health.GetComponent<PlayerShield>();
         if (shield == null) shield = health.gameObject.AddComponent<PlayerShield>();
 
-        Animator animator = health.GetComponentInChildren<Animator>(true);
-        CharacterBody body = health.GetComponentInChildren<CharacterBody>(true);
-        Transform visual = health.transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
+        MergeController merge = health.GetComponent<MergeController>();
+        if (merge == null) merge = UnityEngine.Object.FindAnyObjectByType<MergeController>();
+        CharacterBody body = merge != null && merge.Love != null
+            ? merge.Love
+            : health.GetComponentInChildren<CharacterBody>(true);
+        Require(body != null, "Love CharacterBody is missing.");
+        Animator animator = body.GetComponentInChildren<Animator>(true);
+        Transform visual = body.transform.Find("Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
 
         Require(animator != null, "Love animator is missing.");
-        Require(body != null, "Love CharacterBody is missing.");
         Require(visual != null, "Shield model is missing from Love's weapon mount.");
 
         SerializedObject so = new SerializedObject(shield);
@@ -590,9 +690,8 @@ internal static class ShieldAbilitySetup
         so.FindProperty("endTrigger").stringValue = "ShieldEnd";
         so.FindProperty("parryTrigger").stringValue = "ShieldParry";
         so.FindProperty("perfectParryTrigger").stringValue = "ShieldPerfectParry";
-        so.FindProperty("parryWindow").floatValue = 0.45f;
-        so.FindProperty("parryReach").floatValue = 3.5f;
-        so.FindProperty("freezeDuration").floatValue = 1f;
+        // Keep the authored parry window/reach/freeze values. Reapplying the
+        // animation setup must not silently retune combat timing.
         so.ApplyModifiedPropertiesWithoutUndo();
         EditorUtility.SetDirty(shield);
 

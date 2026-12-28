@@ -25,18 +25,22 @@ public class PlayerShield : MonoBehaviour
 
     public static PlayerShield Instance { get; private set; }
 
-    /// <summary>True only while the world is actually stopped by a parry.</summary>
-    public static bool WorldFrozen => Instance != null && Instance.timeFrozen;
+    /// <summary>True only while the world is actually stopped by a live gameplay parry.</summary>
+    public static bool WorldFrozen => Instance != null && Instance.isActiveAndEnabled &&
+        !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.timeFrozen;
 
     /// <summary>True while RMB holds the shield up. Combat reads this to block attacks.</summary>
-    public static bool IsShieldHeld => Instance != null && Instance.held;
+    public static bool IsShieldHeld => Instance != null && Instance.isActiveAndEnabled &&
+        !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.held;
 
     /// <summary>True for the whole parry (freeze + camera pullback), not only while time is stopped.</summary>
-    public static bool IsParrying => Instance != null && (Instance.parrying || Instance.timeFrozen);
+    public static bool IsParrying => Instance != null && Instance.isActiveAndEnabled &&
+        !ReplayManager.IsPlaying && !DeathRunMode.Active && (Instance.parrying || Instance.timeFrozen);
 
     /// <summary>True while a shield clip owns Love's animation, including its release tail.</summary>
     public bool IsAnimationActive => held || parrying || timeFrozen || animationLock > 0f ||
-        !string.IsNullOrEmpty(pendingShieldTrigger) || ShieldStateOwnsAnimation();
+        hideShieldAfterAnimation || !string.IsNullOrEmpty(pendingShieldTrigger) ||
+        ShieldStateOwnsAnimation();
 
     /// <summary>True when this shield belongs to the supplied character.</summary>
     public bool Controls(CharacterBody character) => body != null && body == character;
@@ -44,8 +48,10 @@ public class PlayerShield : MonoBehaviour
     /// <summary>Shield animation state for one body, without affecting the boss's shared controller.</summary>
     public static bool IsAnimationActiveFor(CharacterBody character)
     {
+        if (character == null || DeathRunMode.Active || ReplayManager.IsPlaying) return false;
         PlayerShield instance = Instance;
-        return instance != null && instance.Controls(character) && instance.IsAnimationActive;
+        return instance != null && instance.isActiveAndEnabled &&
+               instance.Controls(character) && instance.IsAnimationActive;
     }
 
     /// <summary>
@@ -60,8 +66,10 @@ public class PlayerShield : MonoBehaviour
     /// <summary>Rooting one-shot shield clip state for one body.</summary>
     public static bool IsActionClipActiveFor(CharacterBody character)
     {
+        if (character == null || DeathRunMode.Active || ReplayManager.IsPlaying) return false;
         PlayerShield instance = Instance;
-        return instance != null && instance.Controls(character) && instance.IsActionClipActive;
+        return instance != null && instance.isActiveAndEnabled &&
+               instance.Controls(character) && instance.IsActionClipActive;
     }
 
     /// <summary>
@@ -119,6 +127,8 @@ public class PlayerShield : MonoBehaviour
     private float savedTimeScale = 1f;
     private bool parryOwnsTimeScale;
     private float savedFov = -1f;
+    private Camera parryCamera;
+    private bool replayExitPending;
 
     /// <summary>
     /// The parry runs on unscaled time so it can freeze gameplay, but the pause
@@ -130,27 +140,46 @@ public class PlayerShield : MonoBehaviour
     private void Awake()
     {
         Instance = this;
-        if (animator == null) animator = GetComponentInChildren<Animator>(true);
-        if (body == null) body = GetComponentInChildren<CharacterBody>(true);
-        if (health == null) health = GetComponent<PlayerHealth>();
+        ResolveReferences();
+    }
+
+    private void ResolveReferences()
+    {
         if (merge == null) merge = GetComponent<MergeController>();
         if (merge == null) merge = FindAnyObjectByType<MergeController>();
+        // MergeController knows which body is Love. Do not accidentally bind the
+        // shield to Blu/Rose when a scene did not serialize this reference.
+        if (body == null && merge != null) body = merge.Love;
+        if (body == null) body = GetComponentInChildren<CharacterBody>(true);
+        if (animator == null && body != null)
+            animator = body.GetComponentInChildren<Animator>(true);
+        if (animator == null) animator = GetComponentInChildren<Animator>(true);
+        if (health == null) health = GetComponent<PlayerHealth>();
         if (shieldVisual == null)
-            shieldVisual = transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
+        {
+            Transform loveRoot = body != null ? body.transform : transform.Find("Love");
+            if (loveRoot != null)
+                shieldVisual = loveRoot.Find("Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
+            if (shieldVisual == null)
+                shieldVisual = transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
+        }
     }
 
     private void OnEnable()
     {
-        if (animator == null) animator = GetComponentInChildren<Animator>(true);
-        if (body == null) body = GetComponentInChildren<CharacterBody>(true);
-        if (health == null) health = GetComponent<PlayerHealth>();
-        if (merge == null) merge = GetComponent<MergeController>();
-        if (merge == null) merge = FindAnyObjectByType<MergeController>();
-        if (shieldVisual == null)
-            shieldVisual = transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
+        ResolveReferences();
+        // ACE applies the archived pose while gameplay scripts are still
+        // disabled. Re-enabling a script must not overwrite that pose with Idle.
+        // The first later Update reconciles a shield that was left in the archive.
+        if (ReplayManager.IsPlaying)
+        {
+            replayExitPending = true;
+            return;
+        }
 
-        // Leaving replay (Record.ManageScripts(true)) or re-enabling the
-        // component must not inherit a frozen parry or a raised shield pose.
+        // A normal re-enable must not inherit a frozen parry or a raised shield
+        // pose. ACE restores scripts while IsPlaying is still true; that path
+        // returns above and ReconcileReplayExit handles the archived pose later.
         if (parryRoutine != null)
         {
             StopCoroutine(parryRoutine);
@@ -169,17 +198,65 @@ public class PlayerShield : MonoBehaviour
         parryOwnsTimeScale = false;
         hasSavedAnimatorState = false;
         savedFov = -1f;
+        parryCamera = null;
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
         if (animator != null)
         {
             ResetShieldTriggers();
-            AnimatorSafety.SetBool(animator, heldParameter, false);
-            AnimatorSafety.SetBool(animator, AnimationParameter, false);
+            SetShieldParameter(heldParameter, false);
+            SetShieldParameter(AnimationParameter, false);
+            // OnEnable is a normal scene/reset boundary, not a per-frame recovery
+            // hack. Leave no stale shield pose behind; the next real RMB press
+            // will author Start again. ACE returned above, so this cannot
+            // overwrite an archived final pose.
+            try
+            {
+                if (animator.isInitialized && animator.runtimeAnimatorController != null)
+                    animator.Play("Idle", 0, 0f);
+            }
+            catch (UnityException) { }
         }
     }
 
     private void OnDisable()
     {
+        // ACE restores scripts before it clears IsPlaying. Remember the handoff
+        // so the first gameplay Update can recover an archived shield pose.
+        if (ReplayManager.IsPlaying) replayExitPending = true;
+        CancelShieldRuntime(force: true);
+    }
+
+    /// <summary>Cancels this shield's input and animation ownership for a respawn or split.</summary>
+    public void CancelForCharacter(CharacterBody character)
+    {
+        // ACE owns the archived pose and all runtime writes during playback.
+        if (ReplayManager.IsPlaying || !Controls(character)) return;
+        CancelShieldRuntime(force: true);
+        ResetShieldPose();
+    }
+
+    /// <summary>Returns a hard-reset body to Idle without advancing the Animator manually.</summary>
+    private void ResetShieldPose()
+    {
+        if (ReplayManager.IsPlaying || !isActiveAndEnabled || animator == null ||
+            !animator.gameObject.activeInHierarchy || !animator.isInitialized ||
+            animator.runtimeAnimatorController == null) return;
+        ResetShieldTriggers();
+        SetShieldParameter(heldParameter, false);
+        SetShieldParameter(AnimationParameter, false);
+        try { animator.Play("Idle", 0, 0f); }
+        catch (UnityException) { }
+    }
+
+    private bool HasShieldRuntime => held || parrying || timeFrozen || animationLock > 0f ||
+        hideShieldAfterAnimation || !string.IsNullOrEmpty(pendingShieldTrigger) ||
+        parryRoutine != null || parryOwnsTimeScale || parryTimer > 0f ||
+        ShieldStateOwnsAnimation();
+
+    private void CancelShieldRuntime(bool force = false)
+    {
+        if (!force && !HasShieldRuntime) return;
+        bool replaying = ReplayManager.IsPlaying;
         bool parryActive = parrying || timeFrozen;
 
         if (parryRoutine != null)
@@ -192,14 +269,16 @@ public class PlayerShield : MonoBehaviour
         {
             // Never un-freeze the world while a menu or replay still owns the
             // freeze; otherwise hand back the exact scale this parry captured.
-            if (!GameFlow.Paused && !GameFlow.PhotoMode && !ReplayManager.IsPlaying)
+            if (!replaying && !GameFlow.Paused && !GameFlow.PhotoMode)
                 Time.timeScale = savedTimeScale > 0f ? savedTimeScale : 1f;
             timeFrozen = false;
         }
         parryOwnsTimeScale = false;
 
         // Only a parry changes the animator; restore every setting it saved so
-        // disabling mid-parry cannot leave an UnscaledTime/zero-speed rig.
+        // disabling mid-parry cannot leave an UnscaledTime/zero-speed rig. ACE
+        // disables scripts before snapshotting Animator settings, so this handoff
+        // must restore the pre-parry values even though playback has started.
         if (parryActive && hasSavedAnimatorState && animator != null)
         {
             try
@@ -217,8 +296,14 @@ public class PlayerShield : MonoBehaviour
         }
         hasSavedAnimatorState = false;
 
-        ParryWorldDimmer.Restore();
-        RestoreCameraZoom();
+        // A parry started before replay must not leave its world dimmer or
+        // camera zoom active underneath ACE's replay camera. Restore those
+        // gameplay effects; ACE still owns Time.timeScale and the replay pose.
+        if (parryActive || ParryWorldDimmer.IsApplied || savedFov > 0f || parryCamera != null)
+        {
+            ParryWorldDimmer.Restore();
+            RestoreCameraZoom(restoreDuringReplay: replaying);
+        }
         parrying = false;
         held = false;
         animationLock = 0f;
@@ -231,16 +316,14 @@ public class PlayerShield : MonoBehaviour
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
         if (animator != null)
         {
-            // Do not re-enable or rebind a rig while this component is being
-            // disabled (for example, during the death scene).
+            // Clear only this component's parameters. This does not enable,
+            // rebind, or manually advance the Animator; ACE will apply the
+            // archived parameters immediately after disabling gameplay scripts.
             try
             {
                 if (animator.isInitialized)
                 {
-                    animator.ResetTrigger(startTrigger);
-                    animator.ResetTrigger(endTrigger);
-                    animator.ResetTrigger(parryTrigger);
-                    animator.ResetTrigger(perfectParryTrigger);
+                    ResetShieldTriggers();
                     animator.SetBool(heldParameter, false);
                     animator.SetBool(AnimationParameter, false);
                 }
@@ -251,58 +334,54 @@ public class PlayerShield : MonoBehaviour
 
     private void Update()
     {
+        // ACE owns input, time and Animator state during playback. OnDisable
+        // performs the gameplay-effect cleanup on replay entry; Update must not
+        // write a live shield trigger over an archived frame.
+        if (ReplayManager.IsPlaying) return;
+        // Pause and photo mode hold the current stance and parry frame. Raw
+        // input queries must not turn into a release while the game is suspended.
+        if (Suspended) return;
+        if (replayExitPending)
+        {
+            replayExitPending = false;
+            ReconcileReplayExit();
+            return;
+        }
+
+        // These systems explicitly own the body now. Cancel the shield instead
+        // of starting an End clip that would keep blocking their route/animation.
+        if (DeathRunMode.Active ||
+            (merge != null && (!merge.IsMerged || merge.IsTransitioning)) ||
+            (body != null && (body.frozen || body.scriptedMove || body.tongueFrozen)))
+        {
+            if (HasShieldRuntime)
+            {
+                bool hardBodyReset = body != null &&
+                    (DeathRunMode.Active || body.frozen || body.scriptedMove || body.tongueFrozen ||
+                     (merge != null && !merge.IsMerged));
+                if (hardBodyReset) CancelForCharacter(body);
+                else CancelShieldRuntime();
+            }
+            return;
+        }
+
         RetryShieldAnimation();
         TickAnimationLock();
-        if (parrying) return;
-
-        if (DeathRunMode.Active)
+        if (parrying)
         {
-            if (held) EndHold();
-            held = false;
-            parryTimer = 0f;
-            armedThisPress.Clear();
-            return;
-        }
-
-        // The shield belongs to the merged Love form. While split, Rose and Blu
-        // have neither a shield nor a weapon, so RMB must do nothing for them.
-        if (merge != null && !merge.IsMerged)
-        {
-            if (held) EndHold();
-            held = false;
-            parryTimer = 0f;
-            armedThisPress.Clear();
-            return;
-        }
-
-        if (body != null && body.scriptedMove)
-        {
-            if (held) EndHold();
-            held = false;
-            parryTimer = 0f;
-            armedThisPress.Clear();
-            return;
-        }
-
-        // The crystal frog's tongue owns the body: the captured character cannot
-        // raise a shield or parry until it is released.
-        if (body != null && body.tongueFrozen)
-        {
-            if (held) EndHold();
-            held = false;
-            parryTimer = 0f;
-            armedThisPress.Clear();
-            return;
-        }
-
-        // Merge/UnMerge own the whole Love pose for a couple of seconds. Raising
-        // the shield would cut the authored clip through an AnyState transition.
-        if (merge != null && merge.IsTransitioning)
-        {
-            if (held) EndHold();
-            held = false;
-            parryTimer = 0f;
-            armedThisPress.Clear();
+            // The parry clip owns the pose, but RMB can still be released during
+            // the freeze. Update ShieldHeld without interrupting that clip; its
+            // authored exit will then choose Hold or ShieldEnd correctly.
+            if (!Suspended && !ReplayManager.IsPlaying)
+            {
+                bool parryHeld = PlayerInput.ShieldHeld();
+                if (DialogueUI.IsDialogueBlockingInput) parryHeld = false;
+                if (parryHeld != held)
+                {
+                    held = parryHeld;
+                    SetShieldParameter(heldParameter, held);
+                }
+            }
             return;
         }
 
@@ -344,13 +423,65 @@ public class PlayerShield : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Rebuilds only the shield runtime state after ACE restores gameplay.
+    /// Ordinary archived poses are left alone; a shield pose is given its normal
+    /// release path so ShieldHold cannot loop forever with cleared input state.
+    /// </summary>
+    private void ReconcileReplayExit()
+    {
+        if (ReplayManager.IsPlaying || DeathRunMode.Active) return;
+
+        bool archivedHeld = false;
+        if (animator != null && animator.isInitialized)
+        {
+            try { archivedHeld = animator.GetBool(heldParameter); }
+            catch (UnityException) { }
+        }
+
+        bool shieldPose = ShieldStateOwnsAnimation();
+        held = false;
+        parryTimer = 0f;
+        armedThisPress.Clear();
+        pendingProjectile = null;
+        pendingPerfect = false;
+
+        if (archivedHeld || shieldPose)
+        {
+            // EndHold also sets the release bool, queues ShieldEnd when the rig
+            // is not ready, and keeps the visual alive through that recovery.
+            EndHold();
+        }
+        else
+        {
+            animationLock = 0f;
+            hideShieldAfterAnimation = false;
+            pendingShieldTrigger = null;
+            SyncAnimationParameter();
+        }
+    }
+
+    private void SetShieldParameter(string parameterName, bool value)
+    {
+        if (animator == null) return;
+        try { animator.SetBool(parameterName, value); }
+        catch (UnityException) { }
+    }
+
     private void ResetShieldTriggers()
     {
-        if (animator == null || !AnimatorSafety.EnsureReady(animator)) return;
-        AnimatorSafety.ResetTrigger(animator, startTrigger);
-        AnimatorSafety.ResetTrigger(animator, endTrigger);
-        AnimatorSafety.ResetTrigger(animator, parryTrigger);
-        AnimatorSafety.ResetTrigger(animator, perfectParryTrigger);
+        if (animator == null || !animator.isInitialized) return;
+        try
+        {
+            // Only the four shield triggers belong to this component. Resetting
+            // every trigger here would erase a jump or attack requested on the
+            // same frame and make the two systems fight over one Animator.
+            animator.ResetTrigger(startTrigger);
+            animator.ResetTrigger(endTrigger);
+            animator.ResetTrigger(parryTrigger);
+            animator.ResetTrigger(perfectParryTrigger);
+        }
+        catch (UnityException) { }
     }
 
     private void RetryShieldAnimation()
@@ -363,25 +494,21 @@ public class PlayerShield : MonoBehaviour
         if (string.IsNullOrEmpty(pendingShieldTrigger) || Suspended || ReplayManager.IsPlaying)
             return;
 
-        string trigger = pendingShieldTrigger;
-        // A failed first attempt must not leave the shield held without its
-        // animation. Keep the request pending while Unity performs its normal
-        // Animator initialization, then issue it without another Rebind.
-        if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
-        PlayShieldAnimation(trigger);
+        // Retry on a later normal frame. In particular, do not call Update(0f)
+        // or Rebind here: either can evaluate the shared controller out of step
+        // with physics and with the parry's unscaled-time sequence.
+        PlayShieldAnimation(pendingShieldTrigger);
     }
 
     private bool ShieldStateOwnsAnimation()
     {
-        if (DeathRunMode.Active || ReplayManager.IsPlaying) return false;
-        if (!held && !parrying && !timeFrozen && animationLock <= 0f &&
-            string.IsNullOrEmpty(pendingShieldTrigger) && !hideShieldAfterAnimation) return false;
+        if (!isActiveAndEnabled || DeathRunMode.Active || ReplayManager.IsPlaying) return false;
         if (animator == null || !animator.enabled || !animator.isInitialized) return false;
         try
         {
-            // The lock is a fallback for a missing state query. Keep ownership
-            // through the actual authored state and its outgoing blend instead
-            // of releasing it at the clip's nominal length.
+            // Keep ownership through the outgoing blend as well as through the
+            // current state. A nominal clip timer alone can release the lock one
+            // frame before Unity has finished the authored transition.
             for (int layer = 0; layer < animator.layerCount; layer++)
             {
                 if (IsShieldState(animator.GetCurrentAnimatorStateInfo(layer)) ||
@@ -407,8 +534,15 @@ public class PlayerShield : MonoBehaviour
     {
         if (DeathRunMode.Active) animationLock = 0f;
         else if (animationLock > 0f && !Suspended && !ReplayManager.IsPlaying)
-            animationLock = Mathf.Max(0f, animationLock - Time.unscaledDeltaTime);
-        SyncAnimationParameter();
+        {
+            // Match the clock that actually drives this Animator. A stasis or
+            // other scaled-time freeze must not expire the shield tail while
+            // the clip itself is frozen; a parry uses its unscaled clock.
+            bool unscaled = animator != null &&
+                animator.updateMode == AnimatorUpdateMode.UnscaledTime;
+            float dt = unscaled ? Time.unscaledDeltaTime : Time.deltaTime;
+            animationLock = Mathf.Max(0f, animationLock - dt);
+        }
 
         // ShieldEnd owns the shield's visibility curve. Keep the object alive
         // for the whole lowering clip; this is only a fallback for a missing or
@@ -420,21 +554,20 @@ public class PlayerShield : MonoBehaviour
             if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
             hideShieldAfterAnimation = false;
         }
+
+        // Clear the controller gate in the same update that releases ownership,
+        // so movement and ordinary transitions cannot observe a stale true bool.
+        SyncAnimationParameter();
     }
 
     private void SyncAnimationParameter()
     {
         if (animator == null || ReplayManager.IsPlaying || Suspended) return;
-        // The controller uses this per-Animator value to keep locomotion and
-        // weapon AnyState transitions from cutting the shield clip. Do not
-        // enable a rig from this per-frame synchronization; readiness is handled
-        // by AnimatorSafety when a shield action actually starts.
+        // This bool is the controller's ownership gate. It is written only as
+        // a parameter; the shield never enables, rebinds, or manually advances
+        // the Animator to make this value take effect.
         if (!animator.enabled || !animator.isInitialized) return;
-        try
-        {
-            animator.SetBool(AnimationParameter, !DeathRunMode.Active && IsAnimationActive);
-        }
-        catch (UnityException) { }
+        SetShieldParameter(AnimationParameter, !DeathRunMode.Active && IsAnimationActive);
     }
 
     private float ClipLength(string stateName)
@@ -448,59 +581,49 @@ public class PlayerShield : MonoBehaviour
 
     private bool PlayShieldAnimation(string triggerName)
     {
+        if (ReplayManager.IsPlaying || Suspended || DeathRunMode.Active)
+        {
+            pendingShieldTrigger = triggerName;
+            return false;
+        }
         if (animator == null)
         {
             pendingShieldTrigger = null;
             return false;
         }
-        if (animator.runtimeAnimatorController == null)
+        if (!animator.enabled || animator.runtimeAnimatorController == null || !animator.isInitialized)
         {
-            // The serialized controller can be restored after a scene/rig
-            // reload. Keep the action queued instead of dropping the input.
-            pendingShieldTrigger = triggerName;
-            return false;
-        }
-        if (!AnimatorSafety.EnsureReady(animator))
-        {
-            // Unity may need a frame before isInitialized becomes true. Keep
-            // the requested action and retry it from Update without rebinding.
-            pendingShieldTrigger = triggerName;
-            return false;
-        }
-        // ShieldHeld is required by ShieldStart -> ShieldHold and by the parry
-        // exits. If the first SetBool happened before initialization, retry it
-        // here as well; retrying only the trigger would leave Start on its last
-        // frame forever.
-        if (!AnimatorSafety.SetBool(animator, heldParameter, held))
-        {
+            // Unity initializes an active Animator on its own. Keep the request
+            // queued and retry on a later normal frame; never force a manual
+            // Animator evaluation, enable the rig, or rebind it from input code.
             pendingShieldTrigger = triggerName;
             return false;
         }
 
-        float length = ClipLength(triggerName);
-        animationLock = length > 0.01f ? length : 0.2f;
-        SyncAnimationParameter();
-
-        // Use the authored AnyState transitions. Besides preserving the replay
-        // trigger record, this gives the shield transition Unity's normal
-        // interruption priority instead of bypassing it with Animator.Play.
-        // Clear competing one-shots first so none can win the first evaluation.
-        AnimatorSafety.ResetTriggers(animator);
-        bool played = AnimatorSafety.SetTrigger(animator, triggerName, true,
-            resetOtherTriggers: false);
-        if (!played)
+        try
         {
-            // Keep the request queued: a readiness change or a transient
-            // Animator exception must not silently consume the player's input.
+            // ShieldHeld is the input side of the authored Start/Hold/End graph.
+            // Set it before the trigger so the very first evaluation sees the
+            // correct raise/release state.
+            animator.SetBool(heldParameter, held);
+            animator.SetBool(AnimationParameter, true);
+
+            // Clear only stale shield one-shots. Locomotion and weapon triggers
+            // are owned by PlayerAnimator and must not be reset here.
+            ResetShieldTriggers();
+            animator.SetTrigger(triggerName);
+
+            float length = ClipLength(triggerName);
+            animationLock = length > 0.01f ? length : 0.2f;
+            pendingShieldTrigger = null;
+            return true;
+        }
+        catch (UnityException)
+        {
             pendingShieldTrigger = triggerName;
             animationLock = 0f;
-            SyncAnimationParameter();
+            return false;
         }
-        else
-        {
-            pendingShieldTrigger = null;
-        }
-        return played;
     }
 
     private void BeginHold()
@@ -513,7 +636,6 @@ public class PlayerShield : MonoBehaviour
         {
             ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 1f);
             ReplayManager.RecordActorAction(this, "AnimationTrigger", startTrigger);
-            AnimatorSafety.SetBool(animator, heldParameter, true);
             PlayShieldAnimation(startTrigger);
         }
         hideShieldAfterAnimation = false;
@@ -530,7 +652,6 @@ public class PlayerShield : MonoBehaviour
         {
             ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 0f);
             ReplayManager.RecordActorAction(this, "AnimationTrigger", endTrigger);
-            AnimatorSafety.SetBool(animator, heldParameter, false);
             PlayShieldAnimation(endTrigger);
         }
         // Do not hide the shield here: ShieldEnd animates its lowering and
@@ -548,10 +669,11 @@ public class PlayerShield : MonoBehaviour
     /// </summary>
     public bool BlocksFrontal(Vector3 sourcePosition)
     {
+        if (!isActiveAndEnabled || ReplayManager.IsPlaying || DeathRunMode.Active) return false;
         if (!held && parryTimer <= 0f) return false;
         if (merge != null && !merge.IsMerged) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
-        if (body == null || body.tongueFrozen || body.scriptedMove) return false;
+        if (body == null || body.frozen || body.tongueFrozen || body.scriptedMove) return false;
 
         return true;
     }
@@ -565,9 +687,11 @@ public class PlayerShield : MonoBehaviour
     /// </summary>
     public bool TryParry(IParryableProjectile projectile, Vector3 contactPoint, Vector3 sourcePosition)
     {
-        if (parrying || projectile == null || projectile.ParryType == ParryType.NoParry)
+        if (ReplayManager.IsPlaying || Suspended || DeathRunMode.Active ||
+            parrying || projectile == null || projectile.ParryType == ParryType.NoParry)
             return false;
         if (merge != null && !merge.IsMerged) return false;
+        if (body != null && (body.frozen || body.scriptedMove || body.tongueFrozen)) return false;
 
         // A fresh press opens one short window. Holding the shield or relying
         // on PerfectArmed left over from an old press must never parry on hit.
@@ -625,7 +749,10 @@ public class PlayerShield : MonoBehaviour
             hasSavedAnimatorState = true;
         }
 
-        Camera cam = Camera.main;
+        // Keep the original gameplay camera: ACE creates its own replay camera
+        // before disabling this component, so Camera.main is not reliable then.
+        parryCamera = Camera.main;
+        Camera cam = parryCamera;
         if (cam != null) savedFov = cam.fieldOfView;
 
         // The world (including all other actors and shots) stops. Love's animator
@@ -634,7 +761,6 @@ public class PlayerShield : MonoBehaviour
         timeFrozen = true;
         if (animator != null)
         {
-            AnimatorSafety.EnsureReady(animator);
             animator.updateMode = AnimatorUpdateMode.UnscaledTime;
             animator.speed = savedAnimatorSpeed;
         }
@@ -749,16 +875,19 @@ public class PlayerShield : MonoBehaviour
         cam.fieldOfView = Mathf.Lerp(savedFov, savedFov * ParryZoomScale, eased);
     }
 
-    private void RestoreCameraZoom()
+    private void RestoreCameraZoom(bool restoreDuringReplay = false)
     {
-        if (!ReplayManager.IsPlaying && savedFov > 0f && Camera.main != null)
-            Camera.main.fieldOfView = savedFov;
+        Camera cam = parryCamera != null ? parryCamera : Camera.main;
+        if ((!ReplayManager.IsPlaying || restoreDuringReplay) && savedFov > 0f && cam != null)
+            cam.fieldOfView = savedFov;
         savedFov = -1f;
-        if (ReplayManager.IsPlaying) return;
+        parryCamera = null;
+        if (ReplayManager.IsPlaying && !restoreDuringReplay) return;
 
         // The parry changed the lens while the shared building/dialogue zoom was
         // suspended. Re-apply its factor so the camera cannot stay at the parry
-        // FOV (or at a stale baseline) after the hit.
-        BuildingCameraZoom.ReapplyCurrentFactor();
+        // FOV (or at a stale baseline) after the hit. Do not touch the shared
+        // gameplay camera rig while ACE's replay camera is active.
+        if (!ReplayManager.IsPlaying) BuildingCameraZoom.ReapplyCurrentFactor();
     }
 }

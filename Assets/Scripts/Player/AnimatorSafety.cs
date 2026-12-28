@@ -307,7 +307,11 @@ public static class AnimatorSafety
         try
         {
             if (layer < 0 || layer >= animator.layerCount) return false;
-            return animator.GetCurrentAnimatorStateInfo(layer).IsName(stateName);
+            AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(layer);
+            // IsName expects a layer-qualified path on current Unity versions.
+            // shortNameHash is the corresponding hash without the layer name.
+            return state.shortNameHash == Animator.StringToHash(stateName) ||
+                state.IsName("Base Layer." + stateName);
         }
         catch (UnityException)
         {
