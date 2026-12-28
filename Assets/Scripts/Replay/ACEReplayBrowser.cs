@@ -8,7 +8,7 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
-/// <summary>Project-owned replay list shown by F5 on the main menu.</summary>
+/// <summary>Project-owned replay list. Its opening entry points are disabled for this version.</summary>
 [DisallowMultipleComponent]
 public sealed class ACEReplayBrowser : MonoBehaviour
 {
@@ -183,7 +183,7 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         RuntimeUI.Place(statusRect, new Vector2(0f, 0f), new Vector2(1f, 0f),
             new Vector2(0.5f, 0f), new Vector2(0f, 14f), new Vector2(-68f, 52f));
         statusText = RuntimeUI.AddText(statusRect,
-            Localization.T("Нажмите F5 в игре, чтобы начать запись."), 22f,
+            Localization.T("Запись реплеев отключена."), 22f,
             TextAlignmentOptions.MidlineLeft, new Color(0.82f, 0.86f, 0.96f, 1f));
 
         canvasRoot.SetActive(false);
@@ -196,7 +196,7 @@ public sealed class ACEReplayBrowser : MonoBehaviour
         List<ACEReplayClipSummary> clips = ACEReplayArchive.ListClips();
         if (clips.Count == 0)
         {
-            statusText.text = Localization.T("Пока нет реплеев. Нажмите F5 в игре, чтобы начать запись.");
+            statusText.text = Localization.T("Пока нет реплеев. Запись реплеев отключена.");
             return;
         }
 

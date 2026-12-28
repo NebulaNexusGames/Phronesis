@@ -100,7 +100,6 @@ public sealed class PauseMenu : MonoBehaviour
     private bool closingExternalSettings;
     private RectTransform settingsContent;
     private Button resumeButton;
-    private Button aceReplayButton;
 
     private Image languageRuImage;
     private Image languageEnImage;
@@ -153,7 +152,6 @@ public sealed class PauseMenu : MonoBehaviour
         if (root != null)
         {
             root.SetActive(true);
-            UpdateAceReplayButtonState();
             RefreshToggleVisuals();
         }
         SetGameCanvasVisible(false);
@@ -218,7 +216,6 @@ public sealed class PauseMenu : MonoBehaviour
         // The component host survives scene loads while its canvas is closed.
         // Advance toggle state while hidden, but do not dirty inactive graphics.
         bool uiActive = root != null && root.activeInHierarchy;
-        if (uiActive) UpdateAceReplayButtonState();
         UpdateToggleAnimations(Time.unscaledDeltaTime, uiActive);
         if (ReplayManager.IsPlaying || LoadingProgressUI.IsVisible ||
             ACEReplayIntegration.BlocksPauseMenu ||
@@ -305,7 +302,6 @@ public sealed class PauseMenu : MonoBehaviour
         if (root != null)
         {
             root.SetActive(true);
-            UpdateAceReplayButtonState();
             RefreshToggleVisuals();
         }
         SetGameCanvasVisible(false);
@@ -850,14 +846,6 @@ public sealed class PauseMenu : MonoBehaviour
         Bind(label, () => Localization.T("Фото режим"));
         photo.onClick.AddListener(EnterPhotoMode);
 
-        aceReplayButton = MakeMenuButton(buttons, "Начать запись (F5)", 42f,
-            ButtonColor, out label, 100f);
-        MenuButtonHover.Ensure(aceReplayButton, "record");
-        Bind(label, () => Localization.T(ACEReplayIntegration.IsRecording
-            ? "Остановить и сохранить (F5)" : "Начать запись (F5)"));
-        aceReplayButton.onClick.AddListener(StartAceReplayFromPauseMenu);
-        aceReplayButton.gameObject.SetActive(false);
-
         Button exit = MakeMenuButton(buttons, "Выход в главное меню", 46f, ButtonColor, out label);
         MenuButtonHover.Ensure(exit, "exit");
         Bind(label, () => Localization.T("Выход в главное меню"));
@@ -886,43 +874,6 @@ public sealed class PauseMenu : MonoBehaviour
         element.flexibleHeight = 0f;
         label = null;
         return RuntimeUI.AddButton(rect, text, fontSize, color, out label);
-    }
-
-    private void UpdateAceReplayButtonState()
-    {
-        if (aceReplayButton == null) return;
-
-        bool available = ACEReplayIntegration.IsAvailable;
-        if (aceReplayButton.gameObject.activeSelf != available)
-            aceReplayButton.gameObject.SetActive(available);
-        if (available)
-        {
-            bool recording = ACEReplayIntegration.IsRecording;
-            bool interactable = recording || ACEReplayIntegration.IsAvailable;
-            if (aceReplayButton.interactable != interactable)
-                aceReplayButton.interactable = interactable;
-            TMP_Text label = aceReplayButton.GetComponentInChildren<TMP_Text>(true);
-            if (label != null)
-            {
-                string text = Localization.T(recording
-                    ? "Остановить и сохранить (F5)"
-                    : "Начать запись (F5)");
-                if (label.text != text) label.text = text;
-            }
-        }
-    }
-
-    private void StartAceReplayFromPauseMenu()
-    {
-        if (state != MenuState.Main) return;
-        if (ACEReplayIntegration.IsRecording)
-        {
-            ACEReplayIntegration.ToggleRecording();
-            return;
-        }
-
-        Resume();
-        ACEReplayIntegration.ToggleRecording();
     }
 
     private void BuildSettingsPanel(Transform parent)

@@ -95,7 +95,7 @@ public class PlayerShield : MonoBehaviour
         if (merge == null) merge = GetComponent<MergeController>();
         if (merge == null) merge = FindAnyObjectByType<MergeController>();
         if (shieldVisual == null)
-            shieldVisual = transform.Find("Love/Model/AttackPivot/WeaponMount/Shield");
+            shieldVisual = transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
     }
 
     private void OnEnable()
@@ -106,7 +106,7 @@ public class PlayerShield : MonoBehaviour
         if (merge == null) merge = GetComponent<MergeController>();
         if (merge == null) merge = FindAnyObjectByType<MergeController>();
         if (shieldVisual == null)
-            shieldVisual = transform.Find("Love/Model/AttackPivot/WeaponMount/Shield");
+            shieldVisual = transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
 
         // Leaving replay (Record.ManageScripts(true)) or re-enabling the
         // component must not inherit a frozen parry or a raised shield pose.
@@ -128,8 +128,7 @@ public class PlayerShield : MonoBehaviour
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
         if (animator != null)
         {
-            AnimatorSafety.EnsureReady(animator);
-            AnimatorSafety.ResetTriggers(animator);
+            ResetShieldTriggers();
             AnimatorSafety.SetBool(animator, heldParameter, false);
         }
     }
@@ -276,6 +275,15 @@ public class PlayerShield : MonoBehaviour
         }
     }
 
+    private void ResetShieldTriggers()
+    {
+        if (animator == null || !AnimatorSafety.EnsureReady(animator)) return;
+        AnimatorSafety.ResetTrigger(animator, startTrigger);
+        AnimatorSafety.ResetTrigger(animator, endTrigger);
+        AnimatorSafety.ResetTrigger(animator, parryTrigger);
+        AnimatorSafety.ResetTrigger(animator, perfectParryTrigger);
+    }
+
     private void BeginHold()
     {
         ReplayManager.RecordActorAction(this, "ShieldRaised");
@@ -283,9 +291,9 @@ public class PlayerShield : MonoBehaviour
         {
             ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 1f);
             ReplayManager.RecordActorAction(this, "AnimationTrigger", startTrigger);
-            AnimatorSafety.ResetTriggers(animator);
+            ResetShieldTriggers();
             AnimatorSafety.SetBool(animator, heldParameter, true);
-            AnimatorSafety.SetTrigger(animator, startTrigger, true);
+            AnimatorSafety.SetTrigger(animator, startTrigger, true, resetOtherTriggers: false);
         }
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
     }
@@ -297,9 +305,9 @@ public class PlayerShield : MonoBehaviour
         {
             ReplayManager.RecordActorAction(this, "AnimationBool", heldParameter, 0f);
             ReplayManager.RecordActorAction(this, "AnimationTrigger", endTrigger);
-            AnimatorSafety.ResetTriggers(animator);
+            ResetShieldTriggers();
             AnimatorSafety.SetBool(animator, heldParameter, false);
-            AnimatorSafety.SetTrigger(animator, endTrigger, true);
+            AnimatorSafety.SetTrigger(animator, endTrigger, true, resetOtherTriggers: false);
         }
         if (shieldVisual != null && !parrying) shieldVisual.gameObject.SetActive(false);
     }
@@ -359,7 +367,8 @@ public class PlayerShield : MonoBehaviour
         {
             string trigger = perfect ? perfectParryTrigger : parryTrigger;
             ReplayManager.RecordActorAction(this, "AnimationTrigger", trigger);
-            AnimatorSafety.SetTrigger(animator, trigger, true);
+            ResetShieldTriggers();
+            AnimatorSafety.SetTrigger(animator, trigger, true, resetOtherTriggers: false);
         }
 
         Color tint = perfect ? ParryableProjectile.PerfectStarColor : ParryableProjectile.BlueStarColor;

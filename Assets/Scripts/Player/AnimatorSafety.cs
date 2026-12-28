@@ -135,6 +135,14 @@ public static class AnimatorSafety
             animator.ResetTrigger(hashes[i]);
     }
 
+    /// <summary>Resets one trigger without disturbing unrelated parameters.</summary>
+    public static void ResetTrigger(Animator animator, string triggerName)
+    {
+        if (animator == null || string.IsNullOrEmpty(triggerName)) return;
+        try { animator.ResetTrigger(triggerName); }
+        catch (UnityException) { }
+    }
+
     /// <summary>Clears triggers, bools, ints and floats before a fresh pose.</summary>
     public static void ResetAllParameters(Animator animator)
     {
@@ -220,18 +228,20 @@ public static class AnimatorSafety
     }
 
     /// <summary>
-    /// Resets older one-shots, sets the given trigger and (optionally) updates
-    /// immediately. Used for parameter/trigger-driven transitions.
+    /// Sets the given trigger and (optionally) updates immediately. By default
+    /// older one-shots are cleared; shield code can preserve unrelated triggers
+    /// by clearing its own triggers and passing resetOtherTriggers: false.
     /// </summary>
     public static bool SetTrigger(Animator animator, string triggerName,
-        bool updateImmediately = false)
+        bool updateImmediately = false, bool resetOtherTriggers = true)
     {
         if (animator == null || string.IsNullOrEmpty(triggerName)) return false;
         if (!EnsureReady(animator)) return false;
 
         try
         {
-            ResetTriggers(animator);
+            if (resetOtherTriggers) ResetTriggers(animator);
+            else animator.ResetTrigger(triggerName);
             animator.SetTrigger(triggerName);
             if (updateImmediately) animator.Update(0f);
             return true;
