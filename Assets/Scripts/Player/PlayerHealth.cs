@@ -97,7 +97,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public void TakeDamageCharacter(CharacterBody body, int amount, Vector3 sourcePosition)
     {
-        if (body == null || amount <= 0 || healing || DeathRunMode.Active) return;
+        if (ReplayManager.IsPlaying || body == null || amount <= 0 || healing || DeathRunMode.Active)
+            return;
         if (merge == null) return;
         if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
         ReplayManager.RecordEvent("PlayerDamage", body.name + ":" + amount);
@@ -263,7 +264,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         // Replay/photo playback restores health snapshots directly. Do not let
         // the recorded zero-HP state start a real death transition or let
         // healing/corpse timers mutate the scene underneath the replay.
-        if (GameFlow.PhotoMode) return;
+        if (ReplayManager.IsPlaying || GameFlow.PhotoMode) return;
 
         if (shieldTimer > 0f) shieldTimer -= Time.deltaTime;
 
@@ -295,7 +296,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     /// <summary>Instantly kills a character crushed between two solid surfaces.</summary>
     public void CrushCharacter(CharacterBody body)
     {
-        if (body == null || BothDead) return;
+        if (ReplayManager.IsPlaying || body == null || BothDead) return;
         if (GameFlow.PhotoMode) return;
         if (DeathRunMode.Active) return;
         // The heal grants invulnerability: even a crush cannot interrupt it.
@@ -390,7 +391,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     /// </summary>
     public void TakeDamage(int amount, Vector3 sourcePosition)
     {
-        if (GameFlow.PhotoMode) return;
+        if (ReplayManager.IsPlaying || GameFlow.PhotoMode) return;
         if (DeathRunMode.Active) return;
         if (amount <= 0 || shieldTimer > 0f || healing || BothDead) return;
         if (PlayerShield.Instance != null &&
@@ -426,7 +427,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public bool TakeDamageBoth(int amount, Vector3 sourcePosition)
     {
-        if (GameFlow.PhotoMode) return false;
+        if (ReplayManager.IsPlaying || GameFlow.PhotoMode) return false;
         if (amount <= 0 || healing || BothDead) return false;
         if (PlayerShield.Instance != null &&
             PlayerShield.Instance.BlocksFrontal(sourcePosition)) return false;
@@ -464,7 +465,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public void KillInstant(string cause)
     {
-        if (BothDead) return;
+        if (ReplayManager.IsPlaying || BothDead) return;
         DeathLog.SetPendingCause(cause);
 
         bluHp = 0;
@@ -1007,6 +1008,9 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (merge.IsTransitioning || merge.AnyScripted()) return;
         if (tactility < 1f) return;
         if (healing) return;
+        // Healing directly plays HealStart on Love's shared Animator. A raised
+        // shield (including its recovery tail) must keep that ownership.
+        if (merge.Love != null && PlayerShield.IsAnimationActiveFor(merge.Love)) return;
 
         if (PlayerInput.HealPressed())
         {
@@ -1020,6 +1024,12 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     /// </summary>
     private void BeginHeal()
     {
+        if (ReplayManager.IsPlaying || DeathRunMode.Active || merge == null || merge.Love == null)
+            return;
+        // Recheck immediately before taking ownership: the animator entry point
+        // also rejects a shield-owned pose, and BeginHeal must not freeze the
+        // body if that request is refused.
+        if (PlayerShield.IsAnimationActiveFor(merge.Love)) return;
         healing = true;
         healTimer = healDuration;
         PlayerInput.HealingLocked = true;

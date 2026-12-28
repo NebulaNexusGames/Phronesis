@@ -36,6 +36,9 @@ public class PlayerCombat : MonoBehaviour
 
     private void Update()
     {
+        // ACE owns combat actors and their cooldowns while playback is active.
+        if (ReplayManager.IsPlaying) return;
+
         // Only the merged Love form carries and swings a weapon. Rose and Blu
         // stay weapon-free, even if the inventory still remembers a selection.
         bool canAttack = !DeathRunMode.Active && (merge == null || merge.IsMerged);

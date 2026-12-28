@@ -92,7 +92,11 @@ public class MergeController : MonoBehaviour
 
     private void CancelPendingTransition()
     {
-        if (transition == Transition.None) return;
+        // ACE disables this component on replay entry and restores it before
+        // clearing IsPlaying. Keep the transition and its timer intact in that
+        // handoff; cancelling here would leave the party in the wrong merged
+        // shape when gameplay resumes.
+        if (ReplayManager.IsPlaying || transition == Transition.None) return;
         transition = Transition.None;
         transitionTimer = 0f;
         if (love != null)
@@ -217,8 +221,11 @@ public class MergeController : MonoBehaviour
     /// </summary>
     public void Split()
     {
-        if (DeathRunMode.Active || HealOwnsParty) return;
+        if (ReplayManager.IsPlaying || DeathRunMode.Active || HealOwnsParty) return;
         if (AnyScripted() || transition != Transition.None) return;
+        // UnMerge directly plays a state on the same Animator as the shield.
+        // Do not let a split cut off ShieldStart/Hold/End or a parry recovery.
+        if (love != null && PlayerShield.IsAnimationActiveFor(love)) return;
         if (!IsMerged || love == null || blu == null || rose == null) return;
 
         ReplayManager.RecordEvent("PartySplit", "animated");
@@ -226,6 +233,10 @@ public class MergeController : MonoBehaviour
         float duration = PlayUnmergeOn(love);
         if (duration <= 0f)
         {
+            // A zero length can mean that animation ownership refused the
+            // request. Never complete a split underneath a shield or replay.
+            if (ReplayManager.IsPlaying ||
+                (love != null && PlayerShield.IsAnimationActiveFor(love))) return;
             CompleteSplit();
             return;
         }
@@ -242,6 +253,7 @@ public class MergeController : MonoBehaviour
     /// </summary>
     public void ForceSplit()
     {
+        if (ReplayManager.IsPlaying) return;
         // The heal freezes Love and owns the entire party until its restore
         // finishes; even emergency callers must not expose halves mid-heal.
         if (HealOwnsParty) return;
@@ -265,7 +277,9 @@ public class MergeController : MonoBehaviour
     /// </summary>
     private void Merge()
     {
-        if (!CanMerge || AnyScripted() || transition != Transition.None || IsMerged) return;
+        if (ReplayManager.IsPlaying || !CanMerge || AnyScripted() ||
+            transition != Transition.None || IsMerged) return;
+        if (love != null && PlayerShield.IsAnimationActiveFor(love)) return;
         if (love == null || blu == null || rose == null) return;
 
         ReplayManager.RecordEvent("PartyMerged");
@@ -434,6 +448,7 @@ public class MergeController : MonoBehaviour
     /// </summary>
     public void RestoreMergedState(bool merged)
     {
+        if (ReplayManager.IsPlaying) return;
         transition = Transition.None;
         transitionTimer = 0f;
         ApplyState(merged);

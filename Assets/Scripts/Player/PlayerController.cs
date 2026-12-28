@@ -89,6 +89,9 @@ public class PlayerController : MonoBehaviour
 
     private void Update()
     {
+        // ACE owns transforms, Rigidbody state and Animator snapshots while
+        // playback is active; do not integrate a second gameplay step.
+        if (ReplayManager.IsPlaying) return;
         if (merge.IsMerged)
         {
             Poll(merge.Love, loveLayout);
@@ -168,6 +171,10 @@ public class PlayerController : MonoBehaviour
         if (PlayerInput.DashPressed(layout)) body.dashQueued = true;
         if (PlayerInput.InteractPressed(layout)) body.interactPressed = true;
 
+        // One-shot shield clips root Love and suppress movement input. A steady
+        // hold deliberately remains walkable through ShieldHold/ShieldWalk.
+        if (PlayerShield.IsActionClipActiveFor(body)) ClearInput(body);
+
         if (DeathRunMode.Active)
         {
             // The death walk is only walking: no run, crouch, dash or interact.
@@ -194,7 +201,7 @@ public class PlayerController : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (PlayerShield.WorldFrozen) return;
+        if (ReplayManager.IsPlaying || PlayerShield.WorldFrozen) return;
 
         float dt = Time.fixedDeltaTime;
         if (merge.IsMerged)
@@ -218,7 +225,7 @@ public class PlayerController : MonoBehaviour
         if (b.frozen)
         {
             b.groundedNow = b.IsGrounded(groundCheckDistance, groundMask);
-            b.ApplyGroundMotion();
+            if (!PlayerShield.IsActionClipActiveFor(b)) b.ApplyGroundMotion();
             b.axisInput = 0f;
             b.runHeld = false;
             b.crouchHeld = false;
@@ -236,6 +243,11 @@ public class PlayerController : MonoBehaviour
             return;
         }
 
+        // Resolve ownership before scripted routes as well as normal input.
+        // Only one-shot clips/parries root Love; a steady hold remains walkable.
+        bool shieldLock = PlayerShield.IsParrying || PlayerShield.IsActionClipActiveFor(b);
+        bool shieldHeldWalk = !shieldLock && PlayerShield.IsShieldHeld;
+
         // Scripted routes are driven by BuildingDoorTrigger itself. The normal
         // controller must not add a second velocity or gravity pass: doing both
         // makes fast transitions oscillate between waypoints and soft-lock.
@@ -251,9 +263,14 @@ public class PlayerController : MonoBehaviour
             b.interactPressed = false;
             b.dashing = false;
             b.jumpBufferTimer = 0f;
+            Vector3 velocity = b.Body.linearVelocity;
+            if (shieldLock)
+            {
+                b.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+                return;
+            }
             Vector3 route = b.scriptedMoveDirection;
             float routeSpeed = b.scriptedMoveSpeed > 0f ? b.scriptedMoveSpeed : walkSpeed;
-            Vector3 velocity = b.Body.linearVelocity;
             b.Body.linearVelocity = new Vector3(route.x * routeSpeed, velocity.y, route.z * routeSpeed);
             return;
         }
@@ -265,24 +282,35 @@ public class PlayerController : MonoBehaviour
         // roots: Love walks with the shield at shieldWalkSpeed while the
         // ShieldHold state blends into ShieldWalk by Speed. Jump and dash stay
         // locked for as long as the shield is up.
-        bool shieldLock = PlayerShield.IsParrying || PlayerShield.IsActionClipActiveFor(b);
-        bool shieldHeldWalk = !shieldLock && PlayerShield.IsShieldHeld;
         if (shieldLock || shieldHeldWalk)
         {
+            if (shieldLock)
+            {
+                // Clear movement as well as queued actions for a rooted one-shot
+                // clip, and remove horizontal velocity left by the previous step.
+                b.axisInput = 0f;
+                b.runHeld = false;
+                b.crouchHeld = false;
+                b.jumpHeld = false;
+                b.interactHeld = false;
+                b.interactPressed = false;
+                Vector3 velocity = b.Body.linearVelocity;
+                b.Body.linearVelocity = new Vector3(0f, unscaledStep ? 0f : velocity.y, 0f);
+            }
+
             b.jumpQueued = false;
             b.dashQueued = false;
-            if (b.dashing)
-            {
-                b.dashing = false;
-                b.dashTimer = 0f;
-            }
+            b.jumpBufferTimer = 0f;
+            b.dashing = false;
+            b.dashTimer = 0f;
         }
 
         if (pa != null && pa.IsInteracting)
         {
-            // Even a locked/idling character must keep riding an elevator.
+            // Even a locked/idling character must keep riding an elevator, but
+            // the shield's rooted stance takes precedence over that movement.
             b.groundedNow = b.IsGrounded(groundCheckDistance, groundMask);
-            b.ApplyGroundMotion();
+            if (!shieldLock) b.ApplyGroundMotion();
 
             b.jumpQueued = false;
             b.dashQueued = false;
@@ -297,7 +325,7 @@ public class PlayerController : MonoBehaviour
         if (b.tongueFrozen)
         {
             b.groundedNow = b.IsGrounded(groundCheckDistance, groundMask);
-            b.ApplyGroundMotion();
+            if (!shieldLock) b.ApplyGroundMotion();
 
             b.axisInput = 0f;
             b.runHeld = false;
@@ -328,22 +356,23 @@ public class PlayerController : MonoBehaviour
         b.groundedNow = grounded;
         b.coyoteCounter = grounded ? coyoteTime : b.coyoteCounter - dt;
 
-        // Move with elevators/platforms the character is standing on.
-        b.ApplyGroundMotion();
+        // A rooted one-shot shield clip takes precedence over moving platforms
+        // and elevators; a steady shield hold remains walkable.
+        if (!shieldLock) b.ApplyGroundMotion();
 
         // Crouching is a ground action: while falling it must not change the
         // collider, the speed or the jump. (The speed branch below also ignores
         // crouch entirely in the air.)
         bool airborne = !grounded;
 
-        if (!airborne && b.crouchHeld && !b.IsCrouched &&
+        if (!shieldLock && !airborne && b.crouchHeld && !b.IsCrouched &&
             b.Body.linearVelocity.y <= 0.01f)
         {
             b.SetCrouched(true);
         }
         // Standing is only allowed when the whole tall collider fits: a
         // single roof ray let the character rise through low ceilings.
-        else if (!b.crouchHeld && b.IsCrouched && b.CanStandUp(ceilingMask) &&
+        else if (!shieldLock && !b.crouchHeld && b.IsCrouched && b.CanStandUp(ceilingMask) &&
                  !b.HasCeilingAbove(roofCheckDistance, ceilingMask))
         {
             b.SetCrouched(false, keepVerticalVelocity: b.Body.linearVelocity.y > 0.01f);
@@ -509,8 +538,14 @@ public class PlayerController : MonoBehaviour
         Vector3 stepVelocity = new Vector3(vx, vy, 0f);
         if (unscaledStep)
         {
-            b.Body.position += stepVelocity * dt;
-            WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), 0f, dt, true);
+            // Time.timeScale is zero during a parry. Never integrate a manual
+            // step for a shielded body, and do not let wall depenetration become
+            // an accidental movement input.
+            if (!shieldLock)
+            {
+                b.Body.position += stepVelocity * dt;
+                WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), 0f, dt, true);
+            }
         }
         else
         {
@@ -518,8 +553,11 @@ public class PlayerController : MonoBehaviour
 
             // Walls must never wedge the party. Push out of any real overlap
             // and keep only the part of the step that slides along the surface;
-            // gravity still carries the body down the wall.
-            WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), Mathf.Abs(vx), dt, true);
+            // gravity still carries the body down the wall. A rooted shield
+            // stance skips even zero-speed depenetration, which can otherwise
+            // push the body sideways without any player input.
+            if (!shieldLock)
+                WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), Mathf.Abs(vx), dt, true);
         }
         b.ApplyFacing();
 

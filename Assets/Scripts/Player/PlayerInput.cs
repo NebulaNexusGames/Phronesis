@@ -22,9 +22,10 @@ public static class PlayerInput
     private static bool legacyInputBroken;
 
     // A character that is playing the long-idle sequence owns its layout until
-    // LongIdle1End has finished. While the flag is set, every gameplay query for
-    // that layout returns "not pressed" so a key that woke the character up can
-    // not also jump, dash, attack or open a menu in the same frame.
+    // LongIdle1End has finished. While the flag is set, gameplay queries for
+    // that layout return "not pressed" so a key that woke the character up can
+    // not also jump, dash, attack or open a menu in the same frame. Shield is
+    // the explicit interrupt exception and is handled by PlayerShield.
     private static readonly bool[] longIdleBlocked = new bool[GameSettings.LayoutCount];
     private static readonly KeyCode[] additionalReplayKeys =
     {
@@ -95,13 +96,14 @@ public static class PlayerInput
     /// <summary>Gameplay input is off while a menu owns the frame or this layout is idling.</summary>
     public static bool GameplayInputBlocked(ControlLayout layout) => InputBlockedFor(layout);
 
-    private static bool InputBlockedFor(ControlLayout layout)
+    private static bool InputBlockedFor(ControlLayout layout, bool ignoreLongIdleBlock = false)
     {
         // The command stream replaces hardware input, but must still respect
         // gameplay-owned cutscene/modal locks (including the pause state).
         if (GameFlow.InputBlocked || GameFlow.Paused || GameFlow.PhotoMode ||
             StasisLocked || HealingLocked) return true;
         if (layout == ControlLayout.None) return true;
+        if (ignoreLongIdleBlock) return false;
         int index = (int)layout;
         return index >= 0 && index < longIdleBlocked.Length && longIdleBlocked[index];
     }
@@ -575,19 +577,22 @@ public static class PlayerInput
 
     public static bool ShieldPressed()
     {
-        if (InputBlockedFor(ControlLayout.Player1Standard)) return false;
+        // RMB is also the wake-up/interrupt action for LongIdle. Other gameplay
+        // actions stay gated until LongIdleEnd, but shield must be able to cancel
+        // that sequence instead of being swallowed by its input gate.
+        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true)) return false;
         return PressedKey(KeyFor(ControlLayout.Player1Standard, PlayerAction.Shield));
     }
 
     public static bool ShieldHeld()
     {
-        if (InputBlockedFor(ControlLayout.Player1Standard)) return false;
+        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true)) return false;
         return HeldKey(KeyFor(ControlLayout.Player1Standard, PlayerAction.Shield));
     }
 
     public static bool ShieldReleased()
     {
-        if (InputBlockedFor(ControlLayout.Player1Standard)) return false;
+        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true)) return false;
         return ReleasedKey(KeyFor(ControlLayout.Player1Standard, PlayerAction.Shield));
     }
 
