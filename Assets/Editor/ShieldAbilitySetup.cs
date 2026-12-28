@@ -15,12 +15,12 @@ using UnityEngine.SceneManagement;
 internal static class ShieldAbilitySetup
 {
     private const string ScenePath = "Assets/Scenes/GameTestScene.unity";
-    private const string ControllerPath = "Assets/Anims/PlayerTest/Love.controller";
-    private const string AnimDir = "Assets/Anims/PlayerTest/";
+    private const string ControllerPath = "Assets/Anims/Player/Love.controller";
+    private const string AnimDir = "Assets/Anims/Player/";
 
     private static readonly string[] ClipNames =
     {
-        "ShieldStart", "Shield", "ShieldEnd", "ShieldParry", "ShieldPerfectParry"
+        "ShieldStart", "ShieldHold", "ShieldEnd", "ShieldParry", "ShieldPerfectParry"
     };
 
     [MenuItem("Phronesis/Combat/Apply Shield Ability")]
@@ -58,7 +58,7 @@ internal static class ShieldAbilitySetup
             EnsureAnyStateTrigger(machine, target, triggerNames[i]);
         }
 
-        EnsureExitTransition(states[0], shieldState, null, 0.9f);
+        EnsureExitTransition(states[0], shieldState, "ShieldHeld", 0.9f, true);
         EnsureExitTransition(states[2], idle, null, 0.9f);
         EnsureExitTransition(states[3], shieldState, "ShieldHeld", 0.8f, true);
         EnsureExitTransition(states[3], idle, "ShieldHeld", 0.8f, false);
@@ -321,7 +321,7 @@ internal static class ShieldAbilitySetup
 
         Animator animator = health.GetComponentInChildren<Animator>(true);
         CharacterBody body = health.GetComponentInChildren<CharacterBody>(true);
-        Transform visual = health.transform.Find("Love/Model/AttackPivot/WeaponMount/Shield");
+        Transform visual = health.transform.Find("Love/Model/AttackPivot/ArmR/Cube (2)/WeaponMount/Shield");
 
         Require(animator != null, "Love animator is missing.");
         Require(body != null, "Love CharacterBody is missing.");

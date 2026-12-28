@@ -32,7 +32,7 @@ public static class Localization
         Pair("Повтор ACE (F5)", "ACE Replay (F5)");
         Pair("Начать запись (F5)", "Start recording (F5)");
         Pair("Остановить и сохранить (F5)", "Stop and save (F5)");
-        Pair("Запись реплея началась — F5 для сохранения", "Replay recording started — press F5 to save");
+        Pair("Запись реплея началась", "Replay recording started");
         Pair("Реплей ACE сохранён", "ACE replay saved");
         Pair("Не удалось сохранить реплей", "Could not save replay");
         Pair("Сейчас нельзя начать запись реплея", "Replay recording cannot start right now");
@@ -46,8 +46,8 @@ public static class Localization
         Pair("Камера сцены", "Scene Camera");
         Pair("След. камера", "Next Camera");
         Pair("Скрыть (Tab)", "Hide UI (Tab)");
-        Pair("Пока нет реплеев. Нажмите F5 в игре, чтобы начать запись.", "No replays yet. Press F5 in gameplay to start recording.");
-        Pair("Нажмите F5 в игре, чтобы начать запись.", "Press F5 in gameplay to start recording.");
+        Pair("Пока нет реплеев. Запись реплеев отключена.", "No replays yet. Replay recording is disabled.");
+        Pair("Запись реплеев отключена.", "Replay recording is disabled.");
         Pair("ЛКМ — открыть реплей • записи хранятся на этом устройстве", "Click to open a replay • clips are stored on this device");
         Pair("Не удалось прочитать реплей", "Could not read replay");
         Pair("В этой сцене не удалось найти актёров реплея", "Could not find replay actors in this scene");

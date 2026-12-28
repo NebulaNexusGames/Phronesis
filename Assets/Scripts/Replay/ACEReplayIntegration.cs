@@ -10,9 +10,11 @@ using UnityEngine.InputSystem;
 #endif
 
 /// <summary>
-/// Boots ACE Replay in gameplay scenes, registers visual actors and exposes the
-/// F5 start/stop recording toggle. The archive/browser and replay controls are
-/// Phronesis-owned; ACE remains responsible for capturing and applying frames.
+/// Boots ACE Replay in gameplay scenes and registers visual actors. F5/Tab
+/// controls the playback UI; the gameplay F5 recording toggle and pause-menu
+/// recording button are disabled for this version. Public recording APIs and
+/// the archive/browser/playback implementation remain Phronesis-owned; ACE
+/// remains responsible for capturing and applying frames.
 /// </summary>
 [DefaultExecutionOrder(-10001)]
 [DisallowMultipleComponent]
@@ -547,12 +549,6 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (replaySaving) return;
         if (sceneTransitionPending) return;
         if (hasSavedGameFlowState && !loadingPendingReplay) RestoreGameFlowState();
-
-        if (ReplayTogglePressed())
-        {
-            if (recordingSessionActive) StopRecordingAndSave();
-            else StartRecordingInternal();
-        }
     }
 
     private bool CanStartRecordingInternal
@@ -598,7 +594,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         sceneTransitionPending = false;
         // This toast is visible during the first recorded frames. Use the flat
         // style so its expensive lava shader cannot add GPU cost to that spike.
-        SaveToast.Show(Localization.T("Запись реплея началась — F5 для сохранения"), 3f, false);
+        SaveToast.Show(Localization.T("Запись реплея началась"), 3f, false);
         return true;
     }
 
@@ -1217,7 +1213,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private static bool ReplayUiTogglePressed()
     {
-        if (ReplayTogglePressed()) return true;
+        if (PlaybackF5Pressed()) return true;
 #if ENABLE_INPUT_SYSTEM
         if (Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame)
             return true;
@@ -1229,7 +1225,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         return false;
     }
 
-    private static bool ReplayTogglePressed()
+    private static bool PlaybackF5Pressed()
     {
 #if ENABLE_INPUT_SYSTEM
         if (Keyboard.current != null && Keyboard.current.f5Key.wasPressedThisFrame)
