@@ -539,8 +539,8 @@ public sealed class MenuButtonHover : MonoBehaviour, IPointerEnterHandler, IPoin
             // Icon-only buttons (for example the replay delete button) keep the
             // glyph perfectly centered instead of shifting it by the gap.
             ApplyLabelShift(labelRect, 0f);
-            Vector2 desiredSize = new Vector2(size, size);
-            if (!iconRoot.sizeDelta.Equals(desiredSize)) iconRoot.sizeDelta = desiredSize;
+            Vector2 iconOnlySize = new Vector2(size, size);
+            if (!iconRoot.sizeDelta.Equals(iconOnlySize)) iconRoot.sizeDelta = iconOnlySize;
             if (!iconRoot.anchoredPosition.Equals(Vector2.zero)) iconRoot.anchoredPosition = Vector2.zero;
             return;
         }
