@@ -65,6 +65,7 @@ internal static class ShieldAbilitySetup
             AnimatorState target = FindState(machine, triggerNames[i]);
             EnsureAnyStateTrigger(machine, target, triggerNames[i]);
         }
+        ConfigureShieldTransitions(machine, states);
 
         EnsureExitTransition(states[0], shieldState, "ShieldHeld", 0.9f, true);
         EnsureExitTransition(states[2], idle, null, 0.9f);
@@ -92,6 +93,8 @@ internal static class ShieldAbilitySetup
         RequireObsoleteTransitionGone();
         Require(HasParam(controller, "ShieldHeld", AnimatorControllerParameterType.Bool),
             "Missing ShieldHeld bool parameter.");
+        Require(HasParam(controller, "ShieldAnimating", AnimatorControllerParameterType.Bool),
+            "Missing ShieldAnimating guard parameter.");
         string[] triggers = { "ShieldStart", "ShieldEnd", "ShieldParry", "ShieldPerfectParry" };
         for (int i = 0; i < triggers.Length; i++)
             Require(HasParam(controller, triggers[i], AnimatorControllerParameterType.Trigger),
@@ -116,6 +119,25 @@ internal static class ShieldAbilitySetup
             Require(state != null, "Love controller has no shield state: " + triggers[i]);
             Require(HasAnyStateTrigger(machine, state, triggers[i]),
                 "Missing AnyState trigger transition to: " + triggers[i]);
+        }
+
+        AnimatorStateTransition[] anyState = machine.anyStateTransitions;
+        for (int i = 0; i < anyState.Length; i++)
+        {
+            bool isShield = false;
+            for (int j = 0; j < triggers.Length; j++)
+            {
+                AnimatorState target = FindState(machine, triggers[j]);
+                if (anyState[i].destinationState == target &&
+                    HasCondition(anyState[i], triggers[j], AnimatorConditionMode.If))
+                {
+                    isShield = true;
+                    break;
+                }
+            }
+            if (!isShield)
+                Require(HasCondition(anyState[i], "ShieldAnimating", AnimatorConditionMode.IfNot),
+                    "Ordinary AnyState transition can interrupt a shield clip.");
         }
 
         Require(typeof(DummyProjectile).GetField("parryType") != null,
@@ -203,6 +225,8 @@ internal static class ShieldAbilitySetup
     {
         if (!HasParam(controller, "ShieldHeld", AnimatorControllerParameterType.Bool))
             controller.AddParameter("ShieldHeld", AnimatorControllerParameterType.Bool);
+        if (!HasParam(controller, "ShieldAnimating", AnimatorControllerParameterType.Bool))
+            controller.AddParameter("ShieldAnimating", AnimatorControllerParameterType.Bool);
 
         string[] triggers = { "ShieldStart", "ShieldEnd", "ShieldParry", "ShieldPerfectParry" };
         for (int i = 0; i < triggers.Length; i++)
@@ -231,17 +255,69 @@ internal static class ShieldAbilitySetup
     private static void EnsureAnyStateTrigger(AnimatorStateMachine machine, AnimatorState target, string trigger)
     {
         AnimatorStateTransition[] transitions = machine.anyStateTransitions;
+        AnimatorStateTransition transition = null;
         for (int i = 0; i < transitions.Length; i++)
         {
             if (transitions[i].destinationState == target &&
-                HasCondition(transitions[i], trigger, AnimatorConditionMode.If)) return;
+                HasCondition(transitions[i], trigger, AnimatorConditionMode.If))
+            {
+                transition = transitions[i];
+                break;
+            }
         }
 
-        AnimatorStateTransition transition = machine.AddAnyStateTransition(target);
-        transition.AddCondition(AnimatorConditionMode.If, 0f, trigger);
+        if (transition == null)
+        {
+            transition = machine.AddAnyStateTransition(target);
+            transition.AddCondition(AnimatorConditionMode.If, 0f, trigger);
+        }
         transition.hasExitTime = false;
         transition.duration = 0.05f;
-        transition.canTransitionToSelf = false;
+        // A fresh press/parry must be able to restart its own clip.
+        transition.canTransitionToSelf = true;
+    }
+
+    private static int ShieldPriority(AnimatorState target, AnimatorState[] states)
+    {
+        if (target == states[4]) return 0; // perfect parry
+        if (target == states[3]) return 1; // normal parry
+        if (target == states[2]) return 2; // release
+        if (target == states[0]) return 3; // raise
+        return -1;
+    }
+
+    private static void ConfigureShieldTransitions(AnimatorStateMachine machine, AnimatorState[] states)
+    {
+        AnimatorStateTransition[] source = machine.anyStateTransitions;
+        List<AnimatorStateTransition> shield = new List<AnimatorStateTransition>();
+        List<AnimatorStateTransition> ordinary = new List<AnimatorStateTransition>();
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (ShieldPriority(source[i].destinationState, states) >= 0)
+            {
+                shield.Add(source[i]);
+                continue;
+            }
+
+            // These transitions share Love's controller with the shield. They
+            // remain available during normal play, but cannot cut a shield clip.
+            EnsureCondition(source[i], "ShieldAnimating", AnimatorConditionMode.IfNot);
+            ordinary.Add(source[i]);
+        }
+        shield.Sort((a, b) => ShieldPriority(a.destinationState, states).CompareTo(
+            ShieldPriority(b.destinationState, states)));
+
+        List<AnimatorStateTransition> ordered = new List<AnimatorStateTransition>(source.Length);
+        ordered.AddRange(shield);
+        ordered.AddRange(ordinary);
+        machine.anyStateTransitions = ordered.ToArray();
+    }
+
+    private static void EnsureCondition(AnimatorStateTransition transition, string parameter,
+        AnimatorConditionMode mode)
+    {
+        if (!HasCondition(transition, parameter, mode))
+            transition.AddCondition(mode, 0f, parameter);
     }
 
     private static bool HasAnyStateTrigger(AnimatorStateMachine machine, AnimatorState target, string trigger)
