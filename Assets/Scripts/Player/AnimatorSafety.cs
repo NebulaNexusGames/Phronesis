@@ -7,9 +7,9 @@ using UnityEngine;
 /// Parameter/trigger layouts are cached per Animator (and rebuilt when its
 /// controller changes), so frequent paths never allocate animator.parameters.
 /// Every direct Play resets stale triggers and evaluates the first frame
-/// immediately; this prevents an AnyState trigger from cutting in and stops a
-/// direct state from waiting a frame (or staying stuck when the Animator was
-/// disabled or uninitialized).
+/// immediately once the Animator is ready; this prevents an AnyState trigger
+/// from cutting in. Callers can retry a requested state while Unity is still
+/// initializing the rig, without repeatedly rebinding it.
 /// </summary>
 public static class AnimatorSafety
 {
@@ -108,6 +108,12 @@ public static class AnimatorSafety
     /// <summary>
     /// Makes sure the Animator is enabled and initialized. Screens out missing
     /// controllers and inactive/broken rigs without throwing.
+    ///
+    /// Do not call Rebind here. Unity initializes an active Animator on its own;
+    /// rebinding on every update can continually reset a rig whose isInitialized
+    /// flag has not turned true yet, leaving it on the bind pose. Callers that
+    /// need to queue an action keep it pending until the normal initialization
+    /// completes instead of losing the first input.
     /// </summary>
     public static bool EnsureReady(Animator animator)
     {
@@ -116,7 +122,6 @@ public static class AnimatorSafety
         {
             if (!animator.enabled) animator.enabled = true;
             if (animator.runtimeAnimatorController == null) return false;
-            if (!animator.isInitialized) animator.Rebind();
             return animator.isInitialized;
         }
         catch (UnityException)

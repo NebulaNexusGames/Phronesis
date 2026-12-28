@@ -17,6 +17,12 @@ public class PlayerShield : MonoBehaviour
     private const float ParryZoomScale = 0.72f;
     private const string AnimationParameter = "ShieldAnimating";
 
+    private static readonly int ShieldStartStateHash = Animator.StringToHash("ShieldStart");
+    private static readonly int ShieldHoldStateHash = Animator.StringToHash("ShieldHold");
+    private static readonly int ShieldEndStateHash = Animator.StringToHash("ShieldEnd");
+    private static readonly int ShieldParryStateHash = Animator.StringToHash("ShieldParry");
+    private static readonly int ShieldPerfectParryStateHash = Animator.StringToHash("ShieldPerfectParry");
+
     public static PlayerShield Instance { get; private set; }
 
     /// <summary>True only while the world is actually stopped by a parry.</summary>
@@ -29,7 +35,8 @@ public class PlayerShield : MonoBehaviour
     public static bool IsParrying => Instance != null && (Instance.parrying || Instance.timeFrozen);
 
     /// <summary>True while a shield clip owns Love's animation, including its release tail.</summary>
-    public bool IsAnimationActive => held || parrying || timeFrozen || animationLock > 0f;
+    public bool IsAnimationActive => held || parrying || timeFrozen || animationLock > 0f ||
+        !string.IsNullOrEmpty(pendingShieldTrigger) || ShieldStateOwnsAnimation();
 
     /// <summary>True when this shield belongs to the supplied character.</summary>
     public bool Controls(CharacterBody character) => body != null && body == character;
@@ -342,9 +349,42 @@ public class PlayerShield : MonoBehaviour
 
         string trigger = pendingShieldTrigger;
         // A failed first attempt must not leave the shield held without its
-        // animation. Rebind can initialize the Animator on the following update.
+        // animation. Keep the request pending while Unity performs its normal
+        // Animator initialization, then issue it without another Rebind.
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
         PlayShieldAnimation(trigger);
+    }
+
+    private bool ShieldStateOwnsAnimation()
+    {
+        if (DeathRunMode.Active || ReplayManager.IsPlaying) return false;
+        if (!held && !parrying && !timeFrozen && animationLock <= 0f &&
+            string.IsNullOrEmpty(pendingShieldTrigger) && !hideShieldAfterAnimation) return false;
+        if (animator == null || !animator.enabled || !animator.isInitialized) return false;
+        try
+        {
+            // The lock is a fallback for a missing state query. Keep ownership
+            // through the actual authored state and its outgoing blend instead
+            // of releasing it at the clip's nominal length.
+            for (int layer = 0; layer < animator.layerCount; layer++)
+            {
+                if (IsShieldState(animator.GetCurrentAnimatorStateInfo(layer)) ||
+                    IsShieldState(animator.GetNextAnimatorStateInfo(layer))) return true;
+            }
+        }
+        catch (UnityException)
+        {
+            // The Animator can be torn down while a scene is changing.
+        }
+        return false;
+    }
+
+    private static bool IsShieldState(AnimatorStateInfo state)
+    {
+        int hash = state.shortNameHash;
+        return hash == ShieldStartStateHash || hash == ShieldHoldStateHash ||
+            hash == ShieldEndStateHash || hash == ShieldParryStateHash ||
+            hash == ShieldPerfectParryStateHash;
     }
 
     private void TickAnimationLock()
@@ -358,7 +398,8 @@ public class PlayerShield : MonoBehaviour
         // for the whole lowering clip; this is only a fallback for a missing or
         // interrupted Animator.
         if (hideShieldAfterAnimation && animationLock <= 0f &&
-            !held && !parrying && !timeFrozen)
+            string.IsNullOrEmpty(pendingShieldTrigger) &&
+            !ShieldStateOwnsAnimation() && !held && !parrying && !timeFrozen)
         {
             if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
             hideShieldAfterAnimation = false;
@@ -370,8 +411,8 @@ public class PlayerShield : MonoBehaviour
         if (animator == null || ReplayManager.IsPlaying || Suspended) return;
         // The controller uses this per-Animator value to keep locomotion and
         // weapon AnyState transitions from cutting the shield clip. Do not
-        // enable/rebind a rig from this per-frame synchronization; shield setup
-        // already does that when a shield action actually starts.
+        // enable a rig from this per-frame synchronization; readiness is handled
+        // by AnimatorSafety when a shield action actually starts.
         if (!animator.enabled || !animator.isInitialized) return;
         try
         {
@@ -391,19 +432,34 @@ public class PlayerShield : MonoBehaviour
 
     private bool PlayShieldAnimation(string triggerName)
     {
-        if (animator == null || animator.runtimeAnimatorController == null)
+        if (animator == null)
         {
             pendingShieldTrigger = null;
             return false;
         }
-        if (!AnimatorSafety.EnsureReady(animator))
+        if (animator.runtimeAnimatorController == null)
         {
-            // Rebind may need one Animator update before isInitialized becomes
-            // true. Keep the requested action and retry it from Update.
+            // The serialized controller can be restored after a scene/rig
+            // reload. Keep the action queued instead of dropping the input.
             pendingShieldTrigger = triggerName;
             return false;
         }
-        pendingShieldTrigger = null;
+        if (!AnimatorSafety.EnsureReady(animator))
+        {
+            // Unity may need a frame before isInitialized becomes true. Keep
+            // the requested action and retry it from Update without rebinding.
+            pendingShieldTrigger = triggerName;
+            return false;
+        }
+        // ShieldHeld is required by ShieldStart -> ShieldHold and by the parry
+        // exits. If the first SetBool happened before initialization, retry it
+        // here as well; retrying only the trigger would leave Start on its last
+        // frame forever.
+        if (!AnimatorSafety.SetBool(animator, heldParameter, held))
+        {
+            pendingShieldTrigger = triggerName;
+            return false;
+        }
 
         float length = ClipLength(triggerName);
         animationLock = length > 0.01f ? length : 0.2f;
@@ -418,14 +474,24 @@ public class PlayerShield : MonoBehaviour
             resetOtherTriggers: false);
         if (!played)
         {
+            // Keep the request queued: a readiness change or a transient
+            // Animator exception must not silently consume the player's input.
+            pendingShieldTrigger = triggerName;
             animationLock = 0f;
             SyncAnimationParameter();
+        }
+        else
+        {
+            pendingShieldTrigger = null;
         }
         return played;
     }
 
     private void BeginHold()
     {
+        // Publish the input state before touching the Animator. If initialization
+        // fails, RetryShieldAnimation can then replay both the bool and trigger.
+        held = true;
         ReplayManager.RecordActorAction(this, "ShieldRaised");
         if (animator != null)
         {
@@ -440,6 +506,9 @@ public class PlayerShield : MonoBehaviour
 
     private void EndHold()
     {
+        // Match the published state to the requested release before SetTrigger.
+        // A failed release remains pending and must not leave ShieldHeld true.
+        held = false;
         ReplayManager.RecordActorAction(this, "ShieldLowered");
         if (animator != null)
         {
