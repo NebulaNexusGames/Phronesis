@@ -127,6 +127,7 @@ internal static class ShieldAbilitySetup
         for (int i = 0; i < anyState.Length; i++)
         {
             bool isShield = false;
+            string shieldName = null;
             for (int j = 0; j < triggers.Length; j++)
             {
                 AnimatorState target = FindState(machine, triggers[j]);
@@ -134,12 +135,20 @@ internal static class ShieldAbilitySetup
                     HasCondition(anyState[i], triggers[j], AnimatorConditionMode.If))
                 {
                     isShield = true;
+                    shieldName = triggers[j];
                     break;
                 }
             }
-            if (!isShield)
+            if (isShield)
+            {
+                Require(!anyState[i].canTransitionToSelf,
+                    "Shield AnyState transition repeatedly restarts its own clip: " + shieldName);
+            }
+            else
+            {
                 Require(HasCondition(anyState[i], "ShieldAnimating", AnimatorConditionMode.IfNot),
                     "Ordinary AnyState transition can interrupt a shield clip.");
+            }
         }
 
         Require(typeof(DummyProjectile).GetField("parryType") != null,
@@ -275,8 +284,11 @@ internal static class ShieldAbilitySetup
         }
         transition.hasExitTime = false;
         transition.duration = 0.05f;
-        // A fresh press/parry must be able to restart its own clip.
-        transition.canTransitionToSelf = true;
+        // A trigger is consumed by the transition. Allowing AnyState to re-enter
+        // the destination while that trigger is still pending can restart the
+        // same clip every frame and leave it visibly stuck on its first frame.
+        // PlayerShield explicitly resets and re-issues triggers for a new action.
+        transition.canTransitionToSelf = false;
     }
 
     private static int ShieldPriority(AnimatorState target, AnimatorState[] states)
