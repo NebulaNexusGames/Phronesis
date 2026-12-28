@@ -24,6 +24,8 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private float walkSpeed = 7f;
     [SerializeField] private float runSpeed = 13f;
     [SerializeField] private float crouchSpeed = 3.5f;
+    [Tooltip("Скорость ходьбы с поднятым щитом. Бег зажатым щитом игнорируется. Должна совпадать с порогом бленда ShieldWalk в Love.controller (ShieldAbilitySetup).")]
+    [SerializeField] private float shieldWalkSpeed = 4.5f;
 
     [Header("Разгон")]
     [Tooltip("Как быстро персонаж набирает скорость на земле, единиц в секунду².")]
@@ -258,11 +260,14 @@ public class PlayerController : MonoBehaviour
 
         PlayerAnimator pa = AnimatorFor(b);
 
-        // Love is rooted while the shield is up or a parry is playing. The lock
-        // also cancels any knife dash that was already in progress.
-        bool shieldLock = PlayerShield.IsShieldHeld || PlayerShield.IsParrying ||
-                          PlayerShield.IsAnimationActiveFor(b);
-        if (shieldLock)
+        // A one-shot shield clip (raise, lower, parry) roots Love and cancels
+        // any knife dash that was already in progress. A steady hold no longer
+        // roots: Love walks with the shield at shieldWalkSpeed while the
+        // ShieldHold state blends into ShieldWalk by Speed. Jump and dash stay
+        // locked for as long as the shield is up.
+        bool shieldLock = PlayerShield.IsParrying || PlayerShield.IsActionClipActiveFor(b);
+        bool shieldHeldWalk = !shieldLock && PlayerShield.IsShieldHeld;
+        if (shieldLock || shieldHeldWalk)
         {
             b.jumpQueued = false;
             b.dashQueued = false;
@@ -368,7 +373,7 @@ public class PlayerController : MonoBehaviour
             }
         }
 
-        if (b.dashQueued && !b.dashing && !b.IsCrouched && !shieldLock &&
+        if (b.dashQueued && !b.dashing && !b.IsCrouched && !shieldLock && !shieldHeldWalk &&
             b.attackMoveLock <= 0f && b.dashCooldownTimer <= 0f)
         {
             b.dashing = true;
@@ -403,7 +408,7 @@ public class PlayerController : MonoBehaviour
 
         bool wantsJump = b.jumpQueued || b.jumpBufferTimer > 0f;
 
-        if (!unscaledStep && !shieldLock && b.attackMoveLock <= 0f &&
+        if (!unscaledStep && !shieldLock && !shieldHeldWalk && b.attackMoveLock <= 0f &&
             wantsJump && !b.dashing && b.coyoteCounter > 0f)
         {
             vy = jumpForce;
@@ -440,8 +445,11 @@ public class PlayerController : MonoBehaviour
         {
             float currentVx = b.Body.linearVelocity.x;
             float deathTimeScale = DeathRunMode.Active ? Mathf.Max(1f, Time.timeScale) : 1f;
+            // A raised shield always walks at its own pace: holding Run must not
+            // turn the guarded stance into a full sprint.
             float topSpeed = DeathRunMode.Active
                 ? DeathRunMode.WalkSpeed / deathTimeScale
+                : shieldHeldWalk ? shieldWalkSpeed
                 : b.runHeld ? runSpeed : walkSpeed;
 
             if (DeathRunMode.Active)

@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Agent(Explore)",
+      "Bash(dir *)",
+      "Bash(findstr *)",
+      "Bash($files *)",
+      "Bash(where-object *)",
+      "Bash($missing *)",
+      "Bash(test-path)",
+      "Bash($missing.count)",
+      "Bash($missing)",
+      "Bash(select-object *)"
+    ]
+  },
+  "$version": 4
+}

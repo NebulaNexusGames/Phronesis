@@ -11,13 +11,19 @@ using UnityEngine.SceneManagement;
 /// <summary>
 /// Wires the already-authored Shield clips into Love's controller and adds the
 /// runtime RMB shield component. Clip curves are preserved; only their loop
-/// settings and the controller transitions are configured here.
+/// settings and the controller transitions are configured here. A steady hold
+/// no longer roots Love: the ShieldHold state carries a Speed blend tree that
+/// crosses into the generated ShieldWalk clip (Walk legs/torso, ShieldHold
+/// shield arm), so the character keeps walking with the shield raised.
 /// </summary>
 internal static class ShieldAbilitySetup
 {
     private const string ScenePath = "Assets/Scenes/GameTestScene.unity";
     private const string ControllerPath = "Assets/Anims/Player/Love.controller";
     private const string AnimDir = "Assets/Anims/Player/";
+    private const string ShieldWalkName = "ShieldWalk";
+    /// <summary>Speed at which the hold pose is fully blended into the shield walk. Must match PlayerController.shieldWalkSpeed.</summary>
+    private const float ShieldWalkBlendSpeed = 4.5f;
 
     private static readonly string[] ClipNames =
     {
@@ -45,7 +51,10 @@ internal static class ShieldAbilitySetup
             states[i] = FindState(machine, ClipNames[i]);
             if (states[i] == null)
                 states[i] = machine.AddState(ClipNames[i], new Vector3(420f, 120f + i * 70f, 0f));
-            states[i].motion = clip;
+            // ShieldHold keeps its Speed blend tree once created; the raw clip
+            // inside the tree is refreshed by EnsureShieldWalkBlend instead.
+            if (!(ClipNames[i] == "ShieldHold" && states[i].motion is BlendTree))
+                states[i].motion = clip;
             states[i].writeDefaultValues = true;
 
             // Only the held pose is cyclic. Start/end/parry are one-shots and
@@ -66,6 +75,7 @@ internal static class ShieldAbilitySetup
             EnsureAnyStateTrigger(machine, target, triggerNames[i]);
         }
         ConfigureShieldTransitions(machine, states);
+        EnsureShieldWalkBlend(controller, states[1]);
 
         EnsureExitTransition(states[0], shieldState, "ShieldHeld", 0.9f, true);
         // Let ShieldEnd finish its authored lowering/visibility curve before
@@ -109,7 +119,10 @@ internal static class ShieldAbilitySetup
 
             AnimatorState state = FindState(machine, ClipNames[i]);
             Require(state != null, "Love controller has no shield state: " + ClipNames[i]);
-            Require(state.motion == clip, "Shield state uses the wrong clip: " + ClipNames[i]);
+            if (ClipNames[i] == "ShieldHold")
+                VerifyShieldWalkBlend(state, clip);
+            else
+                Require(state.motion == clip, "Shield state uses the wrong clip: " + ClipNames[i]);
             bool shouldLoop = ClipNames[i] == "ShieldHold";
             Require(AnimationUtility.GetAnimationClipSettings(clip).loopTime == shouldLoop,
                 "Shield clip has the wrong loop setting: " + ClipNames[i]);
@@ -195,6 +208,26 @@ internal static class ShieldAbilitySetup
             AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
         Require(controller != null, "Missing Love controller: " + ControllerPath);
         return controller;
+    }
+
+    private static void VerifyShieldWalkBlend(AnimatorState shieldState, AnimationClip hold)
+    {
+        AnimationClip walk = AssetDatabase.LoadAssetAtPath<AnimationClip>(AnimDir + ShieldWalkName + ".anim");
+        Require(walk != null, "Missing generated clip: " + ShieldWalkName + " (run Apply Shield Ability).");
+        Require(AnimationUtility.GetAnimationClipSettings(walk).loopTime,
+            "ShieldWalk clip must loop.");
+
+        BlendTree tree = shieldState.motion as BlendTree;
+        Require(tree != null,
+            "ShieldHold state must use the Speed blend tree (run Apply Shield Ability).");
+        Require(tree.blendParameter == "Speed",
+            "ShieldHold blend tree must use the Speed parameter.");
+        ChildMotion[] children = tree.children;
+        Require(children.Length == 2 && children[0].motion == hold &&
+                Mathf.Approximately(children[0].threshold, 0f),
+            "ShieldHold blend tree must start from the hold pose at Speed 0.");
+        Require(children[1].motion == walk && children[1].threshold > 0f,
+            "ShieldHold blend tree must cross into ShieldWalk.");
     }
 
     private static AnimatorStateTransition[] ObsoleteTransitions()
@@ -332,6 +365,119 @@ internal static class ShieldAbilitySetup
     {
         if (!HasCondition(transition, parameter, mode))
             transition.AddCondition(mode, 0f, parameter);
+    }
+
+    /// <summary>
+    /// Replaces the ShieldHold state's motion with a 1D blend tree on Speed:
+    /// the raised hold pose at zero and the shield walk cycle at
+    /// <see cref="ShieldWalkBlendSpeed"/>. The state keeps its name, so the
+    /// runtime ShieldHold hash ownership checks in PlayerShield still work.
+    /// </summary>
+    private static void EnsureShieldWalkBlend(AnimatorController controller, AnimatorState shieldState)
+    {
+        Require(shieldState != null, "Love controller has no ShieldHold state.");
+        AnimationClip hold = AssetDatabase.LoadAssetAtPath<AnimationClip>(AnimDir + "ShieldHold.anim");
+        Require(hold != null, "Missing shield clip: ShieldHold");
+        AnimationClip walk = EnsureShieldWalkClip();
+
+        BlendTree tree = shieldState.motion as BlendTree;
+        if (tree == null)
+        {
+            tree = new BlendTree
+            {
+                name = "ShieldHold Blend",
+                hideFlags = HideFlags.HideInHierarchy,
+                blendType = BlendTreeType.Simple1D,
+                blendParameter = "Speed",
+                useAutomaticThresholds = false
+            };
+            AssetDatabase.AddObjectToAsset(tree, AssetDatabase.GetAssetPath(controller));
+            shieldState.motion = tree;
+        }
+
+        tree.children = new[]
+        {
+            new ChildMotion { motion = hold, threshold = 0f, timeScale = 1f },
+            new ChildMotion { motion = walk, threshold = ShieldWalkBlendSpeed, timeScale = 1f }
+        };
+        EditorUtility.SetDirty(tree);
+    }
+
+    /// <summary>
+    /// Generates ShieldWalk.anim the first time it is needed: every curve from
+    /// the ShieldHold pose (the raised shield arm and its mount), overwritten by
+    /// the authored Walk cycle for the legs, torso, head and the free arm. An
+    /// already existing ShieldWalk asset is treated as authored and preserved.
+    /// </summary>
+    private static AnimationClip EnsureShieldWalkClip()
+    {
+        string path = AnimDir + ShieldWalkName + ".anim";
+        AnimationClip existing = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+        if (existing != null)
+        {
+            AnimationClipSettings existingSettings = AnimationUtility.GetAnimationClipSettings(existing);
+            if (!existingSettings.loopTime)
+            {
+                existingSettings.loopTime = true;
+                AnimationUtility.SetAnimationClipSettings(existing, existingSettings);
+                EditorUtility.SetDirty(existing);
+            }
+            return existing;
+        }
+
+        AnimationClip hold = AssetDatabase.LoadAssetAtPath<AnimationClip>(AnimDir + "ShieldHold.anim");
+        AnimationClip walk = AssetDatabase.LoadAssetAtPath<AnimationClip>(AnimDir + "Walk.anim");
+        Require(hold != null, "Missing shield clip: ShieldHold");
+        Require(walk != null, "Missing locomotion clip: Walk");
+
+        AnimationClip clip = new AnimationClip
+        {
+            name = ShieldWalkName,
+            frameRate = walk.frameRate
+        };
+
+        // Base: the full static hold pose, including the shield arm and the
+        // shield object's own curves.
+        CopyAllCurves(hold, clip);
+
+        // Overlay: the walk cycle for everything except the shield arm. The
+        // Walk and ShieldHold leg bases were authored from the same pose, so
+        // the legs blend seamlessly at Speed 0.
+        foreach (EditorCurveBinding binding in AnimationUtility.GetCurveBindings(walk))
+        {
+            if (binding.path.Contains("ArmR")) continue;
+            AnimationCurve curve = AnimationUtility.GetEditorCurve(walk, binding);
+            if (curve != null) AnimationUtility.SetEditorCurve(clip, binding, curve);
+        }
+        foreach (EditorCurveBinding binding in AnimationUtility.GetObjectReferenceCurveBindings(walk))
+        {
+            if (binding.path.Contains("ArmR")) continue;
+            ObjectReferenceKeyframe[] frames = AnimationUtility.GetObjectReferenceCurve(walk, binding);
+            if (frames != null) AnimationUtility.SetObjectReferenceCurve(clip, binding, frames);
+        }
+
+        AnimationClipSettings settings = AnimationUtility.GetAnimationClipSettings(clip);
+        settings.loopTime = true;
+        AnimationUtility.SetAnimationClipSettings(clip, settings);
+
+        AssetDatabase.CreateAsset(clip, path);
+        AssetDatabase.SaveAssets();
+        Debug.Log("[ShieldAbilitySetup] Generated " + path + " from Walk + ShieldHold.");
+        return clip;
+    }
+
+    private static void CopyAllCurves(AnimationClip source, AnimationClip destination)
+    {
+        foreach (EditorCurveBinding binding in AnimationUtility.GetCurveBindings(source))
+        {
+            AnimationCurve curve = AnimationUtility.GetEditorCurve(source, binding);
+            if (curve != null) AnimationUtility.SetEditorCurve(destination, binding, curve);
+        }
+        foreach (EditorCurveBinding binding in AnimationUtility.GetObjectReferenceCurveBindings(source))
+        {
+            ObjectReferenceKeyframe[] frames = AnimationUtility.GetObjectReferenceCurve(source, binding);
+            if (frames != null) AnimationUtility.SetObjectReferenceCurve(destination, binding, frames);
+        }
     }
 
     private static bool HasAnyStateTrigger(AnimatorStateMachine machine, AnimatorState target, string trigger)

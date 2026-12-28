@@ -49,6 +49,22 @@ public class PlayerShield : MonoBehaviour
     }
 
     /// <summary>
+    /// True only while a one-shot shield clip owns the character (raise, lower,
+    /// parry, including a queued trigger). A steady hold is NOT part of this:
+    /// Love walks with the shield up, blending ShieldHold into ShieldWalk by
+    /// Speed inside the same animator state.
+    /// </summary>
+    public bool IsActionClipActive => parrying || timeFrozen || animationLock > 0f ||
+        !string.IsNullOrEmpty(pendingShieldTrigger);
+
+    /// <summary>Rooting one-shot shield clip state for one body.</summary>
+    public static bool IsActionClipActiveFor(CharacterBody character)
+    {
+        PlayerShield instance = Instance;
+        return instance != null && instance.Controls(character) && instance.IsActionClipActive;
+    }
+
+    /// <summary>
     /// Raised on a fresh shield press that had no parryable attack within reach.
     /// The boss reads this as shield spam and backs away from the player.
     /// </summary>
