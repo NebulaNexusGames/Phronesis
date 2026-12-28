@@ -356,6 +356,14 @@ public class PlayerAnimator : MonoBehaviour
         float dt = Time.deltaTime;
         if (dt <= 0f) return;
 
+        // A shield action takes ownership of the shared controller. Cancel the
+        // idle chain without playing another direct state over the shield clip.
+        if (ShieldOwnsAnimation)
+        {
+            if (longIdlePhase != LongIdlePhase.None) CancelLongIdle();
+            return;
+        }
+
         if (longIdlePhase == LongIdlePhase.None)
         {
             if (CanStartLongIdle())
@@ -429,7 +437,8 @@ public class PlayerAnimator : MonoBehaviour
         if (body.scriptedMove || body.dialogueControl || body.tongueFrozen) return false;
         if (body.attackMoveLock > 0f || body.attackFacingLock > 0f) return false;
         if (dialLock || interactLock || attackAnimLock > 0f || hammerFallLock) return false;
-        if (PlayerShield.IsShieldHeld || PlayerShield.IsParrying || PlayerShield.WorldFrozen) return false;
+        if (PlayerShield.IsShieldHeld || PlayerShield.IsParrying || PlayerShield.WorldFrozen ||
+            ShieldOwnsAnimation) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
 
         if (inventory == null) inventory = FindAnyObjectByType<PlayerInventory>();
@@ -489,8 +498,10 @@ public class PlayerAnimator : MonoBehaviour
         PlayerInput.SetLongIdleInputBlocked(layout, false);
 
         // LongIdle1End has no outgoing transition, so hand control back to the
-        // normal locomotion state machine at the authored idle frame.
-        if (HasController) AnimatorSafety.PlayIdle(animator);
+        // normal locomotion state machine at the authored idle frame. A shield
+        // action may have started while this sequence was ending; do not let
+        // the idle fallback cut that shield clip.
+        if (HasController && !ShieldOwnsAnimation) AnimatorSafety.PlayIdle(animator);
     }
 
     /// <summary>Stops the chain without playing the exit clip (respawn, disable).</summary>
@@ -510,7 +521,7 @@ public class PlayerAnimator : MonoBehaviour
 
     private void PlayLongIdleState(string stateName)
     {
-        if (string.IsNullOrWhiteSpace(stateName) || !HasController) return;
+        if (string.IsNullOrWhiteSpace(stateName) || !HasController || ShieldOwnsAnimation) return;
 
         // A stale Land/Jump/Sword trigger left over from the previous frame must
         // not pull an AnyState transition out of the long-idle state.
@@ -630,7 +641,7 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Plays an existing state directly, so hammer stages keep their requested order.</summary>
     public void PlayStateNow(string stateName)
     {
-        if (string.IsNullOrWhiteSpace(stateName) || !HasController) return;
+        if (string.IsNullOrWhiteSpace(stateName) || !HasController || ShieldOwnsAnimation) return;
         // Clear movement triggers and stale one-shots so an AnyState Land/Jump
         // transition cannot cut in between the direct states.
         ReplayManager.RecordActorAction(this, "AnimationState", stateName);

@@ -68,7 +68,9 @@ internal static class ShieldAbilitySetup
         ConfigureShieldTransitions(machine, states);
 
         EnsureExitTransition(states[0], shieldState, "ShieldHeld", 0.9f, true);
-        EnsureExitTransition(states[2], idle, null, 0.9f);
+        // Let ShieldEnd finish its authored lowering/visibility curve before
+        // blending to Idle, which also hides the shield.
+        EnsureExitTransition(states[2], idle, null, 1f);
         EnsureExitTransition(states[3], shieldState, "ShieldHeld", 0.8f, true);
         EnsureExitTransition(states[3], idle, "ShieldHeld", 0.8f, false);
         EnsureExitTransition(states[4], shieldState, "ShieldHeld", 0.8f, true);

@@ -4,10 +4,11 @@ using UnityEngine;
 
 /// <summary>
 /// RMB shield ability. Holding the button plays ShieldStart then the looping
-/// Shield state, releasing plays ShieldEnd. Merely raising the shield is only a
-/// stance: it absorbs nothing. A fresh press opens the short guard window, and
-/// an attack that lands inside it is parried. The same press arms a green
-/// perfect star if it happens to be lit at that exact moment.
+/// ShieldHold state, releasing plays ShieldEnd. Parries use ShieldParry or
+/// ShieldPerfectParry. Merely raising the shield is only a stance: it absorbs
+/// nothing. A fresh press opens the short guard window, and an attack that
+/// lands inside it is parried. The same press arms a green perfect star if it
+/// happens to be lit at that exact moment.
 /// </summary>
 [DisallowMultipleComponent]
 [DefaultExecutionOrder(-100)]
@@ -71,6 +72,8 @@ public class PlayerShield : MonoBehaviour
 
     private bool held;
     private float animationLock;
+    private bool hideShieldAfterAnimation;
+    private string pendingShieldTrigger;
     private float parryTimer;
     // Perfect markers armed by the CURRENT press only. A press from earlier
     // must never leave a projectile latched for a perfect parry on a later hit.
@@ -132,6 +135,8 @@ public class PlayerShield : MonoBehaviour
         }
         held = false;
         animationLock = 0f;
+        hideShieldAfterAnimation = false;
+        pendingShieldTrigger = null;
         parryTimer = 0f;
         armedThisPress.Clear();
         pendingProjectile = null;
@@ -194,6 +199,8 @@ public class PlayerShield : MonoBehaviour
         parrying = false;
         held = false;
         animationLock = 0f;
+        hideShieldAfterAnimation = false;
+        pendingShieldTrigger = null;
         parryTimer = 0f;
         armedThisPress.Clear();
         pendingProjectile = null;
@@ -221,6 +228,7 @@ public class PlayerShield : MonoBehaviour
 
     private void Update()
     {
+        RetryShieldAnimation();
         TickAnimationLock();
         if (parrying) return;
 
@@ -322,12 +330,39 @@ public class PlayerShield : MonoBehaviour
         AnimatorSafety.ResetTrigger(animator, perfectParryTrigger);
     }
 
+    private void RetryShieldAnimation()
+    {
+        if (DeathRunMode.Active)
+        {
+            pendingShieldTrigger = null;
+            return;
+        }
+        if (string.IsNullOrEmpty(pendingShieldTrigger) || Suspended || ReplayManager.IsPlaying)
+            return;
+
+        string trigger = pendingShieldTrigger;
+        // A failed first attempt must not leave the shield held without its
+        // animation. Rebind can initialize the Animator on the following update.
+        if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
+        PlayShieldAnimation(trigger);
+    }
+
     private void TickAnimationLock()
     {
         if (DeathRunMode.Active) animationLock = 0f;
         else if (animationLock > 0f && !Suspended && !ReplayManager.IsPlaying)
             animationLock = Mathf.Max(0f, animationLock - Time.unscaledDeltaTime);
         SyncAnimationParameter();
+
+        // ShieldEnd owns the shield's visibility curve. Keep the object alive
+        // for the whole lowering clip; this is only a fallback for a missing or
+        // interrupted Animator.
+        if (hideShieldAfterAnimation && animationLock <= 0f &&
+            !held && !parrying && !timeFrozen)
+        {
+            if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
+            hideShieldAfterAnimation = false;
+        }
     }
 
     private void SyncAnimationParameter()
@@ -354,23 +389,33 @@ public class PlayerShield : MonoBehaviour
         return 0f;
     }
 
-    private bool PlayShieldAnimation(string stateName)
+    private bool PlayShieldAnimation(string triggerName)
     {
-        if (animator == null || !AnimatorSafety.EnsureReady(animator)) return false;
+        if (animator == null || animator.runtimeAnimatorController == null)
+        {
+            pendingShieldTrigger = null;
+            return false;
+        }
+        if (!AnimatorSafety.EnsureReady(animator))
+        {
+            // Rebind may need one Animator update before isInitialized becomes
+            // true. Keep the requested action and retry it from Update.
+            pendingShieldTrigger = triggerName;
+            return false;
+        }
+        pendingShieldTrigger = null;
 
-        // Direct state playback is authoritative for the live shield. A trigger
-        // can be consumed by an AnyState transition (or cleared by another
-        // system) before the requested one-shot gets its first frame. The
-        // replay-compatible trigger record remains in BeginHold/EndHold/TryParry.
-        float length = ClipLength(stateName);
+        float length = ClipLength(triggerName);
         animationLock = length > 0.01f ? length : 0.2f;
         SyncAnimationParameter();
 
-        // Clear stale triggers, then play the requested state without another
-        // reset. ShieldAnimating is set before Update(0), so ordinary AnyState
-        // transitions cannot cut this clip during its first evaluation.
+        // Use the authored AnyState transitions. Besides preserving the replay
+        // trigger record, this gives the shield transition Unity's normal
+        // interruption priority instead of bypassing it with Animator.Play.
+        // Clear competing one-shots first so none can win the first evaluation.
         AnimatorSafety.ResetTriggers(animator);
-        bool played = AnimatorSafety.Play(animator, stateName, 0, 0f, resetTriggers: false);
+        bool played = AnimatorSafety.SetTrigger(animator, triggerName, true,
+            resetOtherTriggers: false);
         if (!played)
         {
             animationLock = 0f;
@@ -389,6 +434,7 @@ public class PlayerShield : MonoBehaviour
             AnimatorSafety.SetBool(animator, heldParameter, true);
             PlayShieldAnimation(startTrigger);
         }
+        hideShieldAfterAnimation = false;
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
     }
 
@@ -402,7 +448,10 @@ public class PlayerShield : MonoBehaviour
             AnimatorSafety.SetBool(animator, heldParameter, false);
             PlayShieldAnimation(endTrigger);
         }
-        if (shieldVisual != null && !parrying) shieldVisual.gameObject.SetActive(false);
+        // Do not hide the shield here: ShieldEnd animates its lowering and
+        // visibility. TickAnimationLock hides it only if the clip cannot run.
+        hideShieldAfterAnimation = true;
+        if (shieldVisual != null && !parrying) shieldVisual.gameObject.SetActive(true);
     }
 
     /// <summary>
@@ -455,6 +504,8 @@ public class PlayerShield : MonoBehaviour
 
         // Apply the dimmer before spawning parry FX so the new FX stay bright.
         ParryWorldDimmer.Apply(body != null ? body.transform : transform, shieldVisual);
+        hideShieldAfterAnimation = false;
+        if (shieldVisual != null) shieldVisual.gameObject.SetActive(true);
 
         if (animator != null)
         {
@@ -572,7 +623,9 @@ public class PlayerShield : MonoBehaviour
         if (projectile != null) projectile.ApplyParry(perfect);
         if (perfect && health != null) health.FullRestore();
         ParryWorldDimmer.Restore();
-        if (shieldVisual != null && !held) shieldVisual.gameObject.SetActive(false);
+        // The parry clip still owns the shield during the camera pullback.
+        // Hide it only after that clip (or its fallback lock) has finished.
+        if (!held) hideShieldAfterAnimation = true;
 
         // Ease the camera back out after the parry animation.
         float zoomOut = Mathf.Max(0.01f, freezeDuration * 0.45f);
