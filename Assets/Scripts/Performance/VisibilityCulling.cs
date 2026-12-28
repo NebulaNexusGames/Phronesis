@@ -72,14 +72,14 @@ public static class VisibilityCulling
         // camera moves, otherwise a few times per second.
         nextTick = now + (Time.timeScale <= 0.001f ? 0f : TickInterval);
 
-        Camera camera = ResolveCamera();
+        Camera camera = CameraVisibility.ResolveCamera(ref cachedCamera);
         if (camera == null)
         {
             RestoreAll();
             return;
         }
 
-        GeometryUtility.CalculateFrustumPlanes(camera, Frustum);
+        CameraVisibility.CalculateFrustum(camera, Frustum);
         for (int i = 0; i < Frustum.Length; i++)
         {
             Plane plane = Frustum[i];
@@ -93,22 +93,6 @@ public static class VisibilityCulling
             ScanRenderers();
         }
         UpdateRendererChunk();
-    }
-
-    private static Camera ResolveCamera()
-    {
-        Camera camera = Camera.main;
-        if (camera != null && camera.isActiveAndEnabled)
-        {
-            cachedCamera = camera;
-            return camera;
-        }
-
-        if (cachedCamera != null && cachedCamera.isActiveAndEnabled) return cachedCamera;
-
-        Camera[] cameras = Camera.allCameras;
-        cachedCamera = cameras.Length > 0 ? cameras[0] : null;
-        return cachedCamera;
     }
 
     private static void ScanRenderers()
@@ -209,17 +193,12 @@ public static class VisibilityCulling
         {
             RendererEntry entry = Renderers[i];
             Renderer renderer = entry.Renderer;
-            if (renderer == null) continue;
-            if (IsLightmapped(renderer))
-            {
-                // If this renderer became lightmapped while hidden, undo only
-                // our earlier change and leave the baked renderer alone now.
-                if (entry.Hidden) renderer.shadowCastingMode = entry.Original;
-                entry.Hidden = false;
-                continue;
-            }
-            entry.Hidden = false;
+            if (renderer == null || !entry.Hidden) continue;
+
+            // Restore only a renderer that this pass actually hid. In
+            // particular, do not rewrite untouched renderers on every scan.
             renderer.shadowCastingMode = entry.Original;
+            entry.Hidden = false;
         }
     }
 }

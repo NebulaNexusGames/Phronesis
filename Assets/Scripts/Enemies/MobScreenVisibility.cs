@@ -21,9 +21,9 @@ public static class MobScreenVisibility
         Camera camera = Camera.main;
         if (camera == null) return true;
 
-        // Both targets use the same camera frustum. Calculate it once per
-        // damage query instead of once for the attacker and again for the victim.
-        GeometryUtility.CalculateFrustumPlanes(camera, Planes);
+        // Both targets use the same camera frustum. The shared cache reuses it
+        // while the exact view-projection matrix is unchanged.
+        CameraVisibility.CalculateFrustum(camera, Planes);
         return IsVisible(attacker, Planes) && IsVisible(victim, Planes);
     }
 
