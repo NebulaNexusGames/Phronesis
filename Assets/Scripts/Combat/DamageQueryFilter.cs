@@ -75,6 +75,17 @@ public static class DamageQueryFilter
         }
     }
 
+    /// <summary>
+    /// Matches Physics.OverlapSphere(position, radius) in Unity 6: all layers
+    /// and the global trigger-query setting, without allocating a result array.
+    /// </summary>
+    public static int OverlapSphereNonAlloc(Vector3 position, float radius,
+        ref Collider[] buffer)
+    {
+        return OverlapSphereNonAlloc(position, radius, Physics.AllLayers,
+            QueryTriggerInteraction.UseGlobal, ref buffer);
+    }
+
     /// <summary>Reusable sphere overlap query with buffer growth on overflow.</summary>
     public static int OverlapSphereNonAlloc(Vector3 position, float radius, int layerMask,
         QueryTriggerInteraction query, ref Collider[] buffer)

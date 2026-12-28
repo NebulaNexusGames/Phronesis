@@ -178,6 +178,16 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
     private readonly RaycastHit[] wallProbeHits = new RaycastHit[32];
     private readonly RaycastHit[] groundProbeHits = new RaycastHit[32];
 
+    // Reusable overlap buffers. They grow through DamageQueryFilter when a
+    // query returns more hits than the current capacity.
+    private Collider[] dashOverlapBuffer;
+    private Collider[] tongueOverlapBuffer;
+    private Collider[] landingOverlapBuffer;
+    private Collider[] senseOverlapBuffer;
+    private List<CharacterBody> senseBodies;
+    private HashSet<PlayerHealth> landingPlayers;
+    private HashSet<MobHealth> landingMobs;
+
     private Rigidbody body;
     private Collider selfCollider;
     private MobHealth myHealth;
@@ -2029,25 +2039,31 @@ public void OnMouthOpened()
     {
         if (motherAttackOrderIndex >= motherAttackOrder.Length)
         {
-            MotherAttack[] next = { MotherAttack.Tongue, MotherAttack.Dash, MotherAttack.Jump };
-            for (int i = next.Length - 1; i > 0; i--)
+            // Shuffle the existing array instead of allocating a new array and
+            // cloning it for the previous-order check on every attack cycle.
+            motherAttackOrder[0] = MotherAttack.Tongue;
+            motherAttackOrder[1] = MotherAttack.Dash;
+            motherAttackOrder[2] = MotherAttack.Jump;
+            for (int i = motherAttackOrder.Length - 1; i > 0; i--)
             {
                 int j = Random.Range(0, i + 1);
-                MotherAttack temp = next[i];
-                next[i] = next[j];
-                next[j] = temp;
+                MotherAttack temp = motherAttackOrder[i];
+                motherAttackOrder[i] = motherAttackOrder[j];
+                motherAttackOrder[j] = temp;
             }
             if (previousMotherAttackOrder != null &&
-                next[0] == previousMotherAttackOrder[0] &&
-                next[1] == previousMotherAttackOrder[1] &&
-                next[2] == previousMotherAttackOrder[2])
+                motherAttackOrder[0] == previousMotherAttackOrder[0] &&
+                motherAttackOrder[1] == previousMotherAttackOrder[1] &&
+                motherAttackOrder[2] == previousMotherAttackOrder[2])
             {
-                MotherAttack temp = next[0];
-                next[0] = next[1];
-                next[1] = temp;
+                MotherAttack temp = motherAttackOrder[0];
+                motherAttackOrder[0] = motherAttackOrder[1];
+                motherAttackOrder[1] = temp;
             }
-            for (int i = 0; i < next.Length; i++) motherAttackOrder[i] = next[i];
-            previousMotherAttackOrder = (MotherAttack[])next.Clone();
+            if (previousMotherAttackOrder == null)
+                previousMotherAttackOrder = new MotherAttack[3];
+            for (int i = 0; i < motherAttackOrder.Length; i++)
+                previousMotherAttackOrder[i] = motherAttackOrder[i];
             motherAttackOrderIndex = 0;
         }
         return motherAttackOrder[motherAttackOrderIndex++];
@@ -2079,10 +2095,12 @@ public void OnMouthOpened()
 
         if (!dashHitTarget)
         {
-            Collider[] hits = Physics.OverlapSphere(origin + Vector3.right * dir * (radius + 0.45f), radius + 0.55f);
-            for (int i = 0; i < hits.Length; i++)
+            int hitCount = DamageQueryFilter.OverlapSphereNonAlloc(
+                origin + Vector3.right * dir * (radius + 0.45f), radius + 0.55f,
+                ref dashOverlapBuffer);
+            for (int i = 0; i < hitCount; i++)
             {
-                Collider hit = hits[i];
+                Collider hit = dashOverlapBuffer[i];
                 if (hit == null || hit.isTrigger || hit.GetComponentInParent<CrystalFrog>() != null) continue;
                 PlayerHealth hp = hit.GetComponentInParent<PlayerHealth>();
                 if (hp != null)
@@ -2533,13 +2551,14 @@ public void OnMouthOpened()
 
     private Collider FilterVictim(Vector3 point)
     {
-        Collider[] hits = Physics.OverlapSphere(point, tongueRadius);
+        int hitCount = DamageQueryFilter.OverlapSphereNonAlloc(point, tongueRadius,
+            ref tongueOverlapBuffer);
         Collider best = null;
         float bestSqr = float.MaxValue;
 
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider h = hits[i];
+            Collider h = tongueOverlapBuffer[i];
             if (h == null || h.isTrigger) continue;
             if (h.transform == transform || h.transform.IsChildOf(transform)) continue;
             if (selfCollider != null && h == selfCollider) continue;
@@ -3247,17 +3266,20 @@ public void OnMouthOpened()
     {
         if (!isMother) return;
         Vector3 feet = (Vector3)transform.position + Vector3.down * 0.25f;
-        Collider[] hits = Physics.OverlapSphere(feet, Mathf.Max(0.1f, motherLandingRadius));
-        HashSet<PlayerHealth> hitPlayers = new HashSet<PlayerHealth>();
-        HashSet<MobHealth> hitMobs = new HashSet<MobHealth>();
-        for (int i = 0; i < hits.Length; i++)
+        int hitCount = DamageQueryFilter.OverlapSphereNonAlloc(feet,
+            Mathf.Max(0.1f, motherLandingRadius), ref landingOverlapBuffer);
+        if (landingPlayers == null) landingPlayers = new HashSet<PlayerHealth>();
+        if (landingMobs == null) landingMobs = new HashSet<MobHealth>();
+        landingPlayers.Clear();
+        landingMobs.Clear();
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider h = hits[i];
+            Collider h = landingOverlapBuffer[i];
             if (h == null || h.isTrigger) continue;
             if (h.transform == transform || h.transform.IsChildOf(transform)) continue;
 
             PlayerHealth hp = h.GetComponentInParent<PlayerHealth>();
-            if (hp != null && hitPlayers.Add(hp))
+            if (hp != null && landingPlayers.Add(hp))
             {
                 DeathLog.SetPendingCause(DeathLog.CrystalFrogMother);
                 CharacterBody victim = h.GetComponentInParent<CharacterBody>();
@@ -3269,11 +3291,15 @@ public void OnMouthOpened()
             if (h.GetComponentInParent<CrystalFrog>() == null)
             {
                 MobHealth mh = h.GetComponentInParent<MobHealth>();
-                if (mh != null && !mh.IsDead && hitMobs.Add(mh)
+                if (mh != null && !mh.IsDead && landingMobs.Add(mh)
                     && MobScreenVisibility.CanDamageMob(this, mh))
                     mh.TakeDamage(motherLandingDamage);
             }
         }
+        // Keep the allocated capacity for the next landing without retaining
+        // dead mob references between attacks.
+        landingPlayers.Clear();
+        landingMobs.Clear();
     }
 
     private void SenseTarget()
@@ -3289,14 +3315,15 @@ public void OnMouthOpened()
         target = null;
 
         Vector3 me = (Vector3)transform.position;
-        Collider[] hits = Physics.OverlapSphere(me, senseRange);
+        int hitCount = DamageQueryFilter.OverlapSphereNonAlloc(me, senseRange,
+            ref senseOverlapBuffer);
 
         Transform best = null;
         float bestSqr = float.MaxValue;
 
-        for (int i = 0; i < hits.Length; i++)
+        for (int i = 0; i < hitCount; i++)
         {
-            Collider h = hits[i];
+            Collider h = senseOverlapBuffer[i];
             if (h == null || h.isTrigger) continue;
             GameObject go = h.gameObject;
             if (!go.activeInHierarchy) continue;
@@ -3306,12 +3333,15 @@ public void OnMouthOpened()
             if (hp != null && !hp.BothDead)
             {
                 CharacterBody cb = null;
-                CharacterBody[] bodies = hp.GetComponentsInChildren<CharacterBody>(true);
-                for (int b = 0; b < bodies.Length; b++)
+                if (senseBodies == null) senseBodies = new List<CharacterBody>(4);
+                senseBodies.Clear();
+                hp.GetComponentsInChildren(true, senseBodies);
+                for (int b = 0; b < senseBodies.Count; b++)
                 {
-                    if (bodies[b].gameObject.activeInHierarchy)
+                    CharacterBody body = senseBodies[b];
+                    if (body.gameObject.activeInHierarchy)
                     {
-                        cb = bodies[b];
+                        cb = body;
                         break;
                     }
                 }
@@ -3359,6 +3389,7 @@ public void OnMouthOpened()
             }
         }
 
+        if (senseBodies != null) senseBodies.Clear();
         target = best;
     }
 

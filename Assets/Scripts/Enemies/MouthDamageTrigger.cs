@@ -45,7 +45,11 @@ public class MouthDamageTrigger : MonoBehaviour
         overlappingModels.Clear();
         bool targetPresent = false;
         bool victimInside = false;
-        if (frog != null && mouthCollider != null)
+        // With no captured actor no hit can satisfy either branch below. Skip
+        // the overlap entirely while the frog is idle instead of querying every
+        // frame for every mouth trigger in the scene.
+        if (frog != null && mouthCollider != null &&
+            (frog.GrabbedCharacter != null || frog.GrabbedRoller != null))
         {
             Bounds bounds = mouthCollider.bounds;
             Vector3 half = bounds.extents + new Vector3(0.02f, 0.02f, 0.02f);
