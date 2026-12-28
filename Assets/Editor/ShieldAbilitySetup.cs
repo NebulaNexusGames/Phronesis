@@ -10,7 +10,8 @@ using UnityEngine.SceneManagement;
 
 /// <summary>
 /// Wires the already-authored Shield clips into Love's controller and adds the
-/// runtime RMB shield component. The .anim files themselves are never touched.
+/// runtime RMB shield component. Clip curves are preserved; only their loop
+/// settings and the controller transitions are configured here.
 /// </summary>
 internal static class ShieldAbilitySetup
 {
@@ -46,6 +47,13 @@ internal static class ShieldAbilitySetup
                 states[i] = machine.AddState(ClipNames[i], new Vector3(420f, 120f + i * 70f, 0f));
             states[i].motion = clip;
             states[i].writeDefaultValues = true;
+
+            // Only the held pose is cyclic. Start/end/parry are one-shots and
+            // must reach the exit-time transitions instead of looping forever.
+            AnimationClipSettings clipSettings = AnimationUtility.GetAnimationClipSettings(clip);
+            clipSettings.loopTime = ClipNames[i] == "ShieldHold";
+            AnimationUtility.SetAnimationClipSettings(clip, clipSettings);
+            EditorUtility.SetDirty(clip);
             EditorUtility.SetDirty(states[i]);
         }
 
@@ -57,6 +65,7 @@ internal static class ShieldAbilitySetup
             AnimatorState target = FindState(machine, triggerNames[i]);
             EnsureAnyStateTrigger(machine, target, triggerNames[i]);
         }
+        ConfigureShieldTransitions(machine, states);
 
         EnsureExitTransition(states[0], shieldState, "ShieldHeld", 0.9f, true);
         EnsureExitTransition(states[2], idle, null, 0.9f);
@@ -84,6 +93,8 @@ internal static class ShieldAbilitySetup
         RequireObsoleteTransitionGone();
         Require(HasParam(controller, "ShieldHeld", AnimatorControllerParameterType.Bool),
             "Missing ShieldHeld bool parameter.");
+        Require(HasParam(controller, "ShieldAnimating", AnimatorControllerParameterType.Bool),
+            "Missing ShieldAnimating guard parameter.");
         string[] triggers = { "ShieldStart", "ShieldEnd", "ShieldParry", "ShieldPerfectParry" };
         for (int i = 0; i < triggers.Length; i++)
             Require(HasParam(controller, triggers[i], AnimatorControllerParameterType.Trigger),
@@ -97,6 +108,9 @@ internal static class ShieldAbilitySetup
             AnimatorState state = FindState(machine, ClipNames[i]);
             Require(state != null, "Love controller has no shield state: " + ClipNames[i]);
             Require(state.motion == clip, "Shield state uses the wrong clip: " + ClipNames[i]);
+            bool shouldLoop = ClipNames[i] == "ShieldHold";
+            Require(AnimationUtility.GetAnimationClipSettings(clip).loopTime == shouldLoop,
+                "Shield clip has the wrong loop setting: " + ClipNames[i]);
         }
 
         for (int i = 0; i < triggers.Length; i++)
@@ -105,6 +119,25 @@ internal static class ShieldAbilitySetup
             Require(state != null, "Love controller has no shield state: " + triggers[i]);
             Require(HasAnyStateTrigger(machine, state, triggers[i]),
                 "Missing AnyState trigger transition to: " + triggers[i]);
+        }
+
+        AnimatorStateTransition[] anyState = machine.anyStateTransitions;
+        for (int i = 0; i < anyState.Length; i++)
+        {
+            bool isShield = false;
+            for (int j = 0; j < triggers.Length; j++)
+            {
+                AnimatorState target = FindState(machine, triggers[j]);
+                if (anyState[i].destinationState == target &&
+                    HasCondition(anyState[i], triggers[j], AnimatorConditionMode.If))
+                {
+                    isShield = true;
+                    break;
+                }
+            }
+            if (!isShield)
+                Require(HasCondition(anyState[i], "ShieldAnimating", AnimatorConditionMode.IfNot),
+                    "Ordinary AnyState transition can interrupt a shield clip.");
         }
 
         Require(typeof(DummyProjectile).GetField("parryType") != null,
@@ -192,6 +225,8 @@ internal static class ShieldAbilitySetup
     {
         if (!HasParam(controller, "ShieldHeld", AnimatorControllerParameterType.Bool))
             controller.AddParameter("ShieldHeld", AnimatorControllerParameterType.Bool);
+        if (!HasParam(controller, "ShieldAnimating", AnimatorControllerParameterType.Bool))
+            controller.AddParameter("ShieldAnimating", AnimatorControllerParameterType.Bool);
 
         string[] triggers = { "ShieldStart", "ShieldEnd", "ShieldParry", "ShieldPerfectParry" };
         for (int i = 0; i < triggers.Length; i++)
@@ -220,17 +255,69 @@ internal static class ShieldAbilitySetup
     private static void EnsureAnyStateTrigger(AnimatorStateMachine machine, AnimatorState target, string trigger)
     {
         AnimatorStateTransition[] transitions = machine.anyStateTransitions;
+        AnimatorStateTransition transition = null;
         for (int i = 0; i < transitions.Length; i++)
         {
             if (transitions[i].destinationState == target &&
-                HasCondition(transitions[i], trigger, AnimatorConditionMode.If)) return;
+                HasCondition(transitions[i], trigger, AnimatorConditionMode.If))
+            {
+                transition = transitions[i];
+                break;
+            }
         }
 
-        AnimatorStateTransition transition = machine.AddAnyStateTransition(target);
-        transition.AddCondition(AnimatorConditionMode.If, 0f, trigger);
+        if (transition == null)
+        {
+            transition = machine.AddAnyStateTransition(target);
+            transition.AddCondition(AnimatorConditionMode.If, 0f, trigger);
+        }
         transition.hasExitTime = false;
         transition.duration = 0.05f;
-        transition.canTransitionToSelf = false;
+        // A fresh press/parry must be able to restart its own clip.
+        transition.canTransitionToSelf = true;
+    }
+
+    private static int ShieldPriority(AnimatorState target, AnimatorState[] states)
+    {
+        if (target == states[4]) return 0; // perfect parry
+        if (target == states[3]) return 1; // normal parry
+        if (target == states[2]) return 2; // release
+        if (target == states[0]) return 3; // raise
+        return -1;
+    }
+
+    private static void ConfigureShieldTransitions(AnimatorStateMachine machine, AnimatorState[] states)
+    {
+        AnimatorStateTransition[] source = machine.anyStateTransitions;
+        List<AnimatorStateTransition> shield = new List<AnimatorStateTransition>();
+        List<AnimatorStateTransition> ordinary = new List<AnimatorStateTransition>();
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (ShieldPriority(source[i].destinationState, states) >= 0)
+            {
+                shield.Add(source[i]);
+                continue;
+            }
+
+            // These transitions share Love's controller with the shield. They
+            // remain available during normal play, but cannot cut a shield clip.
+            EnsureCondition(source[i], "ShieldAnimating", AnimatorConditionMode.IfNot);
+            ordinary.Add(source[i]);
+        }
+        shield.Sort((a, b) => ShieldPriority(a.destinationState, states).CompareTo(
+            ShieldPriority(b.destinationState, states)));
+
+        List<AnimatorStateTransition> ordered = new List<AnimatorStateTransition>(source.Length);
+        ordered.AddRange(shield);
+        ordered.AddRange(ordinary);
+        machine.anyStateTransitions = ordered.ToArray();
+    }
+
+    private static void EnsureCondition(AnimatorStateTransition transition, string parameter,
+        AnimatorConditionMode mode)
+    {
+        if (!HasCondition(transition, parameter, mode))
+            transition.AddCondition(mode, 0f, parameter);
     }
 
     private static bool HasAnyStateTrigger(AnimatorStateMachine machine, AnimatorState target, string trigger)
@@ -261,20 +348,26 @@ internal static class ShieldAbilitySetup
         string boolParameter, float exitTime, bool boolValue = true)
     {
         AnimatorStateTransition[] transitions = from.transitions;
+        AnimatorStateTransition transition = null;
         for (int i = 0; i < transitions.Length; i++)
         {
-            if (transitions[i].destinationState != to) continue;
-            if (string.IsNullOrEmpty(boolParameter)) return;
-
-            AnimatorConditionMode mode = boolValue ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot;
-            if (HasCondition(transitions[i], boolParameter, mode)) return;
+            if (transitions[i].destinationState == to)
+            {
+                transition = transitions[i];
+                break;
+            }
         }
 
-        AnimatorStateTransition transition = from.AddTransition(to);
+        // Update an existing transition as well as creating a missing one.
+        // Returning early here leaves the authored exitTime=1 in place even
+        // when the setup requests a shorter, reliable one-shot exit.
+        if (transition == null) transition = from.AddTransition(to);
         transition.hasExitTime = true;
         transition.exitTime = exitTime;
         transition.duration = 0.05f;
         transition.hasFixedDuration = true;
+        transition.canTransitionToSelf = false;
+        transition.conditions = new AnimatorCondition[0];
         if (!string.IsNullOrEmpty(boolParameter))
         {
             transition.AddCondition(boolValue ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot,

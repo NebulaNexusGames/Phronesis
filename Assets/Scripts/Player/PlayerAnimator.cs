@@ -90,6 +90,10 @@ public class PlayerAnimator : MonoBehaviour
 
     private bool HasController => animator != null && animator.runtimeAnimatorController != null;
 
+    // The boss also uses PlayerAnimator and Love.controller. Only suppress its
+    // triggers when this particular body is the one owned by PlayerShield.
+    private bool ShieldOwnsAnimation => PlayerShield.IsAnimationActiveFor(body);
+
     private void Awake()
     {
         body = GetComponent<CharacterBody>();
@@ -248,7 +252,7 @@ public class PlayerAnimator : MonoBehaviour
             SetFloat(verticalParam, vy);
 
             // HammerFalling may not be cut by Land/Jump while Love is still airborne.
-            if (attackAnimLock <= 0f && !hammerFallLock && !stunLock && !healLock)
+            if (!ShieldOwnsAnimation && attackAnimLock <= 0f && !hammerFallLock && !stunLock && !healLock)
             {
                 if (grounded && !wasGrounded)
                 {
@@ -580,7 +584,7 @@ public class PlayerAnimator : MonoBehaviour
     /// <summary>Fires an attack animation: Sword, HammerAttack, Frisbee, Acid, Scythe or Knife.</summary>
     public void PlayAttack(string trigger, float lockDuration = 0f)
     {
-        if (string.IsNullOrWhiteSpace(trigger) || dialLock || healLock || attackAnimLock > 0f) return;
+        if (string.IsNullOrWhiteSpace(trigger) || dialLock || healLock || attackAnimLock > 0f || ShieldOwnsAnimation) return;
         if (lockDuration > 0f) LockAnimationFor(lockDuration);
         SetTriggerSafe(trigger);
     }
@@ -590,7 +594,7 @@ public class PlayerAnimator : MonoBehaviour
     {
         // Ignored presses must not keep refreshing the movement lock while a
         // previous swing is still playing or dialogue owns the input.
-        if (dialLock || healLock || attackAnimLock > 0f) return;
+        if (dialLock || healLock || attackAnimLock > 0f || ShieldOwnsAnimation) return;
 
         string trigger = SwordTriggerFor(direction);
 
@@ -835,8 +839,10 @@ public class PlayerAnimator : MonoBehaviour
 
     private void SetTriggerSafe(string param)
     {
-        if (!HasController) return;
+        if (!HasController || ShieldOwnsAnimation) return;
         ReplayManager.RecordActorAction(this, "AnimationTrigger", param);
-        AnimatorSafety.SetTrigger(animator, param);
+        // Do not let landing, jumping or a weapon action erase a shield action
+        // queued in the same frame on the shared Love controller.
+        AnimatorSafety.SetTrigger(animator, param, preserveShieldTriggers: true);
     }
 }

@@ -45,9 +45,10 @@ public class PlayerCombat : MonoBehaviour
         // A character held in the crystal frog's mouth has lost control: no
         // attack may start or continue while the tongue owns the body.
         if (body != null && body.tongueFrozen) canAttack = false;
-        // Raised shield owns the mouse: no weapon press, hold, release or charge
-        // may continue while RMB is held.
-        bool shieldHeld = PlayerShield.IsShieldHeld;
+        // Raised shield and its animation own the mouse: no weapon press, hold,
+        // release or charge may continue while RMB is held or a shield clip plays.
+        bool shieldHeld = PlayerShield.IsShieldHeld || PlayerShield.IsParrying ||
+                          PlayerShield.IsAnimationActiveFor(body);
         bool blocked = DialogueUI.IsDialogueBlockingInput ||
                        (inventory != null && inventory.IsOpen) || shieldHeld ||
                        (body != null && body.scriptedMove) ||
