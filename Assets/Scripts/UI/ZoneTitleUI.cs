@@ -213,11 +213,12 @@ public sealed class ZoneTitleUI : MonoBehaviour
         }
 
         alpha = Mathf.MoveTowards(alpha, targetAlpha, alphaSpeed * Time.unscaledDeltaTime);
-        group.alpha = alpha;
+        if (group.alpha != alpha) group.alpha = alpha;
 
         // The banner rises into place while fading in and sinks back on exit.
         float offset = (1f - alpha) * SlideDistance;
-        content.anchoredPosition = contentBasePosition + new Vector2(0f, -offset);
+        Vector2 position = contentBasePosition + new Vector2(0f, -offset);
+        if (!content.anchoredPosition.Equals(position)) content.anchoredPosition = position;
     }
 
     private void ApplyTexts()

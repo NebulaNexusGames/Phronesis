@@ -112,7 +112,7 @@ public sealed class SaveToast : MonoBehaviour
 
     private void Update()
     {
-        if (group == null) return;
+        if (group == null || panel == null || !panel.gameObject.activeSelf) return;
 
         // Hold at full opacity, then fade out and hide.
         if (life > 0f)
@@ -121,15 +121,14 @@ public sealed class SaveToast : MonoBehaviour
             if (life <= 0f) target = 0f;
         }
 
-        group.alpha = Mathf.MoveTowards(group.alpha, target, fadeSpeed * Time.unscaledDeltaTime);
+        float alpha = Mathf.MoveTowards(group.alpha, target, fadeSpeed * Time.unscaledDeltaTime);
+        if (group.alpha != alpha) group.alpha = alpha;
 
-        if (panel != null)
-        {
-            float rise = Mathf.Lerp(0f, 18f, group.alpha);
-            panel.anchoredPosition = basePosition + new Vector2(0f, rise);
-        }
+        float rise = Mathf.Lerp(0f, 18f, group.alpha);
+        Vector2 position = basePosition + new Vector2(0f, rise);
+        if (!panel.anchoredPosition.Equals(position)) panel.anchoredPosition = position;
 
-        if (target <= 0f && group.alpha <= 0.01f && panel != null && panel.gameObject.activeSelf)
+        if (target <= 0f && group.alpha <= 0.01f)
             panel.gameObject.SetActive(false);
     }
 }
