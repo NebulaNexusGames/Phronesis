@@ -77,6 +77,7 @@ public class TrainingDummy : MonoBehaviour, IDamageable
 
     private void Update()
     {
+        if (EntityAnimationGroup.IsFrozen) return;
         if (redDummy) FacePlayer();
         UpdateWobble();
     }

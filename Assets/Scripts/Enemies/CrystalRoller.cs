@@ -1034,6 +1034,8 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void Update()
     {
+        if (EntityAnimationGroup.IsFrozen || PlayerShield.IsParrying) return;
+
         if (visionTriggerObject != null) visionTriggerObject.transform.position = transform.position;
         FindNearestPlayer();
         UpdateParryFeedback(Time.deltaTime);
@@ -1154,9 +1156,10 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void FixedUpdate()
     {
-        // ACE owns transforms and kinematic state during replay. Never drive a
-        // missing or kinematic Rigidbody from the normal AI physics step.
-        if (body == null || body.isKinematic || ReplayManager.IsPlaying) return;
+        // ACE, the common entity freeze and scripted cutscenes own transforms
+        // and kinematic state. Never drive normal AI underneath them.
+        if (EntityAnimationGroup.IsFrozen || PlayerShield.IsParrying ||
+            body == null || body.isKinematic || ReplayManager.IsPlaying) return;
 
         if (Time.unscaledTime >= nextPairRefresh)
         {

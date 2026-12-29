@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
@@ -48,10 +49,32 @@ public sealed class HudPresence : MonoBehaviour
         public bool OriginalInteractable;
     }
 
+    private sealed class PhotoCanvasState
+    {
+        public Canvas Canvas;
+        public GraphicRaycaster Raycaster;
+        public bool CanvasEnabled;
+        public bool RaycasterEnabled;
+    }
+
+    private sealed class HiddenObjectState
+    {
+        public GameObject Object;
+        public bool OriginalActive;
+        public bool PhotoHidden;
+        public bool ReplayHidden;
+    }
+
     private readonly List<CanvasGroup> groups = new List<CanvasGroup>();
     private readonly List<Transform> groupRoots = new List<Transform>();
     private readonly List<ReplayCanvasState> replayCanvasStates = new List<ReplayCanvasState>();
-    private readonly List<GameObject> replayHiddenObjects = new List<GameObject>();
+    private readonly List<PhotoCanvasState> photoHiddenCanvases = new List<PhotoCanvasState>();
+    // Photo and replay can hide the same world-space prompt. Keep one original
+    // active value and independent owners so either restore is safe.
+    private readonly List<HiddenObjectState> hiddenObjects = new List<HiddenObjectState>();
+    private bool userHidden;
+    private bool photoModeHidden;
+    private float nextPhotoCanvasScan;
 
     private PlayerInventory inventory;
     private Transform mainCanvas;
@@ -68,6 +91,57 @@ public sealed class HudPresence : MonoBehaviour
     private float appliedAlpha = float.NaN;
     private bool appliedInteractive;
     private bool applyDirty = true;
+
+    /// <summary>Photo mode owns the gameplay HUD, independently of F1.</summary>
+    public static void SetPhotoModeHidden(bool hidden)
+    {
+        EnsureInstance();
+        if (instance == null) return;
+
+        bool wasPhotoHidden = instance.photoModeHidden;
+        instance.photoModeHidden = hidden;
+        instance.lastActivity = Time.unscaledTime;
+        if (hidden)
+        {
+            instance.alpha = 0f;
+            instance.revealPending = true;
+            instance.RefreshPhotoCanvasHiding(true);
+        }
+        else
+        {
+            instance.RestorePhotoCanvasStates();
+            if (wasPhotoHidden && !instance.userHidden)
+            {
+                instance.alpha = 0f;
+                instance.revealPending = true;
+            }
+        }
+
+        instance.applyDirty = true;
+        instance.Apply();
+    }
+
+    /// <summary>Toggles only the gameplay HUD. Other UI is unaffected.</summary>
+    public static void ToggleGameplayHud()
+    {
+        EnsureInstance();
+        if (instance == null) return;
+
+        instance.userHidden = !instance.userHidden;
+        instance.lastActivity = Time.unscaledTime;
+        instance.revealPending = false;
+        bool forcedHidden = instance.photoModeHidden || instance.replayHidden ||
+            instance.cutsceneHidden || PlayerInput.StasisLocked;
+        instance.alpha = instance.userHidden || forcedHidden ? 0f : 1f;
+        instance.applyDirty = true;
+        instance.Apply();
+        Debug.Log("Gameplay HUD " + (instance.userHidden || forcedHidden ? "hidden (F1)." : "visible (F1)."));
+    }
+
+    public static bool GameplayHudHiddenByUser
+    {
+        get { return instance != null && instance.userHidden; }
+    }
 
     /// <summary>
     /// Forces the gameplay HUD to fade out for a cutscene (boss intro, bridge
@@ -177,11 +251,190 @@ public sealed class HudPresence : MonoBehaviour
         alpha = 0f;
         revealPending = true;
         cutsceneHidden = false;
+        bool keepPhotoHidden = photoModeHidden;
+        RestorePhotoCanvasStates();
+        photoModeHidden = keepPhotoHidden;
         lastActivity = Time.unscaledTime;
         nextReplayCanvasScan = 0f;
+        nextPhotoCanvasScan = 0f;
         PruneReplayCanvasHiding();
+        if (photoModeHidden) RefreshPhotoCanvasHiding(true);
         if (replayHidden) RefreshReplayCanvasHiding(true);
         Apply();
+    }
+
+    // ---------------------------------------------------- photo HUD hiding
+
+    private static bool IsPhotoModeOverlay(Canvas canvas)
+    {
+        if (canvas == null) return true;
+        // Only controls that photo mode itself or another modal flow needs stay
+        // visible. Other bracketed runtime UI (screen effects, zone titles,
+        // cheats, toasts, death/end screens) is gameplay presentation and must
+        // be hidden with the rest of the world HUD.
+        string name = canvas.gameObject.name;
+        return name == "[PhotoMode]" || name == "[PauseMenu]" ||
+            name == "[SceneFade]" || name == "[Loading Progress]" ||
+            name == "[Phronesis ACE Replay Controls]" ||
+            name == "[ACE Replay Browser Canvas]" ||
+            name.StartsWith("[ACE Replay", System.StringComparison.Ordinal);
+    }
+
+    private PhotoCanvasState FindPhotoCanvasState(Canvas canvas)
+    {
+        for (int i = 0; i < photoHiddenCanvases.Count; i++)
+            if (photoHiddenCanvases[i].Canvas == canvas) return photoHiddenCanvases[i];
+        return null;
+    }
+
+    private HiddenObjectState FindHiddenObject(GameObject target)
+    {
+        for (int i = 0; i < hiddenObjects.Count; i++)
+            if (hiddenObjects[i].Object == target) return hiddenObjects[i];
+        return null;
+    }
+
+    private void SetObjectHidden(GameObject target, bool photoOwner, bool replayOwner)
+    {
+        if (target == null) return;
+        HiddenObjectState state = FindHiddenObject(target);
+        if (state == null)
+        {
+            state = new HiddenObjectState
+            {
+                Object = target,
+                OriginalActive = target.activeSelf
+            };
+            hiddenObjects.Add(state);
+        }
+        if (photoOwner) state.PhotoHidden = true;
+        if (replayOwner) state.ReplayHidden = true;
+        if (target.activeSelf) target.SetActive(false);
+    }
+
+    private void RestoreObjectOwners(bool photoOwner, bool replayOwner)
+    {
+        for (int i = hiddenObjects.Count - 1; i >= 0; i--)
+        {
+            HiddenObjectState state = hiddenObjects[i];
+            if (state == null || state.Object == null)
+            {
+                hiddenObjects.RemoveAt(i);
+                continue;
+            }
+            if (photoOwner) state.PhotoHidden = false;
+            if (replayOwner) state.ReplayHidden = false;
+            if (state.PhotoHidden || state.ReplayHidden) continue;
+
+            if (state.Object.activeSelf != state.OriginalActive)
+                state.Object.SetActive(state.OriginalActive);
+            hiddenObjects.RemoveAt(i);
+        }
+    }
+
+    private void EnforceObjectOwners(bool photoOwner, bool replayOwner)
+    {
+        for (int i = hiddenObjects.Count - 1; i >= 0; i--)
+        {
+            HiddenObjectState state = hiddenObjects[i];
+            if (state == null || state.Object == null)
+            {
+                hiddenObjects.RemoveAt(i);
+                continue;
+            }
+            bool hidden = (photoOwner && state.PhotoHidden) ||
+                          (replayOwner && state.ReplayHidden);
+            if (hidden && state.Object.activeSelf) state.Object.SetActive(false);
+        }
+    }
+
+    private void PruneHiddenObjects()
+    {
+        for (int i = hiddenObjects.Count - 1; i >= 0; i--)
+            if (hiddenObjects[i] == null || hiddenObjects[i].Object == null)
+                hiddenObjects.RemoveAt(i);
+    }
+
+    private static void HidePhotoCanvas(PhotoCanvasState state)
+    {
+        if (state == null || state.Canvas == null) return;
+        state.Canvas.enabled = false;
+        if (state.Raycaster != null) state.Raycaster.enabled = false;
+    }
+
+    private static GameObject FindInteractionPromptRoot()
+    {
+        // GameObject.Find misses an inactive runtime prompt root. Include the
+        // manager component so photo/replay hiding can preserve its state.
+        InteractionPromptManager[] managers = Object.FindObjectsByType<InteractionPromptManager>(
+            FindObjectsInactive.Include);
+        for (int i = 0; i < managers.Length; i++)
+            if (managers[i] != null) return managers[i].gameObject;
+        return GameObject.Find("[InteractionPrompts]");
+    }
+
+    private void RefreshPhotoCanvasHiding(bool force)
+    {
+        if (!photoModeHidden) return;
+        if (!force && Time.unscaledTime < nextPhotoCanvasScan) return;
+        nextPhotoCanvasScan = Time.unscaledTime + 0.2f;
+
+        Canvas[] canvases = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include);
+        for (int i = 0; i < canvases.Length; i++)
+        {
+            Canvas canvas = canvases[i];
+            if (canvas == null || IsPhotoModeOverlay(canvas)) continue;
+            if (FindPhotoCanvasState(canvas) != null) continue;
+
+            GraphicRaycaster raycaster = canvas.GetComponent<GraphicRaycaster>();
+            PhotoCanvasState state = new PhotoCanvasState
+            {
+                Canvas = canvas,
+                Raycaster = raycaster,
+                CanvasEnabled = canvas.enabled,
+                RaycasterEnabled = raycaster != null && raycaster.enabled
+            };
+            photoHiddenCanvases.Add(state);
+            HidePhotoCanvas(state);
+        }
+
+        // Interaction prompts can be world-space rather than children of the
+        // main Canvas, so hide them through the shared owner-aware object state.
+        GameObject prompts = FindInteractionPromptRoot();
+        SetObjectHidden(prompts, photoOwner: true, replayOwner: false);
+
+        EnforcePhotoCanvasHiding();
+    }
+
+    private void EnforcePhotoCanvasHiding()
+    {
+        if (!photoModeHidden) return;
+        for (int i = photoHiddenCanvases.Count - 1; i >= 0; i--)
+        {
+            PhotoCanvasState state = photoHiddenCanvases[i];
+            if (state.Canvas == null)
+            {
+                photoHiddenCanvases.RemoveAt(i);
+                continue;
+            }
+            HidePhotoCanvas(state);
+        }
+        EnforceObjectOwners(photoOwner: true, replayOwner: false);
+    }
+
+    private void RestorePhotoCanvasStates()
+    {
+        for (int i = 0; i < photoHiddenCanvases.Count; i++)
+        {
+            PhotoCanvasState state = photoHiddenCanvases[i];
+            if (state.Canvas == null) continue;
+            state.Canvas.enabled = state.CanvasEnabled;
+            if (state.Raycaster != null) state.Raycaster.enabled = state.RaycasterEnabled;
+        }
+        photoHiddenCanvases.Clear();
+
+        RestoreObjectOwners(photoOwner: true, replayOwner: false);
+        nextPhotoCanvasScan = 0f;
     }
 
     // ---------------------------------------------------- replay HUD hiding
@@ -204,16 +457,11 @@ public sealed class HudPresence : MonoBehaviour
         if (!force && Time.unscaledTime < nextReplayCanvasScan) return;
         nextReplayCanvasScan = Time.unscaledTime + 0.2f;
 
-        // Hide the authored world-space interaction prompts too.
-        if (replayHiddenObjects.Count == 0 || force)
-        {
-            GameObject prompts = GameObject.Find("[InteractionPrompts]");
-            if (prompts != null && prompts.activeSelf)
-            {
-                prompts.SetActive(false);
-                replayHiddenObjects.Add(prompts);
-            }
-        }
+        // Hide the authored world-space interaction prompts too. If photo mode
+        // already hid the prompt, SetObjectHidden preserves the original active
+        // value instead of mistaking the hidden state for the authored one.
+        GameObject prompts = FindInteractionPromptRoot();
+        SetObjectHidden(prompts, photoOwner: false, replayOwner: true);
 
         Canvas[] canvases = Object.FindObjectsByType<Canvas>(
             FindObjectsInactive.Include);
@@ -272,16 +520,7 @@ public sealed class HudPresence : MonoBehaviour
             if (state.Group.interactable) state.Group.interactable = false;
         }
 
-        for (int i = replayHiddenObjects.Count - 1; i >= 0; i--)
-        {
-            GameObject hidden = replayHiddenObjects[i];
-            if (hidden == null)
-            {
-                replayHiddenObjects.RemoveAt(i);
-                continue;
-            }
-            if (hidden.activeSelf) hidden.SetActive(false);
-        }
+        EnforceObjectOwners(photoOwner: false, replayOwner: true);
     }
 
     private void PruneReplayCanvasHiding()
@@ -292,8 +531,7 @@ public sealed class HudPresence : MonoBehaviour
             if (state != null && state.Canvas != null && state.Group != null) continue;
             replayCanvasStates.RemoveAt(i);
         }
-        for (int i = replayHiddenObjects.Count - 1; i >= 0; i--)
-            if (replayHiddenObjects[i] == null) replayHiddenObjects.RemoveAt(i);
+        PruneHiddenObjects();
     }
 
     private void RestoreReplayCanvasHiding()
@@ -318,9 +556,7 @@ public sealed class HudPresence : MonoBehaviour
         }
         replayCanvasStates.Clear();
 
-        for (int i = 0; i < replayHiddenObjects.Count; i++)
-            if (replayHiddenObjects[i] != null) replayHiddenObjects[i].SetActive(true);
-        replayHiddenObjects.Clear();
+        RestoreObjectOwners(photoOwner: false, replayOwner: true);
         nextReplayCanvasScan = 0f;
     }
 
@@ -355,6 +591,26 @@ public sealed class HudPresence : MonoBehaviour
     {
         RegisterLateGroups();
         PruneGroups();
+
+        if (CanToggleGameplayHud() && PlayerInput.KeyPressedRaw(KeyCode.F1))
+            ToggleGameplayHud();
+
+        if (photoModeHidden)
+        {
+            alpha = 0f;
+            revealPending = true;
+            lastActivity = Time.unscaledTime;
+            Apply();
+            RefreshPhotoCanvasHiding(false);
+            EnforcePhotoCanvasHiding();
+            if (replayHidden)
+            {
+                RefreshReplayCanvasHiding(false);
+                EnforceReplayCanvasHiding();
+            }
+            return;
+        }
+
         if (groups.Count == 0 && !replayHidden) return;
 
         float dt = Time.unscaledDeltaTime;
@@ -372,9 +628,10 @@ public sealed class HudPresence : MonoBehaviour
             return;
         }
 
-        if (stasis)
+        if (userHidden || stasis)
         {
-            // Trapped in the crystal: no HUD at all, only the hint canvas.
+            // F1 and the spawn stasis both own a hard HUD hide. Neither one
+            // changes the visibility of dialogue, menus or system overlays.
             alpha = 0f;
             revealPending = true;
             lastActivity = Time.unscaledTime;
@@ -414,7 +671,9 @@ public sealed class HudPresence : MonoBehaviour
 
     private void Apply()
     {
-        bool interactive = alpha > 0.01f;
+        bool hidden = photoModeHidden || userHidden || replayHidden;
+        if (hidden) alpha = 0f;
+        bool interactive = !hidden && alpha > 0.01f;
         if (!applyDirty && alpha == appliedAlpha && interactive == appliedInteractive) return;
         applyDirty = false;
         appliedAlpha = alpha;
@@ -423,7 +682,7 @@ public sealed class HudPresence : MonoBehaviour
         {
             CanvasGroup group = groups[i];
             if (group == null) continue;
-            group.alpha = alpha;
+            group.alpha = hidden ? 0f : alpha;
             group.blocksRaycasts = interactive;
             group.interactable = interactive;
         }
@@ -482,6 +741,17 @@ public sealed class HudPresence : MonoBehaviour
         AddGroup(root);
     }
 
+    private bool CanToggleGameplayHud()
+    {
+        if (GameFlow.Paused || GameFlow.PhotoMode || GameFlow.InputBlocked) return false;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsReplayActive ||
+            SceneFade.IsTransitioning) return false;
+        if (PlayerInput.StasisLocked || PlayerInput.HealingLocked) return false;
+        if (PauseMenu.Instance != null && PauseMenu.Instance.IsOpen) return false;
+        string sceneName = SceneManager.GetActiveScene().name;
+        return sceneName != "Menu" && sceneName != "AlphaIntro" && sceneName != "AlphaEnd";
+    }
+
     private bool IsInterfaceBlocked()
     {
         if (GameFlow.Paused || GameFlow.PhotoMode || GameFlow.InputBlocked) return true;
@@ -532,6 +802,7 @@ public sealed class HudPresence : MonoBehaviour
         groups.Clear();
         groupRoots.Clear();
         replayCanvasStates.Clear();
-        replayHiddenObjects.Clear();
+        photoHiddenCanvases.Clear();
+        hiddenObjects.Clear();
     }
 }

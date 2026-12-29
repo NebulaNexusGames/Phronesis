@@ -163,7 +163,10 @@ public class MergeController : MonoBehaviour
 
     private void Update()
     {
-        if (ReplayManager.IsPlaying) return;
+        // Merge/split transitions are entity motion too. Do not advance them
+        // underneath pause, photo mode, replay or the common entity freeze.
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused) return;
 
         // Cache where Love stands while it is active. The moment it hides for a
         // split, the halves' own transforms are stale again, so anything that
@@ -183,7 +186,7 @@ public class MergeController : MonoBehaviour
 
 
         if (DialogueUI.IsDialogueBlockingInput || GameFlow.InputBlocked ||
-            GameFlow.Paused || GameFlow.PhotoMode) return;
+            GameFlow.Paused || GameFlow.PhotoModePaused) return;
         if (DeathRunMode.Active) return;
 
         if (!PlayerInput.MergePressed()) return;

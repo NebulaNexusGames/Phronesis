@@ -42,8 +42,9 @@ public class AcidCloud : MonoBehaviour
     private Collider[] overlapBuffer;
     private AudioSource ambientSource;
     private static bool GameplaySuspended =>
-        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+        ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+        GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen ||
+        Time.timeScale <= 0f;
     private readonly HashSet<GameObject> damagedThisTick = new HashSet<GameObject>();
     private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 

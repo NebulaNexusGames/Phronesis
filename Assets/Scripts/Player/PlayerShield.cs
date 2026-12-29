@@ -47,6 +47,19 @@ public class PlayerShield : MonoBehaviour
     public static bool IsParrying => Instance != null && Instance.isActiveAndEnabled &&
         !ReplayManager.IsPlaying && !DeathRunMode.Active && (Instance.parrying || Instance.timeFrozen);
 
+    /// <summary>
+    /// True when a live parry belongs to the scene being loaded. A stale
+    /// DontDestroyOnLoad/static reference from the outgoing scene must not keep
+    /// the new scene's clock at zero.
+    /// </summary>
+    internal static bool IsParryInScene(UnityEngine.SceneManagement.Scene scene)
+    {
+        PlayerShield shield = Instance;
+        return shield != null && shield.isActiveAndEnabled &&
+            shield.gameObject.scene.handle == scene.handle &&
+            (shield.parrying || shield.timeFrozen);
+    }
+
     /// <summary>True while a shield owns Love's animation, including a steady hold and its release tail.</summary>
     public bool IsAnimationActive => held || parrying || timeFrozen || animationLock > 0f ||
         hideShieldAfterAnimation || !string.IsNullOrEmpty(pendingShieldTrigger) ||
@@ -54,6 +67,25 @@ public class PlayerShield : MonoBehaviour
 
     /// <summary>True when this shield belongs to the supplied character.</summary>
     public bool Controls(CharacterBody character) => body != null && body == character;
+
+    /// <summary>
+    /// Identifies the rig owned by a live parry. The common entity freeze must
+    /// leave this rig to PlayerShield's unscaled-time parry sequence.
+    /// </summary>
+    internal bool IsParryAnimator(Animator candidate)
+    {
+        return animator != null && animator == candidate && (parrying || timeFrozen);
+    }
+
+    private bool ParryCameraSceneChanged
+    {
+        get
+        {
+            int activeHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
+            if (parrySceneHandle >= 0) return parrySceneHandle != activeHandle;
+            return parryCamera != null && parryCamera.gameObject.scene.handle != activeHandle;
+        }
+    }
 
     /// <summary>Shield animation state for one body, without affecting the boss's shared controller.</summary>
     public static bool IsAnimationActiveFor(CharacterBody character)
@@ -139,16 +171,22 @@ public class PlayerShield : MonoBehaviour
     private bool parryOwnsTimeScale;
     private float savedFov = -1f;
     private Camera parryCamera;
+    private int parrySceneHandle = -1;
     private bool replayExitPending;
+    private bool deathCleanupDone;
     private bool restoreGameplayTimeAfterFlow;
+    private bool restoreCameraAfterFlow;
     private float gameplayTimeScaleBeforeFlow = 1f;
 
     /// <summary>
-    /// The parry runs on unscaled time so it can freeze gameplay, but the pause
-    /// menu and photo mode must also freeze the parry itself. While either is
-    /// open the sequence holds its current frame, the dimmer and the time stop.
+    /// The parry runs on unscaled time so it can freeze gameplay, but pause,
+    /// photo mode, the common entity freeze and replay must also suspend it.
+    /// While one of those owners is active the sequence holds its current frame,
+    /// the dimmer and the time stop.
     /// </summary>
-    private static bool Suspended => GameFlow.Paused || GameFlow.PhotoMode;
+    private static bool Suspended => GameFlow.Paused || GameFlow.PhotoMode ||
+        GameFlow.PhotoModePaused || EntityAnimationGroup.IsFrozen ||
+        EntityAnimationGroup.IsReplayActive;
 
     private void Awake()
     {
@@ -181,6 +219,7 @@ public class PlayerShield : MonoBehaviour
     private void OnEnable()
     {
         ResolveReferences();
+        deathCleanupDone = false;
         // ACE applies the archived pose while gameplay scripts are still
         // disabled. Re-enabling a script must not overwrite that pose with Idle.
         // The first later Update reconciles a shield that was left in the archive.
@@ -218,8 +257,12 @@ public class PlayerShield : MonoBehaviour
         timeFrozen = false;
         parryOwnsTimeScale = false;
         hasSavedAnimatorState = false;
-        savedFov = -1f;
-        parryCamera = null;
+        if (!restoreCameraAfterFlow)
+        {
+            savedFov = -1f;
+            parryCamera = null;
+            parrySceneHandle = -1;
+        }
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
         if (animator != null)
         {
@@ -232,11 +275,13 @@ public class PlayerShield : MonoBehaviour
             // overwrite an archived final pose.
             try
             {
-                if (animator.isInitialized && animator.runtimeAnimatorController != null)
+                if (!EntityAnimationGroup.IsFrozen && animator.isInitialized &&
+                    animator.runtimeAnimatorController != null)
                     animator.Play("Idle", 0, 0f);
             }
             catch (UnityException) { }
         }
+        RestoreDeferredCameraAfterFlow();
     }
 
     private void OnDisable()
@@ -259,8 +304,8 @@ public class PlayerShield : MonoBehaviour
     /// <summary>Returns a hard-reset body to Idle without advancing the Animator manually.</summary>
     private void ResetShieldPose()
     {
-        if (ReplayManager.IsPlaying || !isActiveAndEnabled || animator == null ||
-            !animator.gameObject.activeInHierarchy || !animator.isInitialized ||
+        if (EntityAnimationGroup.IsFrozen || ReplayManager.IsPlaying || !isActiveAndEnabled ||
+            animator == null || !animator.gameObject.activeInHierarchy || !animator.isInitialized ||
             animator.runtimeAnimatorController == null) return;
         ResetShieldTriggers();
         SetShieldParameter(heldParameter, false);
@@ -272,7 +317,7 @@ public class PlayerShield : MonoBehaviour
     private bool HasShieldRuntime => held || parrying || timeFrozen || animationLock > 0f ||
         hideShieldAfterAnimation || !string.IsNullOrEmpty(pendingShieldTrigger) ||
         parryRoutine != null || parryOwnsTimeScale || parryTimer > 0f ||
-        ShieldStateOwnsAnimation();
+        restoreCameraAfterFlow || restoreGameplayTimeAfterFlow || ShieldStateOwnsAnimation();
 
     private static bool IsMissingProjectile(IParryableProjectile projectile)
     {
@@ -294,11 +339,13 @@ public class PlayerShield : MonoBehaviour
         bool replaying = ReplayManager.IsPlaying;
         bool parryActive = parrying || timeFrozen;
         IParryableProjectile cancelledProjectile = pendingProjectile;
+        if (DeathRunMode.Active) restoreGameplayTimeAfterFlow = false;
 
         // ACE captures Time.timeScale before it disables gameplay scripts. If a
         // parry freeze is active, that captured value is zero. Remember the
         // gameplay value so ReconcileReplayExit can undo ACE's zero restore.
-        if ((replaying || Suspended) && (parryActive || timeFrozen || parryOwnsTimeScale))
+        if (!DeathRunMode.Active && (replaying || Suspended) &&
+            (parryActive || timeFrozen || parryOwnsTimeScale))
         {
             // ACE, pause and photo mode can all interrupt the coroutine before
             // it gets a chance to restore the clock. Remember the pre-parry
@@ -317,7 +364,12 @@ public class PlayerShield : MonoBehaviour
         {
             // Never un-freeze the world while a menu or replay still owns the
             // freeze; otherwise hand back the exact scale this parry captured.
-            if (!replaying && !GameFlow.Paused && !GameFlow.PhotoMode)
+            if (DeathRunMode.Active)
+            {
+                // DeathSceneController owns the clock from this point on.
+                restoreGameplayTimeAfterFlow = false;
+            }
+            else if (!replaying && !Suspended)
             {
                 Time.timeScale = savedTimeScale;
                 restoreGameplayTimeAfterFlow = false;
@@ -334,11 +386,14 @@ public class PlayerShield : MonoBehaviour
         {
             try
             {
-                animator.enabled = savedAnimatorEnabled;
+                // Do not evaluate the rig while it still has the parry's
+                // unscaled/zero-speed settings. Configure first, enable last.
+                animator.enabled = false;
                 animator.updateMode = savedAnimatorMode;
                 animator.speed = savedAnimatorSpeed > 0f ? savedAnimatorSpeed : 1f;
                 animator.cullingMode = savedAnimatorCullingMode;
                 animator.applyRootMotion = savedAnimatorApplyRootMotion;
+                animator.enabled = savedAnimatorEnabled;
             }
             catch (UnityException)
             {
@@ -350,10 +405,32 @@ public class PlayerShield : MonoBehaviour
         // A parry started before replay must not leave its world dimmer or
         // camera zoom active underneath ACE's replay camera. Restore those
         // gameplay effects; ACE still owns Time.timeScale and the replay pose.
+        // Photo mode instead owns the lens until it exits. A camera from an
+        // outgoing scene is also deferred so it can be discarded, not applied
+        // to the newly active scene.
+        bool cameraSceneChanged = ParryCameraSceneChanged;
+        bool deferCameraRestore = cameraSceneChanged || (GameFlow.PhotoMode && !replaying);
         if (parryActive || ParryWorldDimmer.IsApplied || savedFov > 0f || parryCamera != null)
         {
             ParryWorldDimmer.Restore();
-            RestoreCameraZoom(restoreDuringReplay: replaying);
+            if (DeathRunMode.Active)
+            {
+                // The death sequence owns its camera and must not inherit a
+                // gameplay/parry lens during the transition.
+                restoreCameraAfterFlow = false;
+                savedFov = -1f;
+                parryCamera = null;
+                parrySceneHandle = -1;
+            }
+            else if (deferCameraRestore)
+            {
+                restoreCameraAfterFlow = true;
+            }
+            else
+            {
+                restoreCameraAfterFlow = false;
+                RestoreCameraZoom(restoreDuringReplay: replaying);
+            }
         }
         parrying = false;
         held = false;
@@ -378,15 +455,55 @@ public class PlayerShield : MonoBehaviour
             // archived parameters immediately after disabling gameplay scripts.
             try
             {
-                if (animator.isInitialized)
+                if (animator.isInitialized &&
+                    (!EntityAnimationGroup.IsFrozen || parryActive || replaying))
                 {
-                    ResetShieldTriggers();
+                    ResetShieldTriggers(force: parryActive || replaying);
                     animator.SetBool(heldParameter, false);
                     animator.SetBool(AnimationParameter, false);
                 }
             }
             catch (UnityException) { }
         }
+    }
+
+    /// <summary>
+    /// Restores a parry camera after photo/pause/replay releases the lens.
+    /// The camera and FOV are retained only when cleanup was deferred.
+    /// </summary>
+    internal static void RestoreDeferredCameraAfterFlow()
+    {
+        if (Instance != null) Instance.RestoreDeferredCameraAfterFlow();
+    }
+
+    private void RestoreDeferredCameraAfterFlow()
+    {
+        if (!restoreCameraAfterFlow) return;
+
+        // Do not apply an outgoing scene's lens to Camera.main in the new scene.
+        // Discard it even while ACE owns the replay camera.
+        if (ParryCameraSceneChanged)
+        {
+            savedFov = -1f;
+            parryCamera = null;
+            parrySceneHandle = -1;
+            restoreCameraAfterFlow = false;
+            return;
+        }
+
+        if (DeathRunMode.Active)
+        {
+            savedFov = -1f;
+            parryCamera = null;
+            parrySceneHandle = -1;
+            restoreCameraAfterFlow = false;
+            return;
+        }
+        if (ReplayManager.IsPlaying || GameFlow.PhotoMode || GameFlow.Paused ||
+            GameFlow.PhotoModePaused || EntityAnimationGroup.IsFrozen) return;
+
+        RestoreCameraZoom();
+        restoreCameraAfterFlow = false;
     }
 
     internal static bool RestoreDeferredGameplayTimeAfterFlow()
@@ -399,20 +516,44 @@ public class PlayerShield : MonoBehaviour
 
     private bool RestoreDeferredGameplayTime()
     {
-        if (!restoreGameplayTimeAfterFlow) return false;
-        if (ReplayManager.IsPlaying || Suspended || timeFrozen || parrying || parryOwnsTimeScale)
-            return false;
+        // PhotoMode's free camera suspends an *active* parry, but it must not
+        // prevent a canceled parry from handing its saved gameplay clock back
+        // after ACE or another flow has released the world. The other owners
+        // still block restoration; PhotoMode alone only blocks an active parry.
+        if (ReplayManager.IsPlaying) return false;
         if (DeathRunMode.Active)
         {
             // The death scene owns the clock after this point; do not restore a
-            // stale pre-parry value when its transition finishes.
+            // stale pre-parry value when its transition finishes, even if a
+            // pause/photo freeze is also present.
             restoreGameplayTimeAfterFlow = false;
             return false;
         }
+        if (timeFrozen || parryOwnsTimeScale || GameFlow.Paused ||
+            GameFlow.PhotoModePaused || EntityAnimationGroup.IsFrozen ||
+            EntityAnimationGroup.IsReplayActive)
+            return false;
+        if (GameFlow.PhotoMode && parrying) return false;
 
-        restoreGameplayTimeAfterFlow = false;
-        Time.timeScale = gameplayTimeScaleBeforeFlow;
-        return true;
+        if (restoreGameplayTimeAfterFlow)
+        {
+            restoreGameplayTimeAfterFlow = false;
+            Time.timeScale = gameplayTimeScaleBeforeFlow;
+            return true;
+        }
+
+        // ParrySequence restores the gameplay clock before starting its camera
+        // pullback. Pause/photo mode can then zero the clock again while the
+        // coroutine is suspended. The parry still owns savedTimeScale until the
+        // pullback finishes, so restore that value instead of the pause menu's
+        // possibly-zero previousTimeScale.
+        if (parrying)
+        {
+            Time.timeScale = savedTimeScale;
+            return true;
+        }
+
+        return false;
     }
 
     private void Update()
@@ -421,10 +562,26 @@ public class PlayerShield : MonoBehaviour
         // performs the gameplay-effect cleanup on replay entry; Update must not
         // write a live shield trigger over an archived frame.
         if (ReplayManager.IsPlaying) return;
-        // Pause and photo mode hold the current stance and parry frame. Raw
-        // input queries must not turn into a release while the game is suspended.
-        if (Suspended) return;
+        if (!DeathRunMode.Active) deathCleanupDone = false;
+        // Death owns the transition even when pause/photo has suspended the
+        // normal shield update. Cancel runtime ownership once before honoring
+        // that suspension; replay above remains the exclusive animator owner.
+        if (DeathRunMode.Active)
+        {
+            if (!deathCleanupDone)
+            {
+                deathCleanupDone = true;
+                RestoreDeferredGameplayTime();
+                RestoreDeferredCameraAfterFlow();
+                if (HasShieldRuntime) CancelShieldRuntime(force: true);
+            }
+            return;
+        }
+        // Pause, photo mode and the common entity freeze hold the current
+        // stance and parry frame. Raw input must not release them underneath.
+        if (Suspended || EntityAnimationGroup.IsFrozen) return;
         RestoreDeferredGameplayTime();
+        RestoreDeferredCameraAfterFlow();
         if (replayExitPending)
         {
             // Keep the handoff pending while a menu/photo freeze owns the clock.
@@ -535,6 +692,7 @@ public class PlayerShield : MonoBehaviour
         if (ReplayManager.IsPlaying || DeathRunMode.Active) return;
 
         RestoreDeferredGameplayTime();
+        RestoreDeferredCameraAfterFlow();
 
         bool archivedHeld = false;
         if (animator != null && animator.isInitialized)
@@ -569,14 +727,15 @@ public class PlayerShield : MonoBehaviour
 
     private void SetShieldParameter(string parameterName, bool value)
     {
-        if (animator == null) return;
+        if (animator == null || (EntityAnimationGroup.IsFrozen && !IsParryAnimator(animator))) return;
         try { animator.SetBool(parameterName, value); }
         catch (UnityException) { }
     }
 
-    private void ResetShieldTriggers()
+    private void ResetShieldTriggers(bool force = false)
     {
         if (animator == null || !animator.isInitialized) return;
+        if (EntityAnimationGroup.IsFrozen && !force && !IsParryAnimator(animator)) return;
         try
         {
             // Only the four shield triggers belong to this component. Resetting
@@ -697,6 +856,11 @@ public class PlayerShield : MonoBehaviour
             pendingShieldTrigger = null;
             return false;
         }
+        if (EntityAnimationGroup.IsFrozen && !IsParryAnimator(animator))
+        {
+            pendingShieldTrigger = triggerName;
+            return false;
+        }
         if (!animator.enabled || animator.runtimeAnimatorController == null || !animator.isInitialized)
         {
             // Unity initializes an active Animator on its own. Keep the request
@@ -796,7 +960,7 @@ public class PlayerShield : MonoBehaviour
     public bool TryParry(IParryableProjectile projectile, Vector3 contactPoint, Vector3 sourcePosition)
     {
         if (!isActiveAndEnabled || ReplayManager.IsPlaying || Suspended || DeathRunMode.Active ||
-            parrying || IsMissingProjectile(projectile) ||
+            EntityAnimationGroup.IsFrozen || parrying || IsMissingProjectile(projectile) ||
             projectile.ParryType == ParryType.NoParry)
             return false;
         if (merge != null && !merge.IsMerged) return false;
@@ -850,21 +1014,32 @@ public class PlayerShield : MonoBehaviour
         return true;
     }
 
-    private void AbortParryForReplay()
+    private void AbortParryForFlow()
     {
         // Do not stop the currently executing coroutine through CancelShieldRuntime;
-        // clearing the handle first lets the cleanup run to completion.
-        replayExitPending = true;
+        // clearing the handle first lets the cleanup run to completion. Death
+        // owns its own reconciliation and must not leave a replay-exit request.
+        replayExitPending = ReplayManager.IsPlaying && !DeathRunMode.Active;
         parryRoutine = null;
         CancelShieldRuntime(force: true);
     }
 
     private IEnumerator ParrySequence()
     {
+        // A flow may start before the coroutine gets its first execution. Do
+        // not capture live animator/clock state underneath ACE or death.
+        if (ReplayManager.IsPlaying || DeathRunMode.Active)
+        {
+            AbortParryForFlow();
+            yield break;
+        }
+
         savedTimeScale = Time.timeScale;
         // A new accepted parry supersedes any deferred restore from an earlier
-        // interrupted sequence; this sequence now owns the gameplay clock.
+        // interrupted sequence; this sequence now owns the gameplay clock and
+        // camera. The new sequence captures its own lens below.
         restoreGameplayTimeAfterFlow = false;
+        restoreCameraAfterFlow = false;
         parryOwnsTimeScale = true;
         if (animator != null)
         {
@@ -878,9 +1053,15 @@ public class PlayerShield : MonoBehaviour
 
         // Keep the original gameplay camera: ACE creates its own replay camera
         // before disabling this component, so Camera.main is not reliable then.
+        parrySceneHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
+        savedFov = -1f;
         parryCamera = Camera.main;
         Camera cam = parryCamera;
-        if (cam != null) savedFov = cam.fieldOfView;
+        if (cam != null)
+        {
+            parrySceneHandle = cam.gameObject.scene.handle;
+            savedFov = cam.fieldOfView;
+        }
 
         // The world (including all other actors and shots) stops. Love's animator
         // keeps running on unscaled time so the parry pose is visible.
@@ -897,9 +1078,9 @@ public class PlayerShield : MonoBehaviour
         while (elapsed < freezeDuration)
         {
             // Replay owns time, Animator settings and script enablement.
-            if (ReplayManager.IsPlaying)
+            if (ReplayManager.IsPlaying || DeathRunMode.Active)
             {
-                AbortParryForReplay();
+                AbortParryForFlow();
                 yield break;
             }
             // Pause menu / photo mode freeze the parry too. The elapsed timer is
@@ -923,25 +1104,26 @@ public class PlayerShield : MonoBehaviour
         // still keeps its zero time scale.
         while (Suspended)
         {
-            if (ReplayManager.IsPlaying)
+            if (ReplayManager.IsPlaying || DeathRunMode.Active)
             {
-                AbortParryForReplay();
+                AbortParryForFlow();
                 yield break;
             }
             if (animator != null) animator.speed = 0f;
             yield return null;
         }
 
-        if (ReplayManager.IsPlaying)
+        if (ReplayManager.IsPlaying || DeathRunMode.Active)
         {
-            AbortParryForReplay();
+            AbortParryForFlow();
             yield break;
         }
         if (animator != null) animator.speed = savedAnimatorSpeed;
 
         // Resume the world BEFORE returning the reflected shot. The projectile is
         // already marked parried, so it can no longer damage the player.
-        if (!ReplayManager.IsPlaying && !GameFlow.Paused && !GameFlow.PhotoMode)
+        if (!ReplayManager.IsPlaying && !DeathRunMode.Active &&
+            !GameFlow.Paused && !GameFlow.PhotoModePaused)
             Time.timeScale = savedTimeScale;
         parryOwnsTimeScale = false;
         timeFrozen = false;
@@ -970,9 +1152,9 @@ public class PlayerShield : MonoBehaviour
         float t = 0f;
         while (t < zoomOut)
         {
-            if (ReplayManager.IsPlaying)
+            if (ReplayManager.IsPlaying || DeathRunMode.Active)
             {
-                AbortParryForReplay();
+                AbortParryForFlow();
                 yield break;
             }
             if (Suspended)
@@ -1004,11 +1186,23 @@ public class PlayerShield : MonoBehaviour
 
     private void RestoreCameraZoom(bool restoreDuringReplay = false)
     {
-        Camera cam = parryCamera != null ? parryCamera : Camera.main;
+        Camera cam = parryCamera;
+        // savedFov is only positive when this sequence captured a camera. If
+        // that camera was destroyed, never substitute Camera.main from another
+        // scene (or a recreated camera) with the stale parry FOV.
+        if (ParryCameraSceneChanged || (savedFov > 0f && cam == null))
+        {
+            savedFov = -1f;
+            parryCamera = null;
+            parrySceneHandle = -1;
+            restoreCameraAfterFlow = false;
+            return;
+        }
         if ((!ReplayManager.IsPlaying || restoreDuringReplay) && savedFov > 0f && cam != null)
             cam.fieldOfView = savedFov;
         savedFov = -1f;
         parryCamera = null;
+        parrySceneHandle = -1;
         if (ReplayManager.IsPlaying && !restoreDuringReplay) return;
 
         // The parry changed the lens while the shared building/dialogue zoom was

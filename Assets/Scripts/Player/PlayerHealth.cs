@@ -97,8 +97,9 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public void TakeDamageCharacter(CharacterBody body, int amount, Vector3 sourcePosition)
     {
-        if (ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-            PlayerShield.WorldFrozen || body == null || amount <= 0 || healing || DeathRunMode.Active)
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen ||
+            body == null || amount <= 0 || healing || DeathRunMode.Active)
             return;
         if (merge == null) return;
         if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
@@ -131,6 +132,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     public void EjectCorpse(CharacterBody caughtBody, CharacterBody fallenBody, Vector3 velocity,
         Vector3 ejectionPosition, bool simpleArc = false, Vector3 landingPosition = default)
     {
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen) return;
         if (caughtBody == null || fallenBody == null || deadBody != fallenBody) return;
         // A tongue can catch the merged Love body while damage kills one of its
         // halves. In every other case the caught and fallen bodies must match.
@@ -265,7 +268,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         // Replay/photo playback restores health snapshots directly. Do not let
         // the recorded zero-HP state start a real death transition or let
         // healing/corpse timers mutate the scene underneath the replay.
-        if (ReplayManager.IsPlaying || GameFlow.PhotoMode) return;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen) return;
 
         if (shieldTimer > 0f) shieldTimer -= Time.deltaTime;
 
@@ -297,8 +301,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     /// <summary>Instantly kills a character crushed between two solid surfaces.</summary>
     public void CrushCharacter(CharacterBody body)
     {
-        if (ReplayManager.IsPlaying || body == null || BothDead) return;
-        if (GameFlow.PhotoMode) return;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen || body == null || BothDead) return;
+        if (GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen) return;
         if (DeathRunMode.Active) return;
         // The heal grants invulnerability: even a crush cannot interrupt it.
         if (healing) return;
@@ -400,8 +404,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     /// </summary>
     public void TakeDamage(int amount, Vector3 sourcePosition, bool applyAmount)
     {
-        if (ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-            PlayerShield.WorldFrozen) return;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen) return;
         if (DeathRunMode.Active) return;
         if (amount <= 0 || shieldTimer > 0f || healing || BothDead) return;
         if (PlayerShield.Instance != null &&
@@ -441,7 +445,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public bool TakeDamageBoth(int amount, Vector3 sourcePosition)
     {
-        if (ReplayManager.IsPlaying || GameFlow.PhotoMode) return false;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen) return false;
         if (amount <= 0 || healing || BothDead) return false;
         if (PlayerShield.Instance != null &&
             PlayerShield.Instance.BlocksFrontal(sourcePosition)) return false;
@@ -479,7 +484,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public void KillInstant(string cause)
     {
-        if (ReplayManager.IsPlaying || BothDead) return;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen || BothDead) return;
         DeathLog.SetPendingCause(cause);
 
         bluHp = 0;

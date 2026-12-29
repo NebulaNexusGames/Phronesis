@@ -117,7 +117,7 @@ public static class AnimatorSafety
     /// </summary>
     public static bool EnsureReady(Animator animator)
     {
-        if (animator == null) return false;
+        if (animator == null || EntityAnimationGroup.IsFrozen) return false;
         try
         {
             if (!animator.enabled) animator.enabled = true;
@@ -144,7 +144,7 @@ public static class AnimatorSafety
 
     private static void ResetTriggers(Animator animator, bool preserveShieldTriggers)
     {
-        if (animator == null) return;
+        if (EntityAnimationGroup.IsFrozen || animator == null) return;
         ParameterCache cache = GetCache(animator);
         int[] hashes = cache.triggerHashes;
         for (int i = 0; i < hashes.Length; i++)
@@ -160,7 +160,7 @@ public static class AnimatorSafety
     /// <summary>Resets one trigger without disturbing unrelated parameters.</summary>
     public static void ResetTrigger(Animator animator, string triggerName)
     {
-        if (animator == null || string.IsNullOrEmpty(triggerName)) return;
+        if (EntityAnimationGroup.IsFrozen || animator == null || string.IsNullOrEmpty(triggerName)) return;
         try { animator.ResetTrigger(triggerName); }
         catch (UnityException) { }
     }
@@ -168,7 +168,7 @@ public static class AnimatorSafety
     /// <summary>Clears triggers, bools, ints and floats before a fresh pose.</summary>
     public static void ResetAllParameters(Animator animator)
     {
-        if (animator == null) return;
+        if (EntityAnimationGroup.IsFrozen || animator == null) return;
         if (!EnsureReady(animator)) return;
         ParameterCache cache = GetCache(animator);
         int[] hashes = cache.hashes;
@@ -201,6 +201,7 @@ public static class AnimatorSafety
     public static bool Play(Animator animator, string stateName, int layer = 0,
         float normalizedTime = 0f, bool resetTriggers = true)
     {
+        if (EntityAnimationGroup.IsFrozen) return false;
         if (animator == null || string.IsNullOrEmpty(stateName)) return false;
         if (!EnsureReady(animator)) return false;
 
@@ -223,6 +224,7 @@ public static class AnimatorSafety
     /// </summary>
     public static bool PlayTriggerOrState(Animator animator, string name)
     {
+        if (EntityAnimationGroup.IsFrozen) return false;
         if (animator == null || string.IsNullOrEmpty(name)) return false;
         if (!EnsureReady(animator)) return false;
 
@@ -260,6 +262,7 @@ public static class AnimatorSafety
         bool updateImmediately = false, bool resetOtherTriggers = true,
         bool preserveShieldTriggers = false)
     {
+        if (EntityAnimationGroup.IsFrozen) return false;
         if (animator == null || string.IsNullOrEmpty(triggerName)) return false;
         if (!EnsureReady(animator)) return false;
 
@@ -287,15 +290,21 @@ public static class AnimatorSafety
     public static bool HasParameter(Animator animator, string parameterName)
     {
         if (animator == null || string.IsNullOrEmpty(parameterName)) return false;
-        if (!EnsureReady(animator)) return false;
-        int hash = Animator.StringToHash(parameterName);
-        ParameterCache cache = GetCache(animator);
-        int[] triggers = cache.triggerHashes;
-        for (int i = 0; i < triggers.Length; i++)
-            if (triggers[i] == hash) return true;
-        int[] hashes = cache.hashes;
-        for (int i = 0; i < hashes.Length; i++)
-            if (hashes[i] == hash) return true;
+        // This is a query, not a request to enable or evaluate the rig. In
+        // particular ACE replay disables live scripts and owns Animator writes;
+        // freezing must not make a real trigger look like a missing parameter.
+        try
+        {
+            int hash = Animator.StringToHash(parameterName);
+            ParameterCache cache = GetCache(animator);
+            int[] triggers = cache.triggerHashes;
+            for (int i = 0; i < triggers.Length; i++)
+                if (triggers[i] == hash) return true;
+            int[] hashes = cache.hashes;
+            for (int i = 0; i < hashes.Length; i++)
+                if (hashes[i] == hash) return true;
+        }
+        catch (UnityException) { }
         return false;
     }
 
@@ -303,7 +312,9 @@ public static class AnimatorSafety
     public static bool IsPlayingState(Animator animator, string stateName, int layer = 0)
     {
         if (animator == null || string.IsNullOrEmpty(stateName)) return false;
-        if (!EnsureReady(animator)) return false;
+        // Read the current pose without enabling or rebinding it. Callers use
+        // this to decide whether a gameplay write is safe during a freeze or
+        // while ACE owns the Animator.
         try
         {
             if (layer < 0 || layer >= animator.layerCount) return false;
@@ -323,6 +334,7 @@ public static class AnimatorSafety
     public static bool SetBool(Animator animator, string parameterName, bool value,
         bool resetTriggers = false)
     {
+        if (EntityAnimationGroup.IsFrozen) return false;
         if (animator == null || string.IsNullOrEmpty(parameterName)) return false;
         if (!EnsureReady(animator)) return false;
         try
@@ -340,6 +352,7 @@ public static class AnimatorSafety
     /// <summary>Recovers the rig before writing a float parameter.</summary>
     public static bool SetFloat(Animator animator, string parameterName, float value)
     {
+        if (EntityAnimationGroup.IsFrozen) return false;
         if (animator == null || string.IsNullOrEmpty(parameterName)) return false;
         if (!EnsureReady(animator)) return false;
         try

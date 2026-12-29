@@ -43,6 +43,8 @@ public sealed class PhotoMode : MonoBehaviour
 
     private readonly List<Rigidbody> frozenBodies = new List<Rigidbody>();
     private readonly List<bool> frozenKinematic = new List<bool>();
+    private readonly List<Vector3> frozenLinearVelocity = new List<Vector3>();
+    private readonly List<Vector3> frozenAngularVelocity = new List<Vector3>();
 
     private bool scenePaused = true;
     private bool uiVisible = true;
@@ -65,11 +67,31 @@ public sealed class PhotoMode : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (active) RestoreWorld();
+        if (!active) return;
+
+        RestoreWorld();
+        active = false;
+        enabled = false;
+        GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
+        HudPresence.SetPhotoModeHidden(false);
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
+        if (ReplayOwnsFlow) return;
+
+        // Destroying the photo component must not leave an unowned zero clock.
+        // A real pause/parry owner still wins; otherwise restore the scale that
+        // was saved when this photo session was opened.
+        GameFlow.InputBlocked = GameFlow.Paused;
+        RestoreGameplayClock();
     }
 
     public void Begin(PauseMenu menu, float savedGameplayTimeScale)
     {
+        // Begin is also reachable from a duplicated UI click. Recapturing an
+        // already active session would save the free camera and kinematic bodies
+        // as if they were the original gameplay state.
+        if (active) return;
         owner = menu;
         gameplayTimeScale = savedGameplayTimeScale;
         if (!created) BuildOverlay();
@@ -91,9 +113,12 @@ public sealed class PhotoMode : MonoBehaviour
         ClearToast();
 
         GameFlow.PhotoMode = true;
+        GameFlow.PhotoModePaused = true;
         GameFlow.InputBlocked = true;
         GameFlow.Paused = false;
         Time.timeScale = 0f;
+        EntityAnimationGroup.SyncFlowFrozen();
+        HudPresence.SetPhotoModeHidden(true);
 
         ResolveCamera();
         FreezeWorld();
@@ -119,13 +144,7 @@ public sealed class PhotoMode : MonoBehaviour
             return;
         }
 
-        if (PressedKey(KeyCode.P))
-        {
-            scenePaused = !scenePaused;
-            // A suspended parry still owns a zero time scale; do not let the
-            // photo-mode toggle run the world behind its frozen animation.
-            Time.timeScale = (scenePaused || PlayerShield.WorldFrozen) ? 0f : gameplayTimeScale;
-        }
+        if (PressedKey(KeyCode.P)) SetScenePaused(!scenePaused);
 
         bool toggleUi = PressedKey(KeyCode.C);
         bool takeShot = PressedKey(KeyCode.F12);
@@ -139,6 +158,61 @@ public sealed class PhotoMode : MonoBehaviour
         {
             StartCoroutine(CapturePhoto());
         }
+    }
+
+    /// <summary>
+    /// Toggles simulation without giving up photo mode's camera or overlay.
+    /// Follow cameras stay disabled for the whole photo session; only the
+    /// captured character bodies are released while the scene is unpaused.
+    /// </summary>
+    private void SetScenePaused(bool paused)
+    {
+        scenePaused = paused;
+        GameFlow.PhotoModePaused = paused;
+
+        if (paused)
+        {
+            FreezeBodies();
+            EntityAnimationGroup.SyncFlowFrozen();
+            Time.timeScale = 0f;
+            return;
+        }
+
+        RestoreBodies();
+        // Sync removes only PhotoMode's owner. A real pause owner, if one was
+        // transferred back to the menu, remains frozen.
+        EntityAnimationGroup.SyncFlowFrozen();
+
+        RestoreGameplayClock();
+    }
+
+    private void RestoreGameplayClock()
+    {
+        // Let the shield resolve both an interrupted parry and a parry that is
+        // already in its camera pullback. The pause menu's saved scale can be
+        // zero precisely because it was opened during that parry, so it is only
+        // a fallback when no shield/flow owner remains.
+        bool deferredRestored = PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
+        if (DeathRunMode.Active) return;
+        if (GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen)
+        {
+            Time.timeScale = 0f;
+            return;
+        }
+        if (deferredRestored) return;
+
+        // The parry coroutine remains suspended for the whole photo session,
+        // including its camera-pullback phase. Do not release the world clock
+        // under that suspended sequence just because P unpaused photo mode.
+        // Leaving PhotoMode enters the pause menu, whose Resume path hands the
+        // clock back to the parry and then lets the sequence continue.
+        if (GameFlow.PhotoMode && PlayerShield.IsParrying)
+        {
+            Time.timeScale = 0f;
+            return;
+        }
+
+        Time.timeScale = gameplayTimeScale;
     }
 
     private IEnumerator CapturePhoto()
@@ -251,21 +325,30 @@ public sealed class PhotoMode : MonoBehaviour
 
     private void FreezeWorld()
     {
-        followCameras.Clear();
-        followCameraStates.Clear();
-        FollowCamera[] cameras = Object.FindObjectsByType<FollowCamera>(FindObjectsInactive.Include);
-        for (int i = 0; i < cameras.Length; i++)
+        // Keep the authored follow-camera states for the entire photo session.
+        // P may resume bodies, but must not let follow cameras fight the free
+        // camera or overwrite the states needed by RestoreWorld.
+        if (followCameras.Count == 0)
         {
-            FollowCamera follow = cameras[i];
-            if (follow == null) continue;
-            followCameras.Add(follow);
-            followCameraStates.Add(follow.enabled);
-            follow.enabled = false;
+            FollowCamera[] cameras = Object.FindObjectsByType<FollowCamera>(FindObjectsInactive.Include);
+            for (int i = 0; i < cameras.Length; i++)
+            {
+                FollowCamera follow = cameras[i];
+                if (follow == null) continue;
+                followCameras.Add(follow);
+                followCameraStates.Add(follow.enabled);
+                follow.enabled = false;
+            }
         }
 
-        frozenBodies.Clear();
-        frozenKinematic.Clear();
+        FreezeBodies();
+    }
 
+    private void FreezeBodies()
+    {
+        // FreezeBody is idempotent. Keep existing snapshots when this method is
+        // called again so a repeated pause cannot capture kinematic/zero velocity
+        // as the authored state, and can still pick up newly spawned bodies.
         MergeController merge = MergeController.Instance;
         if (merge != null)
         {
@@ -284,10 +367,13 @@ public sealed class PhotoMode : MonoBehaviour
         Rigidbody rigidbody = body.Body;
         if (rigidbody == null || frozenBodies.Contains(rigidbody)) return;
 
+        bool wasKinematic = rigidbody.isKinematic;
         frozenBodies.Add(rigidbody);
-        frozenKinematic.Add(rigidbody.isKinematic);
+        frozenKinematic.Add(wasKinematic);
+        frozenLinearVelocity.Add(wasKinematic ? Vector3.zero : rigidbody.linearVelocity);
+        frozenAngularVelocity.Add(wasKinematic ? Vector3.zero : rigidbody.angularVelocity);
 
-        if (!rigidbody.isKinematic)
+        if (!wasKinematic)
         {
             rigidbody.linearVelocity = Vector3.zero;
             rigidbody.angularVelocity = Vector3.zero;
@@ -307,14 +393,7 @@ public sealed class PhotoMode : MonoBehaviour
             cameraComponent.orthographicSize = savedOrthographicSize;
         }
 
-        for (int i = 0; i < frozenBodies.Count; i++)
-        {
-            Rigidbody rigidbody = frozenBodies[i];
-            if (rigidbody == null) continue;
-            rigidbody.isKinematic = frozenKinematic[i];
-        }
-        frozenBodies.Clear();
-        frozenKinematic.Clear();
+        RestoreBodies();
 
         for (int i = 0; i < followCameras.Count; i++)
         {
@@ -324,6 +403,26 @@ public sealed class PhotoMode : MonoBehaviour
         }
         followCameras.Clear();
         followCameraStates.Clear();
+    }
+
+    private void RestoreBodies()
+    {
+        for (int i = 0; i < frozenBodies.Count; i++)
+        {
+            Rigidbody rigidbody = frozenBodies[i];
+            if (rigidbody == null) continue;
+            bool wasKinematic = frozenKinematic[i];
+            rigidbody.isKinematic = wasKinematic;
+            if (!wasKinematic)
+            {
+                rigidbody.linearVelocity = frozenLinearVelocity[i];
+                rigidbody.angularVelocity = frozenAngularVelocity[i];
+            }
+        }
+        frozenBodies.Clear();
+        frozenKinematic.Clear();
+        frozenLinearVelocity.Clear();
+        frozenAngularVelocity.Clear();
     }
 
     private void Exit()
@@ -343,9 +442,23 @@ public sealed class PhotoMode : MonoBehaviour
 
         Time.timeScale = 0f;
         GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
+        HudPresence.SetPhotoModeHidden(false);
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
 
-        if (owner != null) owner.OnPhotoModeExited();
-        else PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
+        if (owner != null)
+        {
+            owner.OnPhotoModeExited();
+            // The menu now owns pause; remove PhotoMode's owner without
+            // releasing the pause freeze that was just acquired.
+            EntityAnimationGroup.SyncFlowFrozen();
+        }
+        else
+        {
+            GameFlow.InputBlocked = GameFlow.Paused;
+            RestoreGameplayClock();
+        }
     }
 
     /// <summary>
@@ -357,10 +470,16 @@ public sealed class PhotoMode : MonoBehaviour
     {
         active = false;
         enabled = false;
+        GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
         ClearToast();
 
         frozenBodies.Clear();
         frozenKinematic.Clear();
+        frozenLinearVelocity.Clear();
+        frozenAngularVelocity.Clear();
         followCameras.Clear();
         followCameraStates.Clear();
         cameraComponent = null;
@@ -368,6 +487,7 @@ public sealed class PhotoMode : MonoBehaviour
 
         if (overlayRoot != null) overlayRoot.SetActive(false);
         if (canvasRoot != null) canvasRoot.SetActive(false);
+        HudPresence.SetPhotoModeHidden(false);
     }
 
     private void HandleLook()

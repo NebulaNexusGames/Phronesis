@@ -245,11 +245,15 @@ public class StasisSpawn : MonoBehaviour
 
     private void Update()
     {
-        if (!active || breaking || replayManaged) return;
+        if (!active || breaking || replayManaged || ReplayManager.IsPlaying ||
+            EntityAnimationGroup.IsFrozen || GameFlow.Paused || GameFlow.PhotoModePaused) return;
 
         float dt = Time.deltaTime;
 
-        if (PlayerInput.MovementPressedRaw(out _))
+        // Photo mode uses the same movement keys to fly its free camera. P may
+        // resume simulation behind that camera, but those keys are camera input,
+        // never a request to crack the spawn crystal.
+        if (!GameFlow.PhotoMode && PlayerInput.MovementPressedRaw(out _))
         {
             charge += 1f;
             if (charge < pressesToBreak) PlayCrack();
@@ -271,11 +275,16 @@ public class StasisSpawn : MonoBehaviour
 
     private void LateUpdate()
     {
+        // Pause/photo/common freeze own the intro camera. During ACE playback
+        // the crystal may still follow the archived body, but the dolly must not.
+        if (GameFlow.Paused || GameFlow.PhotoMode ||
+            (EntityAnimationGroup.IsFrozen && !EntityAnimationGroup.IsReplayActive)) return;
         FollowCrystal();
 
         // ReplayManager owns camera input and camera pose. Keep the crystal
         // attached to the player, but never let the intro dolly fight free cam.
-        if (replayManaged || !active || breaking || mainCamera == null) return;
+        if (replayManaged || ReplayManager.IsPlaying || EntityAnimationGroup.IsReplayActive ||
+            !active || breaking || mainCamera == null) return;
 
         Vector3 position = mainCamera.transform.position;
         position.z = Mathf.Lerp(baselineZ, baselineZ * closeCameraFraction, visual);

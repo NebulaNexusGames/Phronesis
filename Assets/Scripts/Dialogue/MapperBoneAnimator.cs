@@ -27,6 +27,7 @@ public sealed class MapperBoneAnimator : MonoBehaviour
     private float actionTime;
     private float actionDuration;
     private bool playing;
+    private float animationTime;
 
     private void Awake()
     {
@@ -53,6 +54,8 @@ public sealed class MapperBoneAnimator : MonoBehaviour
 
     public void Play(ShopSellerAnimation kind)
     {
+        if (EntityAnimationGroup.IsFrozen) return;
+
         action = kind;
         actionTime = 0f;
         playing = true;
@@ -64,9 +67,14 @@ public sealed class MapperBoneAnimator : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (EntityAnimationGroup.IsFrozen) return;
+
         float dt = Time.unscaledDeltaTime;
-        float idle = Mathf.Sin(Time.unscaledTime * 1.6f);
-        float hatIdle = Mathf.Sin(Time.unscaledTime * 1.05f + 0.7f);
+        // Accumulate only active animation time. Using unscaledTime directly
+        // would make the idle pose jump after a pause/photo-mode interval.
+        animationTime += dt;
+        float idle = Mathf.Sin(animationTime * 1.6f);
+        float hatIdle = Mathf.Sin(animationTime * 1.05f + 0.7f);
 
         float headTilt = idle * 2f;
         float headNod = 0f;

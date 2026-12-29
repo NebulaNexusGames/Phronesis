@@ -142,7 +142,7 @@ public sealed class InteractionPromptManager : MonoBehaviour
         for (int i = 0; i < entries.Count; i++)
         {
             Entry entry = entries[i];
-            if (entry.Source == null)
+            if (SourceUnavailable(entry.Source))
             {
                 entry.View.Hide();
                 continue;
@@ -171,9 +171,20 @@ public sealed class InteractionPromptManager : MonoBehaviour
         }
     }
 
+    private static bool SourceUnavailable(IInteractionPromptSource source)
+    {
+        if (source == null) return true;
+        // Interface equality does not invoke Unity's overloaded null operator.
+        // A destroyed MonoBehaviour therefore still needs an explicit check.
+        if (source is MonoBehaviour behaviour)
+            return behaviour == null || !behaviour.isActiveAndEnabled;
+        return false;
+    }
+
     private static void Collect(IInteractionPromptSource source, CharacterBody body,
         List<string> keys, ref string action, ref Vector3 anchor, ref int count)
     {
+        if (SourceUnavailable(source)) return;
         if (body == null || !body.gameObject.activeInHierarchy) return;
         if (!source.IsPromptBodyInRange(body)) return;
         if (!source.TryGetPrompt(body, out string bodyAction, out Vector3 bodyAnchor)) return;
@@ -191,11 +202,11 @@ public sealed class InteractionPromptManager : MonoBehaviour
 
     private bool IsBlocked()
     {
-        if (ReplayManager.IsPlaying) return true;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen) return true;
         if (DialogueUI.IsDialogueBlockingInput) return true;
         if (DialogueUI.Instance != null && DialogueUI.Instance.IsOpen) return true;
         if (GameFlow.InputBlocked) return true;
-        if (PlayerShield.WorldFrozen) return true;
+        if (PlayerShield.WorldFrozen || PlayerShield.IsParrying) return true;
 
         MergeController merge = MergeController.Instance;
         if (merge != null && merge.AnyScripted()) return true;

@@ -92,8 +92,9 @@ public class BossArena : MonoBehaviour
     private AudioSource musicSource;
 
     private static bool GameplaySuspended =>
-        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+        ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+        GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen ||
+        Time.timeScale <= 0f;
     private static bool CutsceneSuspended => GameplaySuspended || PlayerShield.IsParrying;
     private Vector3 introStopPosition;
 

@@ -88,8 +88,37 @@ public class PlayerController : MonoBehaviour
     private void Update()
     {
         // ACE owns transforms, Rigidbody state and Animator snapshots while
-        // playback is active; do not integrate a second gameplay step.
-        if (ReplayManager.IsPlaying) return;
+        // playback is active. Do not write live input state underneath it,
+        // including the loading/transition interval before ReplayMode starts.
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsReplayActive) return;
+
+        if (PlayerShield.IsParrying)
+        {
+            // Parry owns the whole freeze + camera-pullback sequence. Poll no
+            // hardware input and remove actions queued before the hit. The
+            // scaled FixedUpdate/Drive path remains a physics guard during the
+            // pullback; no unscaled manual movement step is needed here.
+            ClearActiveInput(rootForParry: true);
+            return;
+        }
+
+        if (EntityAnimationGroup.IsFrozen || GameFlow.Paused || GameFlow.PhotoModePaused)
+        {
+            // Do not leave a jump/dash/interact queued while a menu owns the
+            // frame; otherwise it can execute on the first resumed physics step.
+            ClearActiveInput();
+            return;
+        }
+
+        if (GameFlow.PhotoMode)
+        {
+            // P may resume simulation behind the free camera, but gameplay
+            // input remains owned by the photo UI. Keep physics running while
+            // clearing input instead of treating PhotoModePaused as the UI gate.
+            ClearActiveInput();
+            return;
+        }
+
         if (merge.IsMerged)
         {
             Poll(merge.Love, loveLayout);
@@ -98,20 +127,6 @@ public class PlayerController : MonoBehaviour
         {
             Poll(merge.Blu, bluLayout);
             Poll(merge.Rose, roseLayout);
-        }
-
-        // A parry stops the world with Time.timeScale = 0, which also stops
-        // FixedUpdate. Love is the exception: keep stepping movement on unscaled
-        // time and move the kinematic bodies directly while the pause is active.
-        if (PlayerShield.WorldFrozen)
-        {
-            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
-            if (merge.IsMerged) Drive(merge.Love, dt, true);
-            else
-            {
-                Drive(merge.Blu, dt, true);
-                Drive(merge.Rose, dt, true);
-            }
         }
     }
 
@@ -184,8 +199,41 @@ public class PlayerController : MonoBehaviour
         }
     }
 
+    private void ClearActiveInput(bool rootForParry = false)
+    {
+        if (merge == null) return;
+        if (rootForParry && DeathRunMode.Active) return;
+        if (merge.IsMerged)
+        {
+            ClearCharacterInput(merge.Love, rootForParry);
+        }
+        else
+        {
+            ClearCharacterInput(merge.Blu, rootForParry);
+            ClearCharacterInput(merge.Rose, rootForParry);
+        }
+    }
+
+    private static void ClearCharacterInput(CharacterBody body, bool rootForParry)
+    {
+        if (body == null) return;
+        ClearInput(body);
+        if (!rootForParry) return;
+
+        // A parry roots Love even if a dash was already in progress. Keep the
+        // vertical component for the normal physics step, but remove horizontal
+        // momentum so the character cannot slide through the parry pose.
+        body.dashing = false;
+        body.dashTimer = 0f;
+        Rigidbody rigidbody = body.Body;
+        if (rigidbody == null || rigidbody.isKinematic) return;
+        Vector3 velocity = rigidbody.linearVelocity;
+        rigidbody.linearVelocity = new Vector3(0f, velocity.y, 0f);
+    }
+
     private static void ClearInput(CharacterBody body)
     {
+        if (body == null) return;
         body.axisInput = 0f;
         body.runHeld = false;
         body.crouchHeld = false;
@@ -199,7 +247,8 @@ public class PlayerController : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (ReplayManager.IsPlaying || PlayerShield.WorldFrozen) return;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen) return;
 
         float dt = Time.fixedDeltaTime;
         if (merge.IsMerged)
@@ -213,9 +262,55 @@ public class PlayerController : MonoBehaviour
         }
     }
 
-    private void Drive(CharacterBody b, float dt, bool unscaledStep = false)
+    private void DriveCutsceneFall(CharacterBody b)
+    {
+        b.axisInput = 0f;
+        b.runHeld = false;
+        b.crouchHeld = false;
+        b.jumpHeld = false;
+        b.interactHeld = false;
+        b.jumpQueued = false;
+        b.dashQueued = false;
+        b.interactPressed = false;
+        b.dashing = false;
+        b.dashTimer = 0f;
+        b.coyoteCounter = 0f;
+        b.jumpHoldTimer = 0f;
+        b.jumpBufferTimer = 0f;
+        b.attackMoveLock = 0f;
+        b.attackFacingLock = 0f;
+
+        Rigidbody body = b.Body;
+        if (body == null) return;
+        if (body.isKinematic) body.isKinematic = false;
+        body.useGravity = true;
+
+        // Keep grounding information for BridgeCutscene's landing wait, but do
+        // not call ApplyGroundMotion or WallSlide: neither may add horizontal
+        // displacement while the character is meant only to fall.
+        bool grounded = b.IsGrounded(groundCheckDistance, groundMask);
+        b.groundedNow = grounded;
+        Vector3 velocity = body.linearVelocity;
+        if (!body.isKinematic)
+        {
+            body.linearVelocity = grounded
+                ? Vector3.zero
+                : new Vector3(0f, Mathf.Min(0f, velocity.y), 0f);
+        }
+    }
+
+    private void Drive(CharacterBody b, float dt)
     {
         if (b == null || !b.gameObject.activeInHierarchy) return;
+
+        // The bridge cutscene owns a vertical-only fall. Resolve it before the
+        // normal frozen/input path so the body can leave the removed deck while
+        // horizontal input and scripted movement remain suppressed.
+        if (b.cutsceneFall)
+        {
+            DriveCutsceneFall(b);
+            return;
+        }
 
         // The spawn stasis holds the body completely still: no input, no gravity,
         // no velocity. Without this the character would fall out of the crystal
@@ -237,6 +332,7 @@ public class PlayerController : MonoBehaviour
             b.coyoteCounter = 0f;
             b.jumpHoldTimer = 0f;
             b.jumpBufferTimer = 0f;
+            b.Body.useGravity = false;
             if (!b.Body.isKinematic) b.Body.linearVelocity = Vector3.zero;
             return;
         }
@@ -279,6 +375,7 @@ public class PlayerController : MonoBehaviour
         // A shield clip, parry or steady hold roots Love and cancels any knife
         // dash that was already in progress. Jump and dash stay locked for as
         // long as the shield is up.
+        bool parryLock = PlayerShield.IsParrying;
         if (shieldLock)
         {
             // Clear movement as well as queued actions for a rooted shield
@@ -291,13 +388,25 @@ public class PlayerController : MonoBehaviour
             b.interactPressed = false;
             Vector3 velocity = b.Body.linearVelocity;
             if (!b.Body.isKinematic)
-                b.Body.linearVelocity = new Vector3(0f, unscaledStep ? 0f : velocity.y, 0f);
+                b.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
 
             b.jumpQueued = false;
             b.dashQueued = false;
             b.jumpBufferTimer = 0f;
             b.dashing = false;
             b.dashTimer = 0f;
+        }
+
+        if (parryLock)
+        {
+            // IsParrying also covers the camera pullback after WorldFrozen has
+            // been cleared. Do not fall through to platform motion, wall
+            // depenetration, timers or ApplyFacing during that phase. Do not
+            // change useGravity here: normal Drive owns manual gravity, while
+            // cutsceneFall explicitly owns Unity gravity and must keep it.
+            b.coyoteCounter = 0f;
+            b.jumpHoldTimer = 0f;
+            return;
         }
 
         if (pa != null && pa.IsInteracting)
@@ -336,6 +445,7 @@ public class PlayerController : MonoBehaviour
             b.coyoteCounter = 0f;
             b.jumpHoldTimer = 0f;
             b.jumpBufferTimer = 0f;
+            b.Body.useGravity = false;
             if (!b.Body.isKinematic) b.Body.linearVelocity = Vector3.zero;
             return;
         }
@@ -415,14 +525,6 @@ public class PlayerController : MonoBehaviour
         }
 
         float vy = b.Body.linearVelocity.y;
-        if (unscaledStep)
-        {
-            // The world is frozen at timeScale 0, so physics cannot resolve a
-            // ground collision for us. Keep vertical motion out of the manual step
-            // or the player sinks through the floor during the parry pause.
-            vy = 0f;
-            b.jumpHoldTimer = 0f;
-        }
 
         // Jump buffer: a press a hair before touching the ground still jumps,
         // which is what makes the controls feel like Hollow Knight.
@@ -433,7 +535,7 @@ public class PlayerController : MonoBehaviour
 
         bool wantsJump = b.jumpQueued || b.jumpBufferTimer > 0f;
 
-        if (!unscaledStep && !shieldLock && b.attackMoveLock <= 0f &&
+        if (!shieldLock && b.attackMoveLock <= 0f &&
             wantsJump && !b.dashing && b.coyoteCounter > 0f)
         {
             vy = jumpForce;
@@ -519,7 +621,7 @@ public class PlayerController : MonoBehaviour
             gs = 0f;
         }
 
-        if (gs > 0f && !unscaledStep)
+        if (gs > 0f)
         {
             // 3D Rigidbody has no per-body gravity scale, so gravity is applied manually.
             // Use the same game-time units as horizontal movement. The accelerated
@@ -528,29 +630,15 @@ public class PlayerController : MonoBehaviour
         }
 
         Vector3 stepVelocity = new Vector3(vx, vy, 0f);
-        if (unscaledStep)
-        {
-            // Time.timeScale is zero during a parry. Never integrate a manual
-            // step for a shielded body, and do not let wall depenetration become
-            // an accidental movement input.
-            if (!shieldLock)
-            {
-                b.Body.position += stepVelocity * dt;
-                WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), 0f, dt, true);
-            }
-        }
-        else
-        {
-            if (!b.Body.isKinematic) b.Body.linearVelocity = stepVelocity;
+        if (!b.Body.isKinematic) b.Body.linearVelocity = stepVelocity;
 
-            // Walls must never wedge the party. Push out of any real overlap
-            // and keep only the part of the step that slides along the surface;
-            // gravity still carries the body down the wall. A rooted shield
-            // stance skips even zero-speed depenetration, which can otherwise
-            // push the body sideways without any player input.
-            if (!shieldLock)
-                WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), Mathf.Abs(vx), dt, true);
-        }
+        // Walls must never wedge the party. Push out of any real overlap
+        // and keep only the part of the step that slides along the surface;
+        // gravity still carries the body down the wall. A rooted shield
+        // stance skips even zero-speed depenetration, which can otherwise
+        // push the body sideways without any player input.
+        if (!shieldLock)
+            WallSlide.Resolve(b.Body, b.ActiveCollider, new Vector3(vx, 0f, 0f), Mathf.Abs(vx), dt, true);
         b.ApplyFacing();
 
         b.jumpQueued = false;

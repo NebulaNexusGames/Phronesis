@@ -37,7 +37,9 @@ public class PlayerCombat : MonoBehaviour
     private void Update()
     {
         // ACE owns combat actors and their cooldowns while playback is active.
-        if (ReplayManager.IsPlaying) return;
+        // The common freeze also consumes weapon input and stops active charges.
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused) return;
 
         // Only the merged Love form carries and swings a weapon. Rose and Blu
         // stay weapon-free, even if the inventory still remembers a selection.

@@ -27,6 +27,7 @@ public class ShopEntranceController : MonoBehaviour
 
     private void Update()
     {
+        if (EntityAnimationGroup.IsFrozen) return;
         float target = player != null ? 1f : 0f;
         openAmount = Mathf.MoveTowards(openAmount, target, doorOpenSpeed * Time.deltaTime);
         ApplyDoor();
