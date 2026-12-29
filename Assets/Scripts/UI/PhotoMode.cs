@@ -279,8 +279,11 @@ public sealed class PhotoMode : MonoBehaviour
         frozenBodies.Add(rigidbody);
         frozenKinematic.Add(rigidbody.isKinematic);
 
-        rigidbody.linearVelocity = Vector3.zero;
-        rigidbody.angularVelocity = Vector3.zero;
+        if (!rigidbody.isKinematic)
+        {
+            rigidbody.linearVelocity = Vector3.zero;
+            rigidbody.angularVelocity = Vector3.zero;
+        }
         rigidbody.isKinematic = true;
     }
 

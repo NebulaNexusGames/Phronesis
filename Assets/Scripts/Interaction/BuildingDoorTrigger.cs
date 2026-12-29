@@ -414,7 +414,8 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
         // Stand still during the turn. Gravity is kept so the character does
         // not float above the floor.
         Vector3 velocity = body.Body.linearVelocity;
-        body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+        if (!body.Body.isKinematic)
+            body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
     }
 
     private void StepDepthTurn(Traveler traveler, float dt)
@@ -431,7 +432,7 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
         float vy = body.Body.linearVelocity.y + Physics.gravity.y * dt;
         bool grounded = body.IsGrounded(0.12f, ~0);
         if (grounded && vy < 0f) vy = -1f;
-        body.Body.linearVelocity = new Vector3(0f, vy, 0f);
+        if (!body.Body.isKinematic) body.Body.linearVelocity = new Vector3(0f, vy, 0f);
         body.groundedNow = grounded;
 
         if (t >= 1f)
@@ -504,7 +505,8 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
                 if (distance <= Mathf.Max(arriveDistance, step * 1.05f))
                 {
                     body.Body.position = new Vector3(target.x, body.Body.position.y, target.z);
-                    body.Body.linearVelocity = new Vector3(0f, body.Body.linearVelocity.y, 0f);
+                    if (!body.Body.isKinematic)
+                        body.Body.linearVelocity = new Vector3(0f, body.Body.linearVelocity.y, 0f);
                     traveler.Index++;
 
                     if (traveler.Index >= traveler.Route.Count)
@@ -551,7 +553,7 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
                 if (grounded && vy < 0f) vy = -1f;
 
                 Vector3 velocity = new Vector3(direction.x * speed, vy, direction.z * speed);
-                body.Body.linearVelocity = velocity;
+                if (!body.Body.isKinematic) body.Body.linearVelocity = velocity;
                 body.groundedNow = grounded;
                 UpdateWalkAnimator(body, velocity, grounded);
             }
@@ -571,7 +573,8 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
 
         traveler.Done = true;
         Vector3 velocity = traveler.Body.Body.linearVelocity;
-        traveler.Body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+        if (!traveler.Body.Body.isKinematic)
+            traveler.Body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
     }
 
     private void FinishTravel()
@@ -585,7 +588,8 @@ public class BuildingDoorTrigger : MonoBehaviour, IInteractionPromptSource
             if (body == null) continue;
 
             Vector3 velocity = body.Body.linearVelocity;
-            body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+            if (!body.Body.isKinematic)
+                body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
             body.Body.constraints = traveler.SavedConstraints;
             SetBuildingCollisionIgnored(body, traveler.IgnoredColliders, false);
 

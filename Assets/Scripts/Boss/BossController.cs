@@ -318,7 +318,7 @@ public class BossController : MonoBehaviour
 
         float away = playerBody != null ? Mathf.Sign(Position.x - playerBody.Position.x) : 1f;
         if (Mathf.Abs(away) < 0.01f && body != null) away = -body.FacingDirection;
-        if (body != null && body.Body != null)
+        if (body != null && body.Body != null && !body.Body.isKinematic)
         {
             body.Body.linearVelocity =
                 new Vector3(away * stunKnockbackSpeed, stunKnockbackLift, 0f);
@@ -825,7 +825,7 @@ public class BossController : MonoBehaviour
             body.dashing = false;
             float stunVx = Mathf.MoveTowards(rb.linearVelocity.x, 0f, 16f * dt);
             float stunVy = rb.linearVelocity.y + Physics.gravity.y * dt;
-            rb.linearVelocity = new Vector3(stunVx, stunVy, 0f);
+            if (!rb.isKinematic) rb.linearVelocity = new Vector3(stunVx, stunVy, 0f);
             WallSlide.Resolve(rb, body.ActiveCollider, new Vector3(stunVx, 0f, 0f),
                 Mathf.Abs(stunVx), dt, true);
             body.jumpQueued = false;
@@ -868,7 +868,7 @@ public class BossController : MonoBehaviour
             vy += Physics.gravity.y * gravityScale * dt;
         }
 
-        rb.linearVelocity = new Vector3(vx, vy, 0f);
+        if (!rb.isKinematic) rb.linearVelocity = new Vector3(vx, vy, 0f);
 
         // He is a mob too: never let a dash or a charge wedge him into the
         // arena geometry. The step is projected so he slides along the wall.

@@ -169,7 +169,7 @@ public class BossArena : MonoBehaviour
         boss.SpawnAt(BossSpawnPoint);
 
         CacheCameraAndFollow();
-        weBlockedInput = !GameFlow.InputBlocked;
+        weBlockedInput = !GameFlow.InputBlockedWithoutTransition;
         if (weBlockedInput) GameFlow.InputBlocked = true;
 
         HudPresence.SetCutsceneHidden(true);
@@ -461,6 +461,7 @@ public class BossArena : MonoBehaviour
         musicSource.loop = true;
         musicSource.spatialBlend = 0f;
         musicSource.volume = Mathf.Clamp01(battleMusicVolume);
+        GameAudio.SetSourcePitch(musicSource, 1f);
     }
 
     private void StartBattleMusic()
@@ -471,6 +472,7 @@ public class BossArena : MonoBehaviour
         EnsureMusicSource();
         musicSource.clip = clip;
         musicSource.loop = true;
+        GameAudio.SetSourcePitch(musicSource, 1f);
         musicSource.Play();
     }
 
@@ -662,7 +664,9 @@ public class BossArena : MonoBehaviour
         Vector3 clamped = new Vector3(nx, ny, p.z);
         body.Body.position = clamped;
         body.transform.position = clamped;
-        body.Body.linearVelocity = velocity;
+        // Escape/cutscene bodies can be kinematic; their transform is moved
+        // above, so do not write a velocity Unity cannot apply.
+        if (!body.Body.isKinematic) body.Body.linearVelocity = velocity;
     }
 
     // ------------------------------------------------------------- escape ---
@@ -678,7 +682,7 @@ public class BossArena : MonoBehaviour
         // The fight is over; fade the battle track with the boss bar.
         StopBattleMusic();
 
-        if (!GameFlow.InputBlocked)
+        if (!GameFlow.InputBlockedWithoutTransition)
         {
             GameFlow.InputBlocked = true;
             weBlockedInput = true;

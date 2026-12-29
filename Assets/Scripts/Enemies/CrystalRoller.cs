@@ -1248,7 +1248,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         float t = Mathf.Clamp01(speed / 10f);
         GameSettings.EnsureLoaded();
         rollLoop.volume = Mathf.Lerp(0.12f, 0.5f, t) * GameSettings.SfxVolume;
-        rollLoop.pitch = Mathf.Lerp(0.9f, 1.15f, t);
+        GameAudio.SetSourcePitch(rollLoop, Mathf.Lerp(0.9f, 1.15f, t));
         if (!rollLoop.isPlaying) rollLoop.Play();
     }
 

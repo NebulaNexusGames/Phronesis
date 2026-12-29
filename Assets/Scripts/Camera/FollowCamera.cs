@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using UnityEngine;
 
 public class FollowCamera : MonoBehaviour
@@ -405,7 +405,10 @@ public class FollowCamera : MonoBehaviour
         if (body != null)
         {
             body.position = pos;
-            body.linearVelocity = vel;
+            // Cutscenes and photo mode may pin a character with a kinematic
+            // Rigidbody. Position can still be clamped, but Unity ignores
+            // velocity writes on that body and logs a warning.
+            if (!body.isKinematic) body.linearVelocity = vel;
         }
         transform.position = new Vector3(pos.x, pos.y, anchor.z);
     }

@@ -45,7 +45,7 @@ public static class GameplayFx
                 source.loop = false;
                 source.spatialBlend = 0f;
                 // Fixed per-source pitch keeps overlapping one-shots independent.
-                source.pitch = 0.95f + index * 0.025f;
+                GameAudio.SetSourcePitch(source, 0.95f + index * 0.025f);
                 Sources[index] = source;
             }
 
@@ -64,7 +64,7 @@ public static class GameplayFx
         float actualVolume = Mathf.Clamp01(volume);
         source.PlayOneShot(clip, actualVolume);
         ReplayManager.RecordAudioEvent(clipName, Vector3.zero,
-            source.volume * actualVolume, source.pitch, 0f, 0f);
+            source.volume * actualVolume, GameAudio.GetBasePitch(source), 0f, 0f);
     }
 
     /// <summary>One-shot effect heard clearly at any distance from its source.</summary>
@@ -102,7 +102,7 @@ public static class GameplayFx
         source.maxDistance = 22f;
         source.dopplerLevel = 0f;
         source.volume = Mathf.Clamp01(volume);
-        source.pitch = 1f;
+        GameAudio.SetSourcePitch(source, 1f);
         source.Play();
         return source;
     }
@@ -332,7 +332,7 @@ public static class GameplayFx
             const float volume = 0.85f;
             source.PlayOneShot(clip, volume);
             ReplayManager.RecordAudioEvent(clip.name, Vector3.zero,
-                source.volume * volume, source.pitch, 0f, 0f);
+                source.volume * volume, GameAudio.GetBasePitch(source), 0f, 0f);
             return;
         }
 

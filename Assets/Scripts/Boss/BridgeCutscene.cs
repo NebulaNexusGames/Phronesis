@@ -201,7 +201,7 @@ public class BridgeCutscene : MonoBehaviour
             return;
         }
 
-        weBlockedInput = !GameFlow.InputBlocked;
+        weBlockedInput = !GameFlow.InputBlockedWithoutTransition;
         if (weBlockedInput) GameFlow.InputBlocked = true;
 
         // The gameplay HUD leaves the screen for the whole cutscene.
@@ -306,8 +306,11 @@ public class BridgeCutscene : MonoBehaviour
         if (body != null)
         {
             playerWasKinematic = body.isKinematic;
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
+            if (!body.isKinematic)
+            {
+                body.linearVelocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
             body.isKinematic = true;
         }
 
@@ -335,8 +338,11 @@ public class BridgeCutscene : MonoBehaviour
         if (body != null)
         {
             body.isKinematic = playerWasKinematic;
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
+            if (!body.isKinematic)
+            {
+                body.linearVelocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
         }
 
         player.ResetGroundSupport();
@@ -356,7 +362,9 @@ public class BridgeCutscene : MonoBehaviour
         if (body == null) return;
 
         body.position = pinPosition;
-        body.linearVelocity = Vector3.zero;
+        // The pinned body is kinematic; writing its velocity every LateUpdate
+        // produces Unity warnings and has no effect.
+        if (!body.isKinematic) body.linearVelocity = Vector3.zero;
     }
 
     // --------------------------------------------------------------- boss ---

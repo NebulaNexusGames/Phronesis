@@ -80,7 +80,7 @@ public class AcidCloud : MonoBehaviour
         if (playAmbientSound)
         {
             ambientSource = GameplayFx.AttachLoop(gameObject, "AcidCloud", 0.25f);
-            if (ambientSource != null) ambientSource.pitch = Random.Range(0.85f, 1.1f);
+            if (ambientSource != null) GameAudio.SetSourcePitch(ambientSource, Random.Range(0.85f, 1.1f));
         }
     }
 
@@ -96,7 +96,7 @@ public class AcidCloud : MonoBehaviour
             if (ambientSource == null)
             {
                 ambientSource = GameplayFx.AttachLoop(gameObject, "AcidCloud", 0.25f);
-                if (ambientSource != null) ambientSource.pitch = Random.Range(0.85f, 1.1f);
+                if (ambientSource != null) GameAudio.SetSourcePitch(ambientSource, Random.Range(0.85f, 1.1f));
             }
             else if (!ambientSource.isPlaying)
             {

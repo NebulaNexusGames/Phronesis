@@ -1,10 +1,27 @@
 /// <summary>
-/// Global gameplay gating. While the pause menu or photo mode is active,
-/// gameplay input is ignored so menus never leak actions into the world.
+/// Global gameplay gating. While the pause menu, photo mode, or a scene
+/// transition is active, gameplay input is ignored so UI and loading never
+/// leak actions into the world.
 /// </summary>
 public static class GameFlow
 {
-    public static bool InputBlocked;
+    private static bool inputBlocked;
+
+    /// <summary>
+    /// Gameplay-owned input lock. Scene transitions contribute their own lock
+    /// so a sceneLoaded handler cannot release input while the new scene is
+    /// still streaming or revealing. Assignments retain the caller's value;
+    /// the transition lock is released automatically when SceneFade finishes.
+    /// </summary>
+    public static bool InputBlocked
+    {
+        get { return inputBlocked || SceneFade.IsTransitioning; }
+        set { inputBlocked = value; }
+    }
+
+    /// <summary>The caller-owned lock without SceneFade's temporary transition lock.</summary>
+    public static bool InputBlockedWithoutTransition => inputBlocked;
+
     public static bool Paused;
     public static bool PhotoMode;
 
@@ -14,7 +31,7 @@ public static class GameFlow
     [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
     {
-        InputBlocked = false;
+        inputBlocked = false;
         Paused = false;
         PhotoMode = false;
     }

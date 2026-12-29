@@ -246,44 +246,36 @@ public class WeaponPreviewRig : MonoBehaviour
     }
 
     /// <summary>
-    /// Keeps a preview inside its slot's border and preserves the render texture's
-    /// aspect ratio. The slot remains the layout authority; the preview is centred
-    /// inside an inset rectangle instead of stretching over the frame.
+    /// Clips a preview to the alpha shape of its frame without changing the
+    /// preview's authored RectTransform. The frame's Image is also the UI Mask,
+    /// so the RawImage keeps its original size and is cut by the sprite outline.
     /// </summary>
-    public static void FitPreview(RawImage image)
+    public static void ClipToFrame(RawImage image, Image frame = null)
     {
         if (image == null) return;
-        RectTransform previewRect = image.rectTransform;
-        RectTransform parentRect = previewRect != null ? previewRect.parent as RectTransform : null;
-        if (previewRect == null || parentRect == null) return;
-
-        float parentWidth = parentRect.rect.width;
-        float parentHeight = parentRect.rect.height;
-        // During the first layout pass an inactive panel can still report zero.
-        // Leave it alone until the next RefreshSlots/Apply call has real bounds.
-        if (parentWidth <= 1f || parentHeight <= 1f) return;
-
-        float padding = Mathf.Clamp(Mathf.Min(parentWidth, parentHeight) * 0.08f, 4f, 18f);
-        float availableWidth = Mathf.Max(1f, parentWidth - padding * 2f);
-        float availableHeight = Mathf.Max(1f, parentHeight - padding * 2f);
-
-        Texture texture = image.texture;
-        if (texture != null && texture.width > 0 && texture.height > 0)
+        if (frame == null)
         {
-            float aspect = (float)texture.width / texture.height;
-            if (availableWidth / availableHeight > aspect)
-                availableWidth = availableHeight * aspect;
-            else
-                availableHeight = availableWidth / aspect;
+            // Inventory slots put RawImage directly below their frame, while
+            // the cheat picker inserts an inset Preview rect between them.
+            // Walk up to the nearest authored sprite instead of assuming one
+            // particular hierarchy depth.
+            Transform current = image.transform.parent;
+            while (current != null)
+            {
+                Image candidate = current.GetComponent<Image>();
+                if (candidate != null && candidate.sprite != null)
+                {
+                    frame = candidate;
+                    break;
+                }
+                current = current.parent;
+            }
         }
+        if (frame == null || frame.sprite == null) return;
 
-        Vector2 fittedSize = new Vector2(availableWidth, availableHeight);
-        Vector2 center = new Vector2(0.5f, 0.5f);
-        if (previewRect.anchorMin != center) previewRect.anchorMin = center;
-        if (previewRect.anchorMax != center) previewRect.anchorMax = center;
-        if (previewRect.pivot != center) previewRect.pivot = center;
-        if (previewRect.anchoredPosition != Vector2.zero) previewRect.anchoredPosition = Vector2.zero;
-        if (previewRect.sizeDelta != fittedSize) previewRect.sizeDelta = fittedSize;
+        Mask mask = frame.GetComponent<Mask>();
+        if (mask == null) mask = frame.gameObject.AddComponent<Mask>();
+        mask.showMaskGraphic = true;
     }
 
     /// <summary>Applies this item's texture and a full UV quad to a RawImage.</summary>
@@ -302,6 +294,8 @@ public class WeaponPreviewRig : MonoBehaviour
         image.enabled = true;
         image.texture = texture;
         image.uvRect = GetUVRect(index);
-        FitPreview(image);
+        // Keep the authored RectTransform untouched. The parent frame is the
+        // uGUI mask; resizing the RawImage would make the icon smaller again.
+        ClipToFrame(image);
     }
 }

@@ -52,8 +52,14 @@ public class CrystalBridge : MonoBehaviour
             Rigidbody body = bodies[i];
             if (body == null) continue;
 
-            body.linearVelocity = Vector3.zero;
-            body.angularVelocity = Vector3.zero;
+            // Unity warns when velocity is written to an already kinematic
+            // body. Clear a dynamic body's velocity before changing its mode;
+            // a kinematic body needs no velocity writes at all.
+            if (!body.isKinematic)
+            {
+                body.linearVelocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
             body.useGravity = false;
             body.isKinematic = true;
             body.constraints = RigidbodyConstraints.FreezeAll;

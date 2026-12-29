@@ -92,8 +92,9 @@ public static class DeathFlow
         yield return new WaitForSecondsRealtime(0.24f);
         GameFlow.InputBlocked = true;
         SceneFade.LoadScene(DeathScene, 0.55f);
-        yield return new WaitForSecondsRealtime(1.2f);
-        GameFlow.InputBlocked = false;
+        // Do not clear the lock on a timer here. A slow async load can outlive
+        // 1.2 seconds. SceneFade keeps GameFlow.InputBlocked true through the
+        // reveal; the new scene then owns the caller's subsequent input state.
     }
 }
 

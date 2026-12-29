@@ -140,7 +140,7 @@ public sealed class PauseMenu : MonoBehaviour
         if (state != MenuState.Closed || closingExternalSettings) return;
 
         externalBack = onBack;
-        externalPreviousInputBlocked = GameFlow.InputBlocked;
+        externalPreviousInputBlocked = GameFlow.InputBlockedWithoutTransition;
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
 
@@ -218,7 +218,7 @@ public sealed class PauseMenu : MonoBehaviour
         bool uiActive = root != null && root.activeInHierarchy;
         UpdateToggleAnimations(Time.unscaledDeltaTime, uiActive);
         if (ReplayManager.IsPlaying || LoadingProgressUI.IsVisible ||
-            ACEReplayIntegration.BlocksPauseMenu ||
+            SceneFade.IsTransitioning || ACEReplayIntegration.BlocksPauseMenu ||
             ACEReplayIntegration.EscapeConsumedFrame == Time.frameCount) return;
 
         // Safety net for scenes without a running FollowCamera/BuildingArea: the
@@ -262,9 +262,11 @@ public sealed class PauseMenu : MonoBehaviour
     private bool CanPause()
     {
         // Interface-only scenes (intro and main menu) have no gameplay to freeze;
-        // their own UI owns Escape.
+        // their own UI owns Escape. SceneFade and scripted transitions also own
+        // Escape until the new scene has finished revealing.
+        if (SceneFade.IsTransitioning || GameFlow.InputBlocked) return false;
         string sceneName = SceneManager.GetActiveScene().name;
-        if (sceneName == "Menu" || sceneName == "AlphaIntro") return false;
+        if (sceneName == "Menu" || sceneName == "AlphaIntro" || sceneName == "AlphaEnd") return false;
         if (CheatMenu.IsOpen) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
         if (DialogueUI.Instance != null && DialogueUI.Instance.IsOpen) return false;
@@ -279,6 +281,7 @@ public sealed class PauseMenu : MonoBehaviour
 
         previousTimeScale = Time.timeScale > 0.0001f ? Time.timeScale : 1f;
         Time.timeScale = 0f;
+        GameAudio.SetPitchMultiplier(1f);
 
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
@@ -339,6 +342,7 @@ public sealed class PauseMenu : MonoBehaviour
         // restart the world when its (suspended) sequence finishes.
         if (!PlayerShield.WorldFrozen)
             Time.timeScale = previousTimeScale > 0.0001f ? previousTimeScale : 1f;
+        GameAudio.SetPitchMultiplier(1f);
         GameAudio.SetMuffled(false);
         ClearBackdrop();
         RestoreBackdropStyle();
@@ -533,6 +537,7 @@ public sealed class PauseMenu : MonoBehaviour
         GameFlow.Paused = false;
         GameFlow.InputBlocked = true;
         Time.timeScale = 0f;
+        GameAudio.SetPitchMultiplier(1f);
         GameAudio.SetMuffled(false);
 
         if (photoMode == null)
@@ -553,6 +558,7 @@ public sealed class PauseMenu : MonoBehaviour
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
         Time.timeScale = 0f;
+        GameAudio.SetPitchMultiplier(1f);
         GameAudio.SetMuffled(true);
         PresentPauseMenu();
     }
@@ -571,6 +577,7 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        if (mode == LoadSceneMode.Additive) return;
         if (photoMode != null && photoMode.Active) photoMode.AbortFromSceneLoad();
         state = MenuState.Closed;
         capturing = false;
@@ -595,12 +602,19 @@ public sealed class PauseMenu : MonoBehaviour
         BuildingCameraZoom.ResetForSceneLoad();
         FollowCamera.ResetSharedFocus();
 
-        // ACE's in-memory viewer never owns scene transitions; its integration
-        // restores its saved flow/time state when it releases the scene manager.
-        GameFlow.Paused = false;
-        GameFlow.PhotoMode = false;
-        GameFlow.InputBlocked = scene.name == "Menu" || scene.name == "AlphaIntro";
-        Time.timeScale = 1f;
+        // ACE owns flow while a replay is loading or playing. Do not overwrite
+        // that state here: sceneLoaded handlers can run in either order.
+        bool replayOwnsFlow = ReplayManager.IsPlaying || ACEReplayIntegration.IsPlaying ||
+                              ACEReplayArchive.HasPendingReplayFor(scene.name) ||
+                              ACEReplayIntegration.BlocksPauseMenu;
+        if (!replayOwnsFlow)
+        {
+            GameFlow.Paused = false;
+            GameFlow.PhotoMode = false;
+            GameFlow.InputBlocked = scene.name == "Menu" || scene.name == "AlphaIntro" ||
+                                    scene.name == "AlphaEnd";
+            Time.timeScale = 1f;
+        }
         GameAudio.ResetForSceneLoad();
         GameAudio.SetMuffled(false);
         SceneTextLocalization.Apply();

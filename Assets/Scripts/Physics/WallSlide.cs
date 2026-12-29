@@ -47,7 +47,9 @@ public static class WallSlide
     public static bool Resolve(Rigidbody body, Collider collider, Vector3 moveDirection,
         float speed, float dt, bool stopIntoWall)
     {
-        if (body == null || collider == null || !collider.enabled) return false;
+        // This helper drives dynamic character bodies. Kinematic cutscene bodies
+        // are moved by position and must not receive velocity writes here.
+        if (body == null || body.isKinematic || collider == null || !collider.enabled) return false;
 
         Bounds bounds = collider.bounds;
         if (bounds.size.x < 0.001f || bounds.size.z < 0.001f) return false;
