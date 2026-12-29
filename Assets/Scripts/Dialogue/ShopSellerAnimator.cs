@@ -46,6 +46,8 @@ public class ShopSellerAnimator : MonoBehaviour
 
     public void Play(ShopSellerAnimation kind)
     {
+        if (EntityAnimationGroup.IsFrozen) return;
+
         // The cartographer has no controller; its motion is procedural.
         if (boneAnimator != null) boneAnimator.Play(kind);
 

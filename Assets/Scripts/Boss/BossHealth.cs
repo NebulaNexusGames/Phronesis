@@ -46,8 +46,9 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     private float tactility;
 
     private static bool GameplaySuspended =>
-        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+        ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+        GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen ||
+        Time.timeScale <= 0f;
 
     /// <summary>True while the boss is staggered after a successful player parry.</summary>
     public bool IsInvulnerable => Time.time < invulnerableUntil;

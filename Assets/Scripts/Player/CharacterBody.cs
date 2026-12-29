@@ -117,6 +117,13 @@ public class CharacterBody : MonoBehaviour
     [HideInInspector] public bool frozen;
 
     /// <summary>
+    /// Cutscene-only vertical fall mode. Unlike <see cref="frozen"/>, gravity
+    /// and vertical physics remain active while player input and horizontal
+    /// movement are suppressed. BridgeCutscene owns the state transition.
+    /// </summary>
+    [HideInInspector] public bool cutsceneFall;
+
+    /// <summary>
     /// Set by a <see cref="WaterVolume"/> while this body overlaps it. The
     /// animator plays the wet footstep instead of the dry one, and the splash
     /// sound is owned by the volume.
@@ -736,7 +743,9 @@ public class CharacterBody : MonoBehaviour
     /// </summary>
     private void LateUpdate()
     {
-        if (!flipModelByFacing || model == null) return;
+        // Animator output and its mirror transform are frozen together. During
+        // replay ACE owns the archived model transform instead of this live pass.
+        if (EntityAnimationGroup.IsFrozen || !flipModelByFacing || model == null) return;
 
         Vector3 position = model.localPosition;
         Quaternion rotation = model.localRotation;

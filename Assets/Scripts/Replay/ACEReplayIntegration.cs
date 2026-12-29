@@ -70,6 +70,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private bool savedPaused;
     private bool savedInputBlocked;
     private bool savedPhotoMode;
+    private bool savedPhotoModePaused;
     private bool loadingPendingReplay;
     private bool replayRenderingMode;
     private bool recordingSessionActive;
@@ -790,10 +791,13 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         bool savedPaused = GameFlow.Paused;
         bool savedInputBlocked = GameFlow.InputBlockedWithoutTransition;
         bool savedPhotoMode = GameFlow.PhotoMode;
+        bool savedPhotoModePaused = GameFlow.PhotoModePaused;
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
         GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
         Time.timeScale = 0f;
+        EntityAnimationGroup.SyncFlowFrozen();
 
         LoadingProgressUI.Show(Localization.T("Сохранение реплея"), 0.03f);
         yield return null;
@@ -816,7 +820,9 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         GameFlow.Paused = savedPaused;
         GameFlow.InputBlocked = savedInputBlocked;
         GameFlow.PhotoMode = savedPhotoMode;
+        GameFlow.PhotoModePaused = savedPhotoModePaused;
         Time.timeScale = savedTimeScale;
+        EntityAnimationGroup.SyncFlowFrozen();
         replaySaving = false;
         SaveToast.Show(toast, 3.4f);
     }
@@ -962,19 +968,27 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
         GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
         Time.timeScale = 0f;
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
+        // EntityAnimationGroup.IsFrozen observes this flow state. Do not disable
+        // live Animators here: ACE enables and writes them when it enters replay.
     }
 
     private static void ResetFlowForScene(Scene scene)
     {
         string sceneName = scene.IsValid() ? scene.name : string.Empty;
-        bool preserveGameplayClock = PlayerShield.WorldFrozen || PlayerShield.IsParrying ||
-                                     DeathRunMode.Active;
+        bool preserveGameplayClock = DeathRunMode.Active || PlayerShield.IsParryInScene(scene);
         GameFlow.Paused = false;
         GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
         GameFlow.InputBlocked = sceneName == "Menu" || sceneName == "AlphaIntro" ||
                                 sceneName == "AlphaEnd";
+        HudPresence.SetPhotoModeHidden(false);
         if (!preserveGameplayClock) Time.timeScale = 1f;
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
     }
 
     private static void ResetFlowForActiveScene()
@@ -999,6 +1013,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         savedPaused = GameFlow.Paused;
         savedInputBlocked = GameFlow.InputBlockedWithoutTransition;
         savedPhotoMode = GameFlow.PhotoMode;
+        savedPhotoModePaused = GameFlow.PhotoModePaused;
         hasSavedGameFlowState = true;
         GameAudio.SetPitchMultiplier(1f);
         SetReplayFlow();
@@ -1123,8 +1138,16 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         playbackSegmentIndex = 0;
         LoadingProgressUI.Hide();
         SetReplayRenderingMode(false);
-        if (hasSavedGameFlowState) RestoreGameFlowState();
-        else ResetFlowForActiveScene();
+        if (hasSavedGameFlowState)
+        {
+            RestoreGameFlowState();
+        }
+        else
+        {
+            ResetFlowForActiveScene();
+            if (!GameFlow.Paused && !GameFlow.PhotoModePaused)
+                PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
+        }
     }
 
     private void ExitSavedReplay()
@@ -1154,7 +1177,29 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     private void RestoreGameFlowState()
     {
-        if (!hasSavedGameFlowState) return;
+        if (!hasSavedGameFlowState)
+        {
+            // ACE restores its own previousTimeScale before raising
+            // ReplayFinished. If no project flow snapshot exists, that value can
+            // be the zero written by SetReplayFlow. Clear the replay-owned flow
+            // only after loading/transition ownership has ended; otherwise a
+            // normal scene reset would run underneath the incoming replay.
+            bool replayStillOwnsFlow = ReplayManager.IsPlaying || BlocksPauseMenu ||
+                loadingPendingReplay || pendingPlaybackRestore != null;
+            if (!replayStillOwnsFlow)
+            {
+                ResetFlowForActiveScene();
+                if (!GameFlow.Paused && !GameFlow.PhotoModePaused)
+                    PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
+                return;
+            }
+
+            EntityAnimationGroup.SyncFlowFrozen();
+            PlayerShield.RestoreDeferredCameraAfterFlow();
+            if (!GameFlow.Paused && !GameFlow.PhotoModePaused)
+                PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
+            return;
+        }
 
         // A replay can span scenes. Its saved gameplay state is valid only in
         // the scene where it was captured; never apply that old clock or input
@@ -1164,17 +1209,23 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (!belongsToActiveScene)
         {
             ResetFlowForActiveScene();
+            if (!GameFlow.Paused && !GameFlow.PhotoModePaused)
+                PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
             return;
         }
 
         GameFlow.Paused = savedPaused;
         GameFlow.InputBlocked = savedInputBlocked;
         GameFlow.PhotoMode = savedPhotoMode;
+        GameFlow.PhotoModePaused = savedPhotoModePaused;
+        HudPresence.SetPhotoModeHidden(savedPhotoMode);
         Time.timeScale = savedTimeScale;
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
         // ACE may have captured a parry's zero clock before the shield was
         // disabled. Once replay and any saved menu/photo state are released,
         // let the shield's deferred pre-parry value take precedence.
-        if (!GameFlow.Paused && !GameFlow.PhotoMode)
+        if (!GameFlow.Paused && !GameFlow.PhotoModePaused)
             PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
     }
 

@@ -240,6 +240,10 @@ public class CloakPhysics : MonoBehaviour
 
     private void LateUpdate()
     {
+        // The common freeze also owns procedural cloth motion. In particular,
+        // do not let unscaled UI/pause clocks drive the pendulum underneath ACE.
+        if (EntityAnimationGroup.IsFrozen) return;
+
         if (!ready)
         {
             EnsureInitialized();

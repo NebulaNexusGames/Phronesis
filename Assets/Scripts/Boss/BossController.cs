@@ -107,8 +107,8 @@ public class BossController : MonoBehaviour
     // attack routines also hold during the parry camera pullback, after the
     // world clock has resumed but before the shield sequence has finished.
     private static bool GameplaySuspended =>
-        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoModePaused ||
+        EntityAnimationGroup.IsFrozen || PlayerShield.WorldFrozen || Time.timeScale <= 0f;
     private static bool AiSuspended => GameplaySuspended || PlayerShield.IsParrying;
 
     public CharacterBody Body => body;

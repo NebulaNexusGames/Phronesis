@@ -226,7 +226,8 @@ public class PlayerAnimator : MonoBehaviour
     {
         // ACE writes the archived parameters and state directly. Gameplay
         // animation updates must not fight that snapshot.
-        if (ReplayManager.IsPlaying) return;
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsReplayActive) return;
+        if (EntityAnimationGroup.IsFrozen) return;
 
         // Crash has no outgoing transition in Love.controller. Even if the
         // stasis coroutine was cancelled or the death-scene path interrupted,

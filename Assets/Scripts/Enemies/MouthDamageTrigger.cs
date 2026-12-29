@@ -42,6 +42,7 @@ public class MouthDamageTrigger : MonoBehaviour
 
     private void Update()
     {
+        if (EntityAnimationGroup.IsFrozen) return;
         overlappingModels.Clear();
         bool targetPresent = false;
         bool victimInside = false;

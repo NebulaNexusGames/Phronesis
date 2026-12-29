@@ -23,7 +23,14 @@ public static class GameFlow
     public static bool InputBlockedWithoutTransition => inputBlocked;
 
     public static bool Paused;
+    /// <summary>True while the photo-mode UI owns the screen.</summary>
     public static bool PhotoMode;
+    /// <summary>
+    /// True while photo mode has paused simulation. This is separate from
+    /// <see cref="PhotoMode"/> because P can resume the world while the free
+    /// camera and its overlay remain active.
+    /// </summary>
+    public static bool PhotoModePaused;
 
     // With "Enter Play Mode Options" the domain is not reloaded, so these
     // statics would keep the previous session's pause state and block input.
@@ -34,5 +41,6 @@ public static class GameFlow
         inputBlocked = false;
         Paused = false;
         PhotoMode = false;
+        PhotoModePaused = false;
     }
 }

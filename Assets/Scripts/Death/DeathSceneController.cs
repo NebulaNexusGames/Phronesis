@@ -859,7 +859,8 @@ public sealed class DeathSceneController : MonoBehaviour
         // Pause, photo mode, replay and the shield's parry freeze own their time
         // scale. The scripted pull also stays at normal speed and cannot be skipped.
         bool suspended = ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-                         PlayerShield.WorldFrozen || SceneFade.IsTransitioning;
+                         GameFlow.PhotoModePaused || PlayerShield.WorldFrozen ||
+                         PlayerShield.IsParrying || SceneFade.IsTransitioning;
         bool fast = !suspended && !pulling && ShiftHeld();
 
         // AudioSource.pitch is independent of Time.timeScale. Drive it from the
@@ -1166,7 +1167,12 @@ public sealed class DeathSceneController : MonoBehaviour
         // scale itself when its manager or scene is torn down.
         if (!ReplayManager.IsPlaying)
         {
-            Time.timeScale = 1f;
+            // Scene teardown must not release a clock still owned by pause,
+            // photo mode, a parry, or a transition. The owning flow restores it.
+            if (!GameFlow.Paused && !GameFlow.PhotoMode && !GameFlow.PhotoModePaused &&
+                !PlayerShield.WorldFrozen && !PlayerShield.IsParrying &&
+                !SceneFade.IsTransitioning)
+                Time.timeScale = 1f;
             if (deathPlayerAnimator != null)
                 deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
         }

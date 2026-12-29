@@ -145,8 +145,8 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
     /// physics callbacks with a zero clock, so a zero dt alone is not a guard.
     /// </summary>
     protected bool GameplaySuspended =>
-        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoModePaused ||
+        EntityAnimationGroup.IsFrozen || PlayerShield.WorldFrozen || Time.timeScale <= 0f;
 
     /// <summary>Assigns a random mode to shots that have no authored parry type.</summary>
     public void RandomizeParryType()

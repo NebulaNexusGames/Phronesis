@@ -186,6 +186,10 @@ public class FollowCamera : MonoBehaviour
 
     private void LateUpdate()
     {
+        // Photo/pause/replay own the camera while the common freeze is active.
+        // In particular, unscaled shake must not move the frozen gameplay view.
+        if (EntityAnimationGroup.IsFrozen || GameFlow.Paused || GameFlow.PhotoMode ||
+            PlayerShield.IsParrying) return;
         if (targetCamera == null) return;
 
         if (!DeathRunMode.Active)
@@ -224,6 +228,8 @@ public class FollowCamera : MonoBehaviour
 
     private void FixedUpdate()
     {
+        if (EntityAnimationGroup.IsFrozen || GameFlow.Paused || GameFlow.PhotoMode ||
+            PlayerShield.IsParrying) return;
         if (targetCamera == null) return;
 
         if (borderMode == BorderMode.ClampInsideScreen)

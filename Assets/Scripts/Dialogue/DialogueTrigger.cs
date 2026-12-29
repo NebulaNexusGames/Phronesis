@@ -120,6 +120,11 @@ public class DialogueTrigger : MonoBehaviour, IInteractionPromptSource
 
     private void Update()
     {
+        // Dialogue approach/ending is entity-owned motion and input. Keep it
+        // suspended with the rest of the scene instead of consuming raw input.
+        if (ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+            GameFlow.Paused || GameFlow.PhotoModePaused) return;
+
         if (dialogueActive)
         {
             FaceSeePoint();

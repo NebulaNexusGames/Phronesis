@@ -32,6 +32,11 @@ public class CrystalBridge : MonoBehaviour
 
     public bool Collapsed => collapsed;
 
+    private static bool GameplaySuspended =>
+        ReplayManager.IsPlaying || EntityAnimationGroup.IsFrozen ||
+        GameFlow.Paused || GameFlow.PhotoModePaused || PlayerShield.WorldFrozen ||
+        Time.timeScale <= 0f;
+
     private void Awake()
     {
         AutoBind();
@@ -99,11 +104,13 @@ public class CrystalBridge : MonoBehaviour
             if (bossHealth == null)
                 bossHealth = FindAnyObjectByType<BossHealth>(FindObjectsInactive.Include);
         }
+
+        BridgePhysics.MakeWalkable(walkCollider);
     }
 
     private void Update()
     {
-        if (collapsed) return;
+        if (collapsed || GameplaySuspended) return;
 
         // The bridge must stay intact for the whole fight. Only the defeated
         // boss, already running to the pit, is allowed to break it.

@@ -147,6 +147,7 @@ public sealed class PauseMenu : MonoBehaviour
         externalPreviousInputBlocked = GameFlow.InputBlockedWithoutTransition;
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
+        EntityAnimationGroup.SyncFlowFrozen();
 
         for (int i = 0; i < localized.Count; i++)
             if (localized[i].Text != null) localized[i].Text.text = localized[i].Source();
@@ -291,6 +292,7 @@ public sealed class PauseMenu : MonoBehaviour
 
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
+        EntityAnimationGroup.SyncFlowFrozen();
         GameAudio.SetMuffled(true);
 
         for (int i = 0; i < localized.Count; i++)
@@ -314,6 +316,7 @@ public sealed class PauseMenu : MonoBehaviour
             RefreshToggleVisuals();
         }
         SetGameCanvasVisible(false);
+        EntityAnimationGroup.SyncFlowFrozen();
 
         if (captureRoutine != null) StopCoroutine(captureRoutine);
         if (canvas != null) canvas.enabled = false;
@@ -342,14 +345,18 @@ public sealed class PauseMenu : MonoBehaviour
 
         GameFlow.Paused = false;
         GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
         GameFlow.InputBlocked = false;
+        HudPresence.SetPhotoModeHidden(false);
+        EntityAnimationGroup.SyncFlowFrozen();
+        PlayerShield.RestoreDeferredCameraAfterFlow();
 
         // A parry still owns the freeze: keep time stopped and let the parry
         // restart the world when its (suspended) sequence finishes. If the
         // shield was disabled during the interruption, its deferred value is
         // the one that must win over the pause menu's saved zero scale.
         bool deferredRestored = PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
-        if (!deferredRestored && !PlayerShield.WorldFrozen)
+        if (!deferredRestored && !PlayerShield.WorldFrozen && !DeathRunMode.Active)
             Time.timeScale = previousTimeScale;
         GameAudio.SetPitchMultiplier(1f);
         GameAudio.SetMuffled(false);
@@ -499,6 +506,7 @@ public sealed class PauseMenu : MonoBehaviour
         RestoreBackdropStyle();
 
         GameFlow.Paused = false;
+        EntityAnimationGroup.SyncFlowFrozen();
         // Restore what the caller had: in the main menu gameplay stays blocked.
         GameFlow.InputBlocked = externalPreviousInputBlocked;
         if (callback != null) callback();
@@ -530,7 +538,8 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void EnterPhotoMode()
     {
-        if (state == MenuState.Closed) return;
+        if (state == MenuState.Closed || ReplayOwnsFlow ||
+            (photoMode != null && photoMode.Active)) return;
 
         if (captureRoutine != null)
         {
@@ -565,6 +574,7 @@ public sealed class PauseMenu : MonoBehaviour
         // pause menu when this Update runs later in the same frame.
         suppressEscapeFrame = Time.frameCount;
         GameFlow.PhotoMode = false;
+        GameFlow.PhotoModePaused = false;
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
         Time.timeScale = 0f;
@@ -589,10 +599,11 @@ public sealed class PauseMenu : MonoBehaviour
     {
         if (mode == LoadSceneMode.Additive) return;
         // Do not let the generic scene reset erase a clock owned by a live
-        // parry/death transition. ACE has its own scene-handle-aware restore.
-        bool preserveGameplayClock = PlayerShield.WorldFrozen || PlayerShield.IsParrying ||
-                                     DeathRunMode.Active;
+        // parry/death transition. A parry only counts when its component belongs
+        // to the newly loaded scene; ACE has its own scene-handle-aware restore.
+        bool preserveGameplayClock = DeathRunMode.Active || PlayerShield.IsParryInScene(scene);
         if (photoMode != null && photoMode.Active) photoMode.AbortFromSceneLoad();
+        HudPresence.SetPhotoModeHidden(false);
         state = MenuState.Closed;
         capturing = false;
         captureRow = null;
@@ -625,10 +636,20 @@ public sealed class PauseMenu : MonoBehaviour
         {
             GameFlow.Paused = false;
             GameFlow.PhotoMode = false;
+            GameFlow.PhotoModePaused = false;
             GameFlow.InputBlocked = scene.name == "Menu" || scene.name == "AlphaIntro" ||
                                     scene.name == "AlphaEnd";
             if (!preserveGameplayClock) Time.timeScale = 1f;
+            EntityAnimationGroup.SyncFlowFrozen();
         }
+        else if (EntityAnimationGroup.IsReplayActive)
+        {
+            // ACE retains the flow flags and component ownership during a
+            // replay. Drop only stale pause/photo owners from the old scene.
+            // A pending-but-not-started replay must keep the existing freeze.
+            EntityAnimationGroup.ClearFlowFrozen();
+        }
+        PlayerShield.RestoreDeferredCameraAfterFlow();
         GameAudio.ResetForSceneLoad();
         GameAudio.SetMuffled(false);
         SceneTextLocalization.Apply();

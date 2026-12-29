@@ -89,6 +89,8 @@ public class BridgeCutscene : MonoBehaviour
     private bool playerPinned;
     private bool playerWasFrozen;
     private bool playerWasKinematic;
+    private bool playerWasUseGravity;
+    private bool playerWasCutsceneFall;
     private Vector3 bossHome;
     private Vector3 intactHome;
     private float deckTop;
@@ -176,6 +178,8 @@ public class BridgeCutscene : MonoBehaviour
             if (bossBody == null) bossBody = boss.GetComponent<CharacterBody>();
             if (bossAnim == null) bossAnim = boss.GetComponent<PlayerAnimator>();
         }
+
+        BridgePhysics.MakeWalkable(walkCollider);
     }
 
     private void StopCutsceneRoutines()
@@ -272,7 +276,7 @@ public class BridgeCutscene : MonoBehaviour
     private void Update()
     {
         if (interruptedCutscene && !ReplayManager.IsPlaying &&
-            !GameFlow.Paused && !GameFlow.PhotoMode)
+            !GameFlow.Paused && !GameFlow.PhotoModePaused)
         {
             interruptedCutscene = false;
             FinalizeInterruptedCutscene();
@@ -282,10 +286,10 @@ public class BridgeCutscene : MonoBehaviour
 
         // The repair volume is the only thing left to do after the deck breaks:
         // touching it restores the crossing and the Model3 deck.
-        if (bridgeBroken && !bridgeRepaired && !GameFlow.Paused && !GameFlow.PhotoMode)
+        if (bridgeBroken && !bridgeRepaired && !GameFlow.Paused && !GameFlow.PhotoModePaused)
             TryRepairBridge();
 
-        if (started || HasPlayed || GameFlow.Paused || GameFlow.PhotoMode) return;
+        if (started || HasPlayed || GameFlow.Paused || GameFlow.PhotoModePaused) return;
         if (startTrigger == null || !startTrigger.enabled) return;
         if (walkCollider != null && !walkCollider.enabled) return;
 
@@ -430,6 +434,8 @@ public class BridgeCutscene : MonoBehaviour
             player.SetCrouched(false, true);
         pinPosition = player.Position;
         playerWasFrozen = player.frozen;
+        playerWasCutsceneFall = player.cutsceneFall;
+        player.cutsceneFall = false;
         player.frozen = true;
         player.groundedNow = true;
 
@@ -437,6 +443,7 @@ public class BridgeCutscene : MonoBehaviour
         if (body != null)
         {
             playerWasKinematic = body.isKinematic;
+            playerWasUseGravity = body.useGravity;
             if (!body.isKinematic)
             {
                 body.linearVelocity = Vector3.zero;
@@ -456,20 +463,25 @@ public class BridgeCutscene : MonoBehaviour
         playerPinned = true;
     }
 
-    /// <summary>Hands the body back to physics so it can fall with the deck.</summary>
+    /// <summary>
+    /// Releases the pin and restores the exact body state captured by PinPlayer.
+    /// This is also called after the fall has finished or a cutscene is aborted.
+    /// </summary>
     private void ReleasePlayer()
     {
-        if (!playerPinned) return;
+        bool wasPinned = playerPinned;
         playerPinned = false;
-        if (player == null) return;
+        if (player == null || (!wasPinned && !player.cutsceneFall)) return;
 
         player.frozen = playerWasFrozen;
+        player.cutsceneFall = playerWasCutsceneFall;
         player.groundedNow = false;
 
         Rigidbody body = player.Body;
         if (body != null)
         {
             body.isKinematic = playerWasKinematic;
+            body.useGravity = playerWasUseGravity;
             if (!body.isKinematic)
             {
                 body.linearVelocity = Vector3.zero;
@@ -478,6 +490,25 @@ public class BridgeCutscene : MonoBehaviour
         }
 
         player.ResetGroundSupport();
+    }
+
+    /// <summary>Starts the vertical-only fall after the walk collider is removed.</summary>
+    private void BeginCutsceneFall()
+    {
+        if (player == null) return;
+        player.frozen = false;
+        player.cutsceneFall = true;
+        player.groundedNow = false;
+
+        Rigidbody body = player.Body;
+        if (body == null) return;
+        if (!body.isKinematic)
+        {
+            body.linearVelocity = Vector3.zero;
+            body.angularVelocity = Vector3.zero;
+        }
+        body.isKinematic = false;
+        body.useGravity = true;
     }
 
     /// <summary>
@@ -648,6 +679,7 @@ public class BridgeCutscene : MonoBehaviour
 
         // The deck is gone: give the player back to physics and let them drop.
         ReleasePlayer();
+        BeginCutsceneFall();
 
         GameSfx.PlayAt(center, shatterSound, 1f, 0.55f, 70f, 0.04f, 0.9f);
         GameSfx.PlayAt(center + Vector3.down * 3f, "HammerImpact", 0.9f, 0.6f, 55f, 0.05f, 0.5f);
@@ -809,6 +841,7 @@ public class BridgeCutscene : MonoBehaviour
         }
 
         HudPresence.SetCutsceneHidden(false);
+        ReleasePlayer();
 
         done = true;
         routine = null;

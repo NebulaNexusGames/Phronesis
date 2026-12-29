@@ -345,6 +345,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void Update()
     {
+        if (EntityAnimationGroup.IsFrozen || PlayerShield.IsParrying) return;
         CheckEscapeMash();
         UpdateEscapeCamera();
     }
@@ -736,9 +737,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void FixedUpdate()
     {
-        // ACE and scripted cutscenes own kinematic bodies. Do not let the frog's
-        // normal AI write velocity or advance its attack state underneath them.
-        if (body == null || body.isKinematic || ReplayManager.IsPlaying) return;
+        // ACE, the common entity freeze and scripted cutscenes own kinematic
+        // bodies. Do not let normal AI write velocity underneath them.
+        if (EntityAnimationGroup.IsFrozen || PlayerShield.IsParrying ||
+            body == null || body.isKinematic || ReplayManager.IsPlaying) return;
 
         float dt = Time.fixedDeltaTime;
         bool grounded = IsGrounded();
@@ -1083,6 +1085,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void PlayState(string state, float hold, bool force = false)
     {
+        if (EntityAnimationGroup.IsFrozen) return;
         if (animator == null || string.IsNullOrEmpty(state)) return;
         // FixedUpdate can run several times before the Animator evaluates a
         // Play() call. Asking GetCurrentAnimatorStateInfo here reported the old
@@ -1134,6 +1137,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void AnimTrigger(string name)
     {
+        if (EntityAnimationGroup.IsFrozen) return;
         ReplayManager.RecordActorAction(this, "AnimationTrigger", name);
         // Every mouth action has its own croak-derived sound. The clip plays
         // before the animator early-outs, so it works with authored triggers,
@@ -1245,7 +1249,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void UpdateAnimations(bool grounded, bool jumping, bool falling)
     {
-        if (animator == null) return;
+        if (EntityAnimationGroup.IsFrozen || animator == null) return;
         AnimBool(jumpAnimParam, jumping);
         AnimBool(fallAnimParam, falling);
 
