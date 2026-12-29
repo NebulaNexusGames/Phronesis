@@ -5,6 +5,7 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 /// <summary>
 /// The death screen ("Great Core"): an endless white void with a slow, stripped
@@ -28,7 +29,8 @@ public sealed class DeathSceneController : MonoBehaviour
     private const float BackgroundZ = 22f;
     private const float IntroHoldSeconds = 2.4f;
     private const float IntroGlideSeconds = 1.8f;
-    private const float FastTimeScale = 2f;
+    private const float FastTimeScale = 4f;
+    private const float DeathCameraPullbackDistance = 5f;
 
     private sealed class PlatformState
     {
@@ -57,7 +59,9 @@ public sealed class DeathSceneController : MonoBehaviour
     private Camera viewCamera;
     private Animator deathPlayerAnimator;
     private float deathPlayerAnimatorBaseSpeed = 1f;
-    private float appliedDeathTimeScale = 1f;
+    private DeathSpeedLines speedLines;
+    private Volume deathVolume;
+    private VolumeProfile deathProfile;
 
     private CanvasGroup titleGroup;
     private CanvasGroup hintGroup;
@@ -146,7 +150,15 @@ public sealed class DeathSceneController : MonoBehaviour
         follow = love.GetComponent<FollowCamera>();
         deathPlayerAnimator = love.GetComponentInChildren<Animator>(true);
         if (deathPlayerAnimator != null)
-            deathPlayerAnimatorBaseSpeed = Mathf.Max(0.01f, deathPlayerAnimator.speed);
+        {
+            // A shield/parry can leave the animator at zero before the Death scene
+            // starts. Restore a usable base speed once; the scaled world clock then
+            // accelerates animation without any per-frame speed compensation.
+            deathPlayerAnimatorBaseSpeed = deathPlayerAnimator.speed > 0.01f
+                ? deathPlayerAnimator.speed
+                : 1f;
+            deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
+        }
 
         PrepareWorld();
         PreparePlayer();
@@ -155,6 +167,7 @@ public sealed class DeathSceneController : MonoBehaviour
         BuildLight();
         BuildDarkness();
         BuildUI();
+        BuildSpeedLines();
 
         ready = true;
         if (replayPlayback)
@@ -175,9 +188,13 @@ public sealed class DeathSceneController : MonoBehaviour
         introRunning = false;
         pulling = false;
         darkTurnTimer = 0f;
-        appliedDeathTimeScale = 1f;
         StopAllCoroutines();
-        if (follow != null) follow.enabled = false;
+        if (speedLines != null) speedLines.SetEmitting(false);
+        if (follow != null)
+        {
+            follow.SetDeathPullback(false, DeathCameraPullbackDistance);
+            follow.enabled = false;
+        }
         if (deathPlayerAnimator != null)
         {
             AnimatorSafety.EnsureReady(deathPlayerAnimator);
@@ -229,10 +246,12 @@ public sealed class DeathSceneController : MonoBehaviour
             viewCamera.allowHDR = true;
             viewCamera.transform.rotation = Quaternion.identity;
 
-            // Reuse the same global URP post-processing profile as gameplay.
+            // Enable URP post-processing on the gameplay camera. The scene-local
+            // volume below adds the Death-specific bloom and colour grade.
             UniversalAdditionalCameraData data = viewCamera.GetUniversalAdditionalCameraData();
             if (data != null) data.renderPostProcessing = true;
         }
+        PrepareDeathPostProcessing();
 
         // Keep the authored platform in the scene as a hidden template. Its
         // children contain the intended platform mesh and colliders.
@@ -680,6 +699,60 @@ public sealed class DeathSceneController : MonoBehaviour
         return texture;
     }
 
+    private void BuildSpeedLines()
+    {
+        GameObject canvasObject = RuntimeUI.CreateCanvas("[DeathSpeedLines]", 940);
+        canvasObject.transform.SetParent(transform, false);
+        GraphicRaycaster raycaster = canvasObject.GetComponent<GraphicRaycaster>();
+        if (raycaster != null) raycaster.enabled = false;
+
+        speedLines = canvasObject.AddComponent<DeathSpeedLines>();
+        speedLines.Build(32);
+    }
+
+    private void PrepareDeathPostProcessing()
+    {
+        if (deathVolume != null) return;
+
+        GameObject host = new GameObject("DeathPostFX");
+        host.transform.SetParent(transform, false);
+        deathVolume = host.AddComponent<Volume>();
+        deathVolume.isGlobal = true;
+        deathVolume.priority = 200f;
+        deathVolume.weight = 1f;
+
+        deathProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+        deathProfile.name = "Death Scene PostFX";
+        deathProfile.hideFlags = HideFlags.DontSave;
+
+        Bloom bloom = deathProfile.Add<Bloom>(true);
+        bloom.intensity.Override(2.1f);
+        bloom.threshold.Override(0.72f);
+        bloom.scatter.Override(0.85f);
+        bloom.tint.Override(new Color(0.82f, 0.92f, 1f, 1f));
+
+        Vignette vignette = deathProfile.Add<Vignette>(true);
+        vignette.intensity.Override(0.32f);
+        vignette.smoothness.Override(0.7f);
+        vignette.color.Override(new Color(0.08f, 0.04f, 0.14f, 1f));
+
+        Tonemapping tonemapping = deathProfile.Add<Tonemapping>(true);
+        tonemapping.mode.Override(TonemappingMode.ACES);
+
+        ColorAdjustments grade = deathProfile.Add<ColorAdjustments>(true);
+        grade.postExposure.Override(0.22f);
+        grade.contrast.Override(12f);
+        grade.saturation.Override(14f);
+        grade.colorFilter.Override(new Color(0.96f, 0.98f, 1.08f, 1f));
+
+        FilmGrain grain = deathProfile.Add<FilmGrain>(true);
+        grain.type.Override(FilmGrainLookup.Thin1);
+        grain.intensity.Override(0.08f);
+        grain.response.Override(0.65f);
+
+        deathVolume.sharedProfile = deathProfile;
+    }
+
     private void BuildUI()
     {
         GameObject canvasObject = RuntimeUI.CreateCanvas("[DeathUI]", 950);
@@ -782,33 +855,29 @@ public sealed class DeathSceneController : MonoBehaviour
     private void UpdateTimeScale()
     {
         // Pause, photo mode, replay and the shield's parry freeze own their time
-        // scale. Otherwise Shift speeds the world while the scripted pull stays
-        // at normal speed and cannot be skipped.
-        if (ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-            PlayerShield.WorldFrozen)
-            return;
+        // scale. The scripted pull also stays at normal speed and cannot be skipped.
+        bool suspended = ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+                         PlayerShield.WorldFrozen;
+        bool fast = !suspended && !pulling && ShiftHeld();
 
-        float targetScale = !pulling && ShiftHeld() ? FastTimeScale : 1f;
-        SetWorldTimeScale(targetScale);
+        // Camera and screen-space feedback use unscaled time, so they remain
+        // readable while the gameplay clock is accelerated.
+        if (follow != null) follow.SetDeathPullback(fast, DeathCameraPullbackDistance);
+        if (speedLines != null) speedLines.SetEmitting(fast);
+        if (suspended) return;
+
+        SetWorldTimeScale(fast ? FastTimeScale : 1f);
     }
 
     private void SetWorldTimeScale(float scale)
     {
         if (ReplayManager.IsPlaying) return;
         scale = Mathf.Max(0.01f, scale);
-        if (!Mathf.Approximately(appliedDeathTimeScale, scale))
-        {
-            // Rigidbody velocities are expressed per game-time second. Rescale
-            // the player's current momentum when the world clock changes so the
-            // death-walk body keeps the same real-time movement speed.
-            if (love != null && love.Body != null && appliedDeathTimeScale > 0.01f)
-                love.Body.linearVelocity *= appliedDeathTimeScale / scale;
-            appliedDeathTimeScale = scale;
-        }
 
+        // Do not divide velocity, gravity, or animator speed by the time scale.
+        // Those compensations used to cancel the requested acceleration and made
+        // Shift appear to do nothing. Unity's scaled clock now drives all of them.
         if (!Mathf.Approximately(Time.timeScale, scale)) Time.timeScale = scale;
-        if (deathPlayerAnimator != null)
-            deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed / scale;
     }
 
     private static bool ShiftHeld()
@@ -1080,6 +1149,9 @@ public sealed class DeathSceneController : MonoBehaviour
     private void OnDestroy()
     {
         DeathRunMode.Active = false;
+        if (speedLines != null) speedLines.SetEmitting(false);
+        if (follow != null) follow.SetDeathPullback(false, DeathCameraPullbackDistance);
+
         // Replay owns the world clock while it is active; ACE restores that
         // scale itself when its manager or scene is torn down.
         if (!ReplayManager.IsPlaying)
@@ -1088,6 +1160,8 @@ public sealed class DeathSceneController : MonoBehaviour
             if (deathPlayerAnimator != null)
                 deathPlayerAnimator.speed = deathPlayerAnimatorBaseSpeed;
         }
+        if (deathVolume != null) Destroy(deathVolume.gameObject);
+        if (deathProfile != null) Destroy(deathProfile);
         for (int i = 0; i < ownedMaterials.Count; i++)
             if (ownedMaterials[i] != null) Destroy(ownedMaterials[i]);
         if (darknessTexture != null) Destroy(darknessTexture);

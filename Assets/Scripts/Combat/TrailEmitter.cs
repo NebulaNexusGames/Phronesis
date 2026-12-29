@@ -36,7 +36,7 @@ public sealed class TrailEmitter : MonoBehaviour
     private string spriteName;
 
     public void Initialize(Color trailColor, float emitInterval, float trailLifetime,
-        float trailSize, Vector3 worldOffset, float stopAfter = -1f, string sprite = "Spark")
+        float trailSize, Vector3 worldOffset, float stopAfter = -1f, string sprite = "Debris")
     {
         color = trailColor;
         interval = Mathf.Max(0.015f, emitInterval);

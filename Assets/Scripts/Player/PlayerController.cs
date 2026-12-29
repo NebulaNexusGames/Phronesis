@@ -473,21 +473,21 @@ public class PlayerController : MonoBehaviour
         else
         {
             float currentVx = b.Body.linearVelocity.x;
-            float deathTimeScale = DeathRunMode.Active ? Mathf.Max(1f, Time.timeScale) : 1f;
             // A raised shield always walks at its own pace: holding Run must not
             // turn the guarded stance into a full sprint.
             float topSpeed = DeathRunMode.Active
-                ? DeathRunMode.WalkSpeed / deathTimeScale
+                ? DeathRunMode.WalkSpeed
                 : shieldHeldWalk ? shieldWalkSpeed
                 : b.runHeld ? runSpeed : walkSpeed;
 
             if (DeathRunMode.Active)
             {
-                // The world clock may run faster in the death walk, but Love's
-                // world-space travel per real second stays at WalkSpeed.
-                float acceleration = groundAcceleration / (deathTimeScale * deathTimeScale);
+                // Keep movement in game-time units. Unity runs more physics steps
+                // per real second when the Death scene's time scale is increased,
+                // so Love genuinely travels faster instead of being divided back
+                // down to the normal walking speed.
                 vx = Mathf.MoveTowards(currentVx, b.axisInput * topSpeed,
-                    acceleration * dt);
+                    groundAcceleration * dt);
             }
             else if (!grounded)
             {
@@ -529,10 +529,9 @@ public class PlayerController : MonoBehaviour
         if (gs > 0f && !unscaledStep)
         {
             // 3D Rigidbody has no per-body gravity scale, so gravity is applied manually.
-            // Compensate for accelerated world time just like the horizontal
-            // death-walk speed, keeping the player's fall rate in real seconds.
-            float gravityTimeScale = DeathRunMode.Active ? Mathf.Max(1f, Time.timeScale) : 1f;
-            vy += Physics.gravity.y * gs * dt / (gravityTimeScale * gravityTimeScale);
+            // Use the same game-time units as horizontal movement. The accelerated
+            // Death world clock therefore accelerates falling as well.
+            vy += Physics.gravity.y * gs * dt;
         }
 
         Vector3 stepVelocity = new Vector3(vx, vy, 0f);

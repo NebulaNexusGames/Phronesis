@@ -74,6 +74,7 @@ public class PlayerInventory : MonoBehaviour
                 {
                     if (preview.texture != texture) preview.texture = texture;
                     if (preview.uvRect != uv) preview.uvRect = uv;
+                    WeaponPreviewRig.FitPreview(preview);
                 }
             }
 

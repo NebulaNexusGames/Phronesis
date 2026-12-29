@@ -550,7 +550,7 @@ public class WeaponBehaviour : MonoBehaviour
         knifeTrail = body.gameObject.GetComponent<TrailEmitter>();
         if (knifeTrail == null) knifeTrail = body.gameObject.AddComponent<TrailEmitter>();
         knifeTrail.Initialize(new Color(0.8f, 0.95f, 1f, 0.85f), 0.02f, 0.28f, 0.3f,
-            Vector3.up * 0.9f, 0.4f, "Spark");
+            Vector3.up * 0.9f, 0.4f, "Debris");
     }
 
     private void StopKnifeTrail()

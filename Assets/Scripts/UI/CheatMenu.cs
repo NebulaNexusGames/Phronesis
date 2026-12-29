@@ -666,6 +666,12 @@ public class CheatMenu : MonoBehaviour
         if (itemPanel == null) return;
         itemPanelOpen = true;
         itemPanel.gameObject.SetActive(true);
+
+        // The picker is built while its panel may still be inactive. Re-fit after
+        // activation so the first visible frame also respects the icon borders.
+        RawImage[] previews = itemPanel.GetComponentsInChildren<RawImage>(true);
+        for (int i = 0; i < previews.Length; i++)
+            if (previews[i] != null) WeaponPreviewRig.FitPreview(previews[i]);
     }
 
     private void CloseItemPanel()
