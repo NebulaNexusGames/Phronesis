@@ -89,6 +89,8 @@ public class SaveData
     public LeverState[] levers = Array.Empty<LeverState>();
     /// <summary>Platform positions at the moment of saving.</summary>
     public PlatformState[] platforms = Array.Empty<PlatformState>();
+    /// <summary>Bridge collision, visuals and cutscene consumption at save time.</summary>
+    public BridgeState[] bridges = Array.Empty<BridgeState>();
 
     public string LastLoadedIso => string.IsNullOrEmpty(lastLoadedUtc) ? createdAtUtc : lastLoadedUtc;
 }

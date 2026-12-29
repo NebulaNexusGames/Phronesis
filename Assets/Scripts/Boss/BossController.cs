@@ -80,7 +80,6 @@ public class BossController : MonoBehaviour
     private bool fightActive;
     private bool attacking;
     private bool escaping;
-    private float weaponCursor;
 
     private float stunnedUntil;
     private bool stunAnimActive;
@@ -92,14 +91,25 @@ public class BossController : MonoBehaviour
     private bool retreatHop;
     private float aiDashTimer;
 
-    private readonly List<ParryableProjectile> activeAttacks = new List<ParryableProjectile>();
     private readonly HashSet<ParryableProjectile> countedParries = new HashSet<ParryableProjectile>();
+    private int lastMeleeParryFrame = -1;
 
     private GameObject shieldVisual;
     private Collider[] swordOverlapBuffer = new Collider[32];
     private Coroutine attackRoutine;
     private Coroutine shieldFlashRoutine;
+    private Coroutine escapeRoutine;
+    private bool hammerJumpActive;
+    private float hammerJumpTargetX;
     private WeaponDefinition fallbackWeapon;
+
+    // Gameplay contacts stop for menus, replay and a live parry freeze. AI and
+    // attack routines also hold during the parry camera pullback, after the
+    // world clock has resumed but before the shield sequence has finished.
+    private static bool GameplaySuspended =>
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+    private static bool AiSuspended => GameplaySuspended || PlayerShield.IsParrying;
 
     public CharacterBody Body => body;
     public bool IsEscaping => escaping;
@@ -121,14 +131,44 @@ public class BossController : MonoBehaviour
     private void OnEnable()
     {
         ReplayManager.RegisterCommandReplayActor(transform);
-        ParryableProjectile.Parried += OnAnyParried;
         PlayerShield.ShieldPressedWithoutAttack += OnShieldSpamPressed;
     }
 
     private void OnDisable()
     {
-        ParryableProjectile.Parried -= OnAnyParried;
         PlayerShield.ShieldPressedWithoutAttack -= OnShieldSpamPressed;
+
+        // Disabling a behaviour does not stop its coroutines. In particular, an
+        // attack must never spawn a projectile after ACE has taken over the
+        // scene. Cutscene/escape routines are different: they remain alive during
+        // replay and use CutsceneFrame to resume from the archived pose.
+        StopAttackRoutine();
+        if (!ReplayManager.IsPlaying)
+        {
+            if (escapeRoutine != null)
+            {
+                StopCoroutine(escapeRoutine);
+                escapeRoutine = null;
+            }
+            if (shieldFlashRoutine != null)
+            {
+                StopCoroutine(shieldFlashRoutine);
+                shieldFlashRoutine = null;
+            }
+            if (shieldVisual != null) shieldVisual.SetActive(false);
+        }
+
+        moveAxis = 0f;
+        runIntent = false;
+        jumpIntent = false;
+        CancelHammerMotion();
+    }
+
+    private void StopAttackRoutine()
+    {
+        if (attackRoutine != null) StopCoroutine(attackRoutine);
+        attackRoutine = null;
+        attacking = false;
     }
 
     /// <summary>
@@ -138,7 +178,7 @@ public class BossController : MonoBehaviour
     /// </summary>
     private void OnShieldSpamPressed()
     {
-        if (!fightActive || escaping || attacking || IsStunned) return;
+        if (!fightActive || escaping || attacking || IsStunned || AiSuspended) return;
         if (playerBody == null) return;
 
         float dx = playerBody.Position.x - Position.x;
@@ -151,14 +191,13 @@ public class BossController : MonoBehaviour
 
     private void Update()
     {
-        if (!fightActive || escaping) return;
+        if (!fightActive || escaping || AiSuspended) return;
         // The stun loop has no transition out of itself; leave it explicitly the
         // first frame the timer has run out.
         if (stunAnimActive && !IsStunned) EndStunAnimation();
         if (PlayerShield.WorldFrozen) return;
 
         ResolvePlayer();
-        TickParryTracking();
 
         float dt = Time.deltaTime;
         if (cooldownLeft > 0f) cooldownLeft -= dt;
@@ -203,6 +242,9 @@ public class BossController : MonoBehaviour
     {
         if (body == null) return;
 
+        StopAttackRoutine();
+        CancelHammerMotion();
+        if (rb == null) return;
         rb.isKinematic = false;
         body.Teleport(position);
         body.FacingDirection = 1f;
@@ -213,6 +255,8 @@ public class BossController : MonoBehaviour
 
     public void BeginCombat()
     {
+        StopAttackRoutine();
+        CancelHammerMotion();
         ResolvePlayer();
         fightActive = true;
         attacking = false;
@@ -227,12 +271,24 @@ public class BossController : MonoBehaviour
         hopTimer = Random.Range(hopIntervalMin, hopIntervalMax);
         aiDashTimer = Random.Range(dashIntervalMin, dashIntervalMax);
         stunAnimActive = false;
+        countedParries.Clear();
+        lastMeleeParryFrame = -1;
         if (anim != null) anim.ResetForRespawn();
         if (body != null) body.Body.isKinematic = false;
     }
 
     public void StopCombat()
     {
+        StopAttackRoutine();
+        if (shieldFlashRoutine != null)
+        {
+            StopCoroutine(shieldFlashRoutine);
+            shieldFlashRoutine = null;
+        }
+        if (shieldVisual != null) shieldVisual.SetActive(false);
+        CancelHammerMotion();
+        countedParries.Clear();
+        lastMeleeParryFrame = -1;
         fightActive = false;
         moveAxis = 0f;
         runIntent = false;
@@ -242,44 +298,97 @@ public class BossController : MonoBehaviour
 
     // ------------------------------------------------------------- tracking ---
 
-    private void TickParryTracking()
+    /// <summary>
+    /// Called only when a reflected attack actually overlaps Mecha Love. The
+    /// shield-parry event itself never damages or stuns the boss.
+    /// </summary>
+    public void OnReflectedProjectileHit(ParryableProjectile attack)
     {
-        for (int i = activeAttacks.Count - 1; i >= 0; i--)
-        {
-            ParryableProjectile attack = activeAttacks[i];
-            if (attack == null)
-            {
-                activeAttacks.RemoveAt(i);
-                continue;
-            }
+        if (attack == null || escaping || health == null || !health.FightStarted ||
+            GameplaySuspended) return;
+        if (attack.ParriedByBoss || attack.Source != transform) return;
 
-            if (!attack.IsParried || countedParries.Contains(attack)) continue;
-            countedParries.Add(attack);
-            OnPlayerParried(attack);
-        }
+        // His stun grants invulnerability, so a parry that lands during it must
+        // not advance the fixed pink/blue/pink damage sequence. Check before
+        // marking the contact as counted; the hit is still consumed by the
+        // projectile, but it must not poison later contact bookkeeping.
+        if (health.IsInvulnerable) return;
+        if (!countedParries.Add(attack)) return;
+        OnPlayerParried(attack);
+    }
+
+    /// <summary>Catches a thrown player weapon and returns it to its thrower.</summary>
+    public bool TryParryProjectile(ParryableProjectile attack)
+    {
+        if (!CanParry() || attack == null || attack.IsParried || attack.Source == transform)
+            return false;
+
+        PlayBossParry(false);
+        attack.ApplyBossParry(false);
+        return true;
     }
 
     /// <summary>
-    /// Fires the moment a reflected shot is set in motion, before it can reach and
-    /// destroy itself on the boss. This keeps the parry count reliable regardless
-    /// of the order in which projectile and boss Update() calls run.
+    /// Parries a melee blow without routing it into BossHealth. The counter is
+    /// always exactly one player HP, never the weapon/parry damage multiplier.
     /// </summary>
-    private void OnAnyParried(ParryableProjectile attack)
+    public bool TryParryMelee()
     {
-        if (attack == null || escaping || health == null || !health.FightStarted) return;
-        if (attack.Source != transform) return;
-        if (!countedParries.Add(attack)) return;
+        if (!CanParry()) return false;
 
-        // His stun grants invulnerability, so a parry that lands during it must
-        // not advance the fixed pink/blue/pink damage sequence.
-        if (health.IsInvulnerable) return;
+        // Several colliders can belong to one sword/hammer swing. One parry and
+        // one counter per frame, while every collider is still consumed.
+        if (lastMeleeParryFrame == Time.frameCount) return true;
+        lastMeleeParryFrame = Time.frameCount;
+        PlayBossParry(false);
 
-        OnPlayerParried(attack);
+        ResolvePlayer();
+        if (playerHealth != null)
+        {
+            DeathLog.SetPendingCause(DeathLog.MechaLove);
+            playerHealth.TakeDamage(1, Position);
+        }
+        return true;
+    }
+
+    private bool CanParry()
+    {
+        return fightActive && !escaping && !IsStunned && !AiSuspended &&
+               health != null && health.FightStarted && !health.Defeated;
+    }
+
+    private void PlayBossParry(bool perfect)
+    {
+        // A parry takes ownership of the boss animation and cancels the attack
+        // that was in progress instead of letting both routines write the rig.
+        StopAttackRoutine();
+        CancelHammerMotion();
+        moveAxis = 0f;
+        runIntent = false;
+        jumpIntent = false;
+
+        string parryState = perfect ? "ShieldPerfectParry" : "ShieldParry";
+        float recovery = anim != null ? anim.AnimationLength(parryState) : 0.35f;
+        recovery = Mathf.Max(0.35f, recovery);
+        cooldownLeft = Mathf.Max(cooldownLeft, recovery);
+        if (body != null) body.StopForAttack(recovery);
+
+        ResolvePlayer();
+        if (playerBody != null)
+            FaceDirection(Mathf.Sign(playerBody.Position.x - Position.x));
+        if (anim != null)
+        {
+            // These are the same authored states used by PlayerShield. Keep the
+            // direct state alive for the whole clip instead of cutting it after
+            // the damage window.
+            anim.PlayStateNow(parryState);
+            anim.LockAnimationFor(recovery);
+        }
     }
 
     private void OnPlayerParried(ParryableProjectile attack)
     {
-        if (health != null && health.IsInvulnerable) return;
+        if (health == null || health.IsInvulnerable || GameplaySuspended) return;
 
         // The reflected strike is the only thing that can hurt the boss.
         Vector3 point = Position + Vector3.up * 1.35f;
@@ -287,10 +396,15 @@ public class BossController : MonoBehaviour
         GameplayFx.SpawnSpark(point, Color.white, 1.1f);
         GameplayFx.Play("ShieldParryNormal", 0.9f);
 
-        if (health != null) health.RegisterPlayerParry();
+        int parriesBefore = health.ParriesTaken;
+        health.RegisterPlayerParry();
+        // RegisterPlayerParry is the authoritative damage entry. If it rejected
+        // the hit (for example because the fight state changed), do not stun the
+        // boss as though a successful counter had landed.
+        if (health.ParriesTaken == parriesBefore) return;
 
         // Entering the final HP starts the escape cutscene; do not stun him then.
-        if (health == null || health.Defeated || escaping) return;
+        if (health.Defeated || escaping) return;
 
         health.BeginStun(parryStunDuration);
         BeginStun();
@@ -299,12 +413,15 @@ public class BossController : MonoBehaviour
     /// <summary>Knockback + three-second stagger after a successful player parry.</summary>
     private void BeginStun()
     {
+        // A reflected hit may arrive during the parry camera pullback. The
+        // world clock is running then, so the counter must still stagger the
+        // boss; only a real world/replay/menu freeze suppresses the stun.
+        if (GameplaySuspended) return;
         ReplayManager.RecordActorAction(this, "BossStunned", "", parryStunDuration);
         stunnedUntil = Mathf.Max(stunnedUntil, Time.time + parryStunDuration);
+        CancelHammerMotion();
 
-        if (attackRoutine != null) StopCoroutine(attackRoutine);
-        attackRoutine = null;
-        attacking = false;
+        StopAttackRoutine();
         moveAxis = 0f;
         runIntent = false;
         jumpIntent = false;
@@ -411,7 +528,9 @@ public class BossController : MonoBehaviour
         }
 
         // Attack when a weapon is ready and the player is in its useful range.
-        if (cooldownLeft <= 0f && !attacking && distance <= engage && Mathf.Abs(dy) <= 4f &&
+        // Hammer can leap to a player well above or below the arena floor.
+        float verticalReach = weapon != null && weapon.kind == WeaponKind.Hammer ? 12f : 4f;
+        if (cooldownLeft <= 0f && !attacking && distance <= engage && Mathf.Abs(dy) <= verticalReach &&
             !PlayerShield.IsParrying)
         {
             StartAttack(weapon);
@@ -479,7 +598,7 @@ public class BossController : MonoBehaviour
     {
         WeaponDefinition best = null;
         float bestScore = float.MaxValue;
-        int seen = 0;
+        float vertical = playerBody != null ? playerBody.Position.y - Position.y : 0f;
 
         if (inventory == null) inventory = FindAnyObjectByType<PlayerInventory>();
         if (inventory != null)
@@ -488,8 +607,32 @@ public class BossController : MonoBehaviour
             {
                 WeaponDefinition candidate = inventory.QuickSlotWeapon(i);
                 if (candidate == null) continue;
-                seen++;
-                float score = Mathf.Abs(distance - PreferredRange(candidate)) + Random.value * 0.8f;
+
+                float score = Mathf.Abs(distance - PreferredRange(candidate)) + Random.value * 0.35f;
+                switch (candidate.kind)
+                {
+                    case WeaponKind.Hammer:
+                        // A hammer is a close/vertical commitment, not a long-range
+                        // answer. The attack routine itself jumps above the player.
+                        if (distance > 7f) score += 5f;
+                        if (vertical > 1f) score -= 1.5f;
+                        if (vertical < -3f) score += 0.75f;
+                        break;
+                    case WeaponKind.Knife:
+                        // Knives are reliable only at their intended close range.
+                        score += Mathf.Max(0f, distance - 5f) * 1.5f;
+                        if (Mathf.Abs(vertical) > 3f) score += 2f;
+                        break;
+                    case WeaponKind.Scythe:
+                        // Keep the returning blade at mid range instead of using it
+                        // in the player's face.
+                        score += Mathf.Max(0f, 5f - distance) * 1.5f;
+                        break;
+                    case WeaponKind.Sword:
+                        score += Mathf.Max(0f, distance - 4f) * 1.5f;
+                        break;
+                }
+
                 if (score < bestScore)
                 {
                     bestScore = score;
@@ -498,17 +641,7 @@ public class BossController : MonoBehaviour
             }
         }
 
-        if (best == null && fallbackWeapon != null)
-            best = fallbackWeapon;
-
-        // Small rotation so the same weapon is not used every single exchange.
-        if (best != null && seen > 1 && Random.value < 0.2f)
-        {
-            int index = Mathf.Abs((int)(weaponCursor++)) % 3;
-            WeaponDefinition rotated = inventory != null ? inventory.QuickSlotWeapon(index) : null;
-            if (rotated != null) best = rotated;
-        }
-
+        if (best == null && fallbackWeapon != null) best = fallbackWeapon;
         return best;
     }
 
@@ -551,9 +684,7 @@ public class BossController : MonoBehaviour
                 WeaponDefinition weapon = FindReplayWeapon(replayEvent.detail);
                 if (weapon != null)
                 {
-                    if (attackRoutine != null) StopCoroutine(attackRoutine);
-                    attackRoutine = null;
-                    attacking = false;
+                    StopAttackRoutine();
                     StartAttack(weapon);
                 }
                 return true;
@@ -585,7 +716,9 @@ public class BossController : MonoBehaviour
 
     private void StartAttack(WeaponDefinition weapon)
     {
-        if (weapon == null || attacking) return;
+        if (weapon == null || attacking || !fightActive || escaping || IsStunned || AiSuspended)
+            return;
+        StopAttackRoutine();
         ReplayManager.RecordActorAction(this, "BossAttackStarted", weapon.kind.ToString());
         attacking = true;
         moveAxis = 0f;
@@ -593,7 +726,6 @@ public class BossController : MonoBehaviour
         jumpIntent = false;
         cooldownLeft = Mathf.Max(0.45f, weapon.cooldown * attackCooldownScale);
 
-        if (attackRoutine != null) StopCoroutine(attackRoutine);
         attackRoutine = StartCoroutine(AttackRoutine(weapon));
     }
 
@@ -614,52 +746,170 @@ public class BossController : MonoBehaviour
             case WeaponKind.Sword:
                 if (anim != null) anim.PlaySwordAttack(direction, 0.35f);
                 body.StopForAttack(swordWindup + 0.4f);
-                yield return new WaitForSeconds(swordWindup);
+                yield return WaitForGameplaySeconds(swordWindup);
                 // The player may have crossed to the other side during the
                 // windup: re-aim so the actual swing never lands back-turned.
                 direction = CurrentAimDirection();
                 // The swing is a real close-range hitbox, exactly like the player's
                 // sword. The long-range part is the visible, parryable shockwave.
                 PerformSwordSwing(direction, weapon);
-                yield return new WaitForSeconds(0.16f);
+                yield return WaitForGameplaySeconds(0.16f);
                 break;
 
             case WeaponKind.Knife:
                 if (anim != null) anim.PlayAttack(weapon.animatorTrigger);
                 StartDash(Mathf.Sign(direction.x) == 0f ? 1f : Mathf.Sign(direction.x));
                 body.StopForAttack(0.35f);
-                yield return new WaitForSeconds(0.2f);
-                direction = CurrentAimDirection();
-                SpawnMelee(direction, 10.5f, 0.7f);
+                yield return WaitForGameplaySeconds(0.2f);
+
+                // Aim in the side-view XY plane, not just horizontally. A jumping
+                // player must not make the knife sail underneath them.
+                Vector3 knifeTarget = PredictPlayer(0.1f);
+                Vector3 knifeOrigin = Position + Vector3.up * 0.95f;
+                Vector3 knifeDirection = knifeTarget - knifeOrigin;
+                knifeDirection.z = 0f;
+                if (knifeDirection.sqrMagnitude < 0.001f) knifeDirection = CurrentAimDirection();
+                SpawnMelee(knifeDirection, 14f, 0.85f,
+                    weapon != null ? weapon.damage : 1, false, 0.08f, true);
                 break;
 
             case WeaponKind.Hammer:
-                if (anim != null)
-                {
-                    body.StopForAttack(0.9f);
-                    anim.PlayHammerStart();
-                }
-                yield return new WaitForSeconds(0.45f);
-                if (anim != null) anim.PlayHammerAttack();
-                direction = CurrentAimDirection();
-                SpawnMelee(direction, 9f, 0.85f);
+                yield return HammerAttackRoutine(weapon);
                 break;
 
             default:
                 if (anim != null) anim.PlayAttack(weapon.animatorTrigger);
                 body.StopForAttack(0.28f);
-                yield return new WaitForSeconds(0.12f);
+                yield return WaitForGameplaySeconds(0.12f);
                 direction = CurrentAimDirection();
                 SpawnProjectile(weapon, direction, target);
                 break;
         }
 
-        yield return new WaitForSeconds(Mathf.Max(0.22f, weapon.cooldown * 0.35f));
+        if (!fightActive || escaping || IsStunned)
+        {
+            attacking = false;
+            attackRoutine = null;
+            yield break;
+        }
+
+        yield return WaitForGameplaySeconds(Mathf.Max(0.22f, weapon.cooldown * 0.35f));
+        if (!fightActive || escaping || IsStunned)
+        {
+            attacking = false;
+            attackRoutine = null;
+            yield break;
+        }
         attacking = false;
         attackRoutine = null;
 
         // Step back after every attack, even if the player is still close.
         BeginRetreat();
+    }
+
+    private IEnumerator HammerAttackRoutine(WeaponDefinition weapon)
+    {
+        if (body == null || rb == null || playerBody == null ||
+            rb.isKinematic || ReplayManager.IsPlaying) yield break;
+
+        body.StopForAttack(1.4f);
+        body.dashing = false;
+        if (anim != null) anim.PlayHammerStart();
+        yield return WaitForGameplaySeconds(0.35f);
+        // Time.timeScale is restored before the parry camera pullback ends. Wait
+        // for the complete parry, not only for WorldFrozen, before jumping.
+        while (AiSuspended) yield return null;
+        if (!fightActive || escaping || IsStunned || playerBody == null || body == null || rb == null ||
+            rb.isKinematic || ReplayManager.IsPlaying)
+            yield break;
+
+        // Use the same authored jump impulse as the player's hammer. Unlike the
+        // old horizontal melee arc, this is a real independent leap: FixedUpdate
+        // supplies gravity and a small air-control toward the player while the
+        // hammer is airborne. Never turn a kinematic replay/cutscene body dynamic.
+        hammerJumpTargetX = playerBody.Position.x;
+        hammerJumpActive = true;
+        float jumpVelocity = weapon != null && weapon.hammerJump
+            ? weapon.hammerJumpVelocity
+            : jumpForce;
+        if (jumpVelocity <= 0.01f) jumpVelocity = jumpForce;
+        body.Jump(jumpVelocity);
+        body.groundedNow = false;
+
+        float fallDuration = 0f;
+        float timeout = 3f;
+        bool falling = false;
+        bool slammed = false;
+        while (timeout > 0f && fightActive && !escaping && !IsStunned &&
+               playerBody != null && body != null && rb != null)
+        {
+            // ACE can make the body kinematic and disable this script without
+            // stopping its coroutine. Wait for replay/menus instead of running
+            // gameplay logic against the archived pose.
+            if (AiSuspended)
+            {
+                yield return null;
+                continue;
+            }
+            if (rb.isKinematic) break;
+            // A parry freezes gameplay time. Do not let the hammer coroutine
+            // inspect or spawn its slam while that freeze is active.
+            if (PlayerShield.IsParrying || PlayerShield.WorldFrozen)
+            {
+                yield return null;
+                continue;
+            }
+
+            float dt = Time.deltaTime;
+            timeout -= dt;
+            hammerJumpTargetX = playerBody.Position.x;
+
+            if (rb.linearVelocity.y < -0.1f)
+            {
+                if (!falling)
+                {
+                    falling = true;
+                    if (anim != null) anim.PlayHammerFalling();
+                }
+                fallDuration += dt;
+            }
+
+            float height = Position.y - playerBody.Position.y;
+            float horizontal = Mathf.Abs(Position.x - playerBody.Position.x);
+            if (falling && height > 0.65f && height < 4f && horizontal < 3.5f &&
+                !PlayerShield.IsParrying)
+            {
+                hammerJumpActive = false;
+                PerformHammerSlam(weapon, fallDuration);
+                slammed = true;
+                break;
+            }
+            if (falling && body.groundedNow) break;
+            yield return null;
+        }
+
+        hammerJumpActive = false;
+        if (!GameplaySuspended && anim != null)
+        {
+            anim.ReleaseHammerFall();
+            if (slammed) anim.PlayHammerAttack();
+            else anim.EndHammerPose();
+        }
+    }
+
+    private void PerformHammerSlam(WeaponDefinition weapon, float fallDuration)
+    {
+        if (AiSuspended) return;
+        int baseDamage = weapon != null ? weapon.damage : 2;
+        float damageRate = weapon != null ? weapon.slamDamagePerSecond : 10f;
+        int damage = Mathf.Max(1, Mathf.RoundToInt(
+            baseDamage + damageRate * Mathf.Max(0f, fallDuration)));
+
+        // The strike starts at the airborne boss and homes only slightly toward
+        // the predicted player, so it remains a downward slam rather than a
+        // generic horizontal melee arc.
+        SpawnMelee(Vector3.down, 14f, 0.75f, damage, true, 0.08f, true);
+        GameSfx.PlayAt(Position, "HammerImpact", 0.85f, 0.8f, 35f);
     }
 
     // ------------------------------------------------------- sword swing ---
@@ -671,6 +921,7 @@ public class BossController : MonoBehaviour
     /// </summary>
     private void PerformSwordSwing(Vector3 direction, WeaponDefinition weapon)
     {
+        if (AiSuspended) return;
         direction.z = 0f;
         if (direction.sqrMagnitude < 0.0001f)
             direction = body != null ? body.FacingVector : Vector3.right;
@@ -711,7 +962,7 @@ public class BossController : MonoBehaviour
 
     private void SpawnSwordShockwave(Vector3 center, Vector3 direction, WeaponDefinition weapon)
     {
-        if (weapon == null || weapon.shockwavePrefab == null) return;
+        if (AiSuspended || weapon == null || weapon.shockwavePrefab == null) return;
 
         GameObject wave = Instantiate(weapon.shockwavePrefab, center, Quaternion.identity);
         Shockwave shockwave = wave.GetComponent<Shockwave>();
@@ -720,7 +971,6 @@ public class BossController : MonoBehaviour
         // Hostile + parryable: the player can counter it for the only damage the
         // boss takes. A short delay lets the swing read before the wave travels.
         shockwave.Initialize(gameObject, direction, 1, swordShockwaveDelay, true, ParryType.Parry);
-        activeAttacks.Add(shockwave);
         GameplayFx.Play("HammerSwing", 0.55f);
     }
 
@@ -742,8 +992,10 @@ public class BossController : MonoBehaviour
         retreatUntil = Time.time + Mathf.Max(0.05f, retreatDuration);
     }
 
-    private void SpawnMelee(Vector3 direction, float speed, float lifetime)
+    private void SpawnMelee(Vector3 direction, float speed, float lifetime,
+        int damage = 1, bool applyAmount = false, float windup = 0.28f, bool homing = false)
     {
+        if (AiSuspended) return;
         direction.z = 0f;
         if (direction.sqrMagnitude < 0.0001f) direction = body != null ? body.FacingVector : Vector3.right;
         direction.Normalize();
@@ -754,20 +1006,22 @@ public class BossController : MonoBehaviour
         GameObject go = new GameObject("BossMeleeStrike");
         go.transform.position = spawn;
         BossMeleeStrike strike = go.AddComponent<BossMeleeStrike>();
-        strike.Initialize(direction, gameObject, 1, lifetime, speed, ParryType.Parry,
-            PredictPlayer(0.3f), 0.28f);
-        activeAttacks.Add(strike);
+        strike.Initialize(direction, gameObject, damage, lifetime, speed, ParryType.Parry,
+            PredictPlayer(0.3f), windup, applyAmount, homing, homing ? playerBody : null);
 
         GameplayFx.SpawnSpark(spawn, new Color(1f, 0.86f, 0.55f, 1f), 0.9f);
     }
 
     private void SpawnProjectile(WeaponDefinition weapon, Vector3 direction, Vector3 memorizedTarget)
     {
+        if (AiSuspended || weapon == null) return;
         if (weapon.projectilePrefab == null)
         {
             SpawnMelee(direction, 13f, 0.36f);
             return;
         }
+
+        if (weapon.kind == WeaponKind.Scythe && !WeaponProjectile.TryRegisterScythe()) return;
 
         Vector3 spawn = Position + Vector3.up * 1.05f + direction * 0.8f;
         spawn.z = Position.z;
@@ -793,8 +1047,8 @@ public class BossController : MonoBehaviour
             speed = weapon.maxThrowSpeed > 0.1f ? weapon.maxThrowSpeed : Mathf.Max(8f, speed);
         if (speed <= 0.1f) speed = 10f;
 
-        projectile.Initialize(direction * speed, gameObject, weapon, ParryType.Parry, memorizedTarget);
-        activeAttacks.Add(projectile);
+        projectile.Initialize(direction * speed, gameObject, weapon, ParryType.Parry,
+            memorizedTarget, weapon.kind == WeaponKind.Scythe);
 
         GameplayFx.Play("ThrowWhoosh", 0.55f);
         GameplayFx.SpawnSpark(spawn, new Color(0.8f, 0.9f, 1f, 1f), 0.7f);
@@ -804,8 +1058,9 @@ public class BossController : MonoBehaviour
 
     private void FixedUpdate()
     {
-        if (body == null || escaping) return;
-        if (PlayerShield.WorldFrozen) return;
+        // Replay and cutscene kinematic bodies are owned by their owners; the
+        // normal AI must not write velocity or ground motion into them.
+        if (body == null || rb == null || escaping || AiSuspended || rb.isKinematic) return;
 
         float dt = Time.fixedDeltaTime;
 
@@ -836,8 +1091,19 @@ public class BossController : MonoBehaviour
 
         float vy = rb.linearVelocity.y;
         float vx = 0f;
+        bool hammerJump = hammerJumpActive && !rb.isKinematic;
 
-        if (body.dashing)
+        if (hammerJump)
+        {
+            // Air-control is deliberately limited: the hammer still comes from
+            // a real jump, but the boss cannot drift away from its target.
+            float dx = hammerJumpTargetX - Position.x;
+            vx = Mathf.Clamp(dx * 4f, -runSpeed, runSpeed);
+            if (Mathf.Abs(dx) < 0.15f) vx = 0f;
+            jumpIntent = false;
+            if (Mathf.Abs(dx) > 0.05f) FaceDirection(Mathf.Sign(dx));
+        }
+        else if (body.dashing)
         {
             vx = body.FacingDirection * dashSpeed;
             vy = 0f;
@@ -884,7 +1150,7 @@ public class BossController : MonoBehaviour
 
     private void StartDash(float direction, bool replayForce = false)
     {
-        if (body == null || (body.dashing && !replayForce)) return;
+        if (body == null || AiSuspended || (body.dashing && !replayForce)) return;
         if (!replayForce && (body.dashCooldownTimer > 0f || body.attackMoveLock > 0f)) return;
 
         ReplayManager.RecordActorAction(this, "BossDash",
@@ -940,7 +1206,7 @@ public class BossController : MonoBehaviour
     /// </summary>
     public void PlayWeaponHit(Vector3 hitDirection)
     {
-        if (escaping) return;
+        if (escaping || GameplaySuspended) return;
 
         Vector3 point = Position + Vector3.up * 1.2f;
         if (hitDirection.sqrMagnitude > 0.001f) point += hitDirection.normalized * 0.35f;
@@ -970,10 +1236,37 @@ public class BossController : MonoBehaviour
     /// (it reuses the <see cref="escaping"/> gate) so he cannot attack or be
     /// attacked while the dialogue plays.
     /// </summary>
+    private IEnumerator CutsceneFrame()
+    {
+        // A disabled behaviour keeps its coroutines alive. Check on both sides
+        // of the yield so ACE, pause, photo mode and a parry cannot be
+        // overwritten by another cutscene transform/Animator write.
+        while (AiSuspended) yield return null;
+        yield return null;
+        while (AiSuspended) yield return null;
+    }
+
+    private IEnumerator WaitForGameplaySeconds(float seconds)
+    {
+        float remaining = Mathf.Max(0f, seconds);
+        while (remaining > 0f)
+        {
+            if (AiSuspended)
+            {
+                yield return null;
+                continue;
+            }
+            remaining -= Time.deltaTime;
+            yield return null;
+        }
+    }
+
     public IEnumerator IntroChargeTo(Vector3 destination, float speed)
     {
+        while (AiSuspended) yield return null;
         if (body == null) yield break;
 
+        CancelHammerMotion();
         escaping = true;
         fightActive = false;
         attacking = false;
@@ -982,12 +1275,9 @@ public class BossController : MonoBehaviour
         jumpIntent = false;
         stunAnimActive = false;
 
-        if (attackRoutine != null)
-        {
-            StopCoroutine(attackRoutine);
-            attackRoutine = null;
-        }
+        StopAttackRoutine();
 
+        if (rb == null) yield break;
         rb.isKinematic = true;
         body.groundedNow = true;
 
@@ -997,6 +1287,11 @@ public class BossController : MonoBehaviour
 
         while ((Position - destination).sqrMagnitude > 0.04f)
         {
+            if (AiSuspended)
+            {
+                yield return CutsceneFrame();
+                continue;
+            }
             Vector3 dir = destination - Position;
             dir.z = 0f;
             Vector3 step = Vector3.MoveTowards(Position, destination, speed * Time.deltaTime);
@@ -1010,9 +1305,10 @@ public class BossController : MonoBehaviour
                 runStarted = true;
             }
             if (anim != null) anim.SetCutsceneLocomotion(speed, true, 0f);
-            yield return null;
+            yield return CutsceneFrame();
         }
 
+        while (AiSuspended) yield return null;
         MoveEscape(destination);
         if (anim != null) anim.SetCutsceneLocomotion(0f, true, 0f);
     }
@@ -1022,6 +1318,7 @@ public class BossController : MonoBehaviour
     {
         if (escaping) return;
 
+        CancelHammerMotion();
         escaping = true;
         fightActive = false;
         attacking = false;
@@ -1030,19 +1327,25 @@ public class BossController : MonoBehaviour
         jumpIntent = false;
         stunAnimActive = false;
 
-        if (attackRoutine != null) StopCoroutine(attackRoutine);
-        attackRoutine = null;
+        StopAttackRoutine();
         if (shieldFlashRoutine != null) StopCoroutine(shieldFlashRoutine);
         shieldFlashRoutine = null;
+        if (shieldVisual != null) shieldVisual.SetActive(false);
 
-        activeAttacks.Clear();
         countedParries.Clear();
 
-        StartCoroutine(EscapeRoutine(waypoints, pitPoint, Mathf.Max(2f, speed)));
+        if (escapeRoutine != null) StopCoroutine(escapeRoutine);
+        escapeRoutine = StartCoroutine(EscapeRoutine(waypoints, pitPoint, Mathf.Max(2f, speed)));
     }
 
     private IEnumerator EscapeRoutine(Vector3[] waypoints, Vector3 pitPoint, float speed)
     {
+        while (AiSuspended) yield return null;
+        if (body == null || rb == null)
+        {
+            escapeRoutine = null;
+            yield break;
+        }
         rb.isKinematic = true;
         body.groundedNow = true;
 
@@ -1059,6 +1362,11 @@ public class BossController : MonoBehaviour
 
                 while ((Position - point).sqrMagnitude > 0.02f)
                 {
+                    if (AiSuspended)
+                    {
+                        yield return CutsceneFrame();
+                        continue;
+                    }
                     Vector3 dir = point - Position;
                     dir.z = 0f;
                     Vector3 step = Vector3.MoveTowards(Position, point, speed * Time.deltaTime);
@@ -1072,12 +1380,14 @@ public class BossController : MonoBehaviour
                         runStarted = true;
                     }
                     if (anim != null) anim.SetCutsceneLocomotion(speed, true, 0f);
-                    yield return null;
+                    yield return CutsceneFrame();
                 }
+                while (AiSuspended) yield return null;
                 MoveEscape(point);
             }
         }
 
+        while (AiSuspended) yield return null;
         // Final leap into the pit marker. Explicit Jump -> Fall states make the
         // cutscene read as a real leap even though the body is kinematic.
         Vector3 start = Position;
@@ -1096,6 +1406,11 @@ public class BossController : MonoBehaviour
 
         while (elapsed < duration)
         {
+            if (AiSuspended)
+            {
+                yield return CutsceneFrame();
+                continue;
+            }
             elapsed += Time.deltaTime;
             float k = Mathf.Clamp01(elapsed / duration);
             Vector3 pos = Vector3.Lerp(start, target, k);
@@ -1118,15 +1433,33 @@ public class BossController : MonoBehaviour
                 anim.PlayStateNow("Fall");
                 fallStarted = true;
             }
-            yield return null;
+            yield return CutsceneFrame();
         }
 
+        while (AiSuspended) yield return null;
         MoveEscape(target);
-        yield return new WaitForSeconds(0.35f);
+        yield return WaitForGameplaySeconds(0.35f);
 
+        // Complete the hand-off only after every suspension owner has released
+        // the world; otherwise the arena can restore input/camera underneath
+        // ACE or a paused cutscene.
+        while (AiSuspended) yield return null;
         if (arena != null) arena.OnBossEscaped();
-        yield return new WaitForSeconds(0.15f);
+        yield return WaitForGameplaySeconds(0.15f);
+        escapeRoutine = null;
         gameObject.SetActive(false);
+    }
+
+    private void CancelHammerMotion()
+    {
+        bool wasActive = hammerJumpActive;
+        hammerJumpActive = false;
+        // ACE owns the archived Animator and kinematic body during replay.
+        if (anim != null && !GameplaySuspended) anim.CancelHammerFall();
+        if (!wasActive) return;
+        if (rb != null && !rb.isKinematic && !GameplaySuspended)
+            rb.linearVelocity = Vector3.zero;
+        if (body != null && !GameplaySuspended) body.ResetGroundSupport();
     }
 
     private void MoveEscape(Vector3 position)

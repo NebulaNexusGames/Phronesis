@@ -658,6 +658,9 @@ public class PlayerAnimator : MonoBehaviour
         return swordTrigger;
     }
 
+    /// <summary>Length of an authored state, for callers that directly own its pose.</summary>
+    public float AnimationLength(string stateName) => ClipLength(stateName);
+
     private float ClipLength(string stateName)
     {
         if (!HasController) return 0f;

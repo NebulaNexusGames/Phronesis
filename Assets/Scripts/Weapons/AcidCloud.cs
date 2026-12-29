@@ -41,6 +41,9 @@ public class AcidCloud : MonoBehaviour
     private float appliedAlpha = -1f;
     private Collider[] overlapBuffer;
     private AudioSource ambientSource;
+    private static bool GameplaySuspended =>
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
     private readonly HashSet<GameObject> damagedThisTick = new HashSet<GameObject>();
     private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
@@ -111,6 +114,9 @@ public class AcidCloud : MonoBehaviour
 
     private void Update()
     {
+        // Clouds are gameplay actors too: a zero clock alone does not stop
+        // Unity from calling Update or physics callbacks during a menu/replay.
+        if (GameplaySuspended) return;
         float dt = Time.deltaTime;
         age += dt;
 
@@ -149,6 +155,7 @@ public class AcidCloud : MonoBehaviour
 
     private void DamageOverlaps()
     {
+        if (GameplaySuspended) return;
         damagedThisTick.Clear();
         int hitCount = DamageQueryFilter.OverlapSideView(transform.position, radius, ref overlapBuffer);
         for (int i = 0; i < hitCount; i++)

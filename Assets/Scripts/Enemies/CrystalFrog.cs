@@ -678,7 +678,7 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
         isJumping = false;
         wasAirborne = false;
         target = null;
-        if (body != null)
+        if (body != null && !body.isKinematic)
             body.linearVelocity = new Vector3(0f, body.linearVelocity.y, 0f);
     }
 
@@ -736,6 +736,10 @@ public class CrystalFrog : MonoBehaviour, IParryableProjectile
 
     private void FixedUpdate()
     {
+        // ACE and scripted cutscenes own kinematic bodies. Do not let the frog's
+        // normal AI write velocity or advance its attack state underneath them.
+        if (body == null || body.isKinematic || ReplayManager.IsPlaying) return;
+
         float dt = Time.fixedDeltaTime;
         bool grounded = IsGrounded();
 
@@ -1570,6 +1574,35 @@ public void OnMouthOpened()
             myHealth.TakeDamage(parryDamage);
 
         GameplayFx.PlayAt(transform.position, "ThrowHit", 1f);
+    }
+
+    /// <summary>
+    /// Interrupts an accepted dash/tongue parry without applying reflected damage.
+    /// PlayerShield can cancel the freeze during replay or disable; the frog must
+    /// not remain stuck in its parried tongue state afterwards.
+    /// </summary>
+    public void CancelPendingParry()
+    {
+        tongueParried = false;
+        PerfectArmed = false;
+        UnregisterParry();
+        ClearPending();
+
+        if (tongueState == TongueState.Pulling) ReleaseGrab(false, true);
+        dashing = false;
+        tongueState = TongueState.Ready;
+        tongueCooldown = tongueCooldownTime;
+        mouthOpen = false;
+        // Cancellation can happen from OnDisable or while ACE owns the Animator.
+        // Release the gameplay contact without authoring a new animation pose.
+        if (isActiveAndEnabled && !ReplayManager.IsPlaying)
+            AnimTrigger(closeMouthAnimParam);
+        StartReleaseCooldown();
+        ClearEscapeMash();
+        UpdateTongueLine(false);
+
+        if (body != null && !body.isKinematic)
+            body.linearVelocity = new Vector3(0f, body.linearVelocity.y, 0f);
     }
 
     private void RegisterParry()

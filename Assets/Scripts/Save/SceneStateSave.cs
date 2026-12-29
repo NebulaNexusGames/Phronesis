@@ -27,6 +27,22 @@ public class PlatformState
     public Vector3 position;
 }
 
+/// <summary>
+/// Persistent state of an authored bridge. The two bridge scripts use different
+/// models, so both kinds are stored under the same save array.
+/// </summary>
+[Serializable]
+public class BridgeState
+{
+    public string path;
+    /// <summary>True once the first Mecha Love bridge cutscene has started.</summary>
+    public bool cutscenePlayed;
+    public bool broken;
+    public bool repaired;
+    /// <summary>State of the later CrystalBridge collapse.</summary>
+    public bool collapsed;
+}
+
 /// <summary>Full snapshot of a mob: where it stood, whether it was active and its HP.</summary>
 [Serializable]
 public class MobState
@@ -43,12 +59,13 @@ public class MobState
 
 /// <summary>
 /// Snapshot of the gameplay scene that is not owned by the player: killed mobs,
-/// collected pickups, thrown levers and moving platforms. Objects are identified
-/// by name-based hierarchy paths, with occurrence markers only for duplicate names.
+/// collected pickups, thrown levers, moving platforms and bridge states. Objects
+/// are identified by name-based hierarchy paths, with occurrence markers only
+/// for duplicate names.
 ///
-/// Only objects that are <em>deactivated</em> (mobs, pickups) or levers/platforms
-/// are tracked. Destroyed pickups such as dropped shards are runtime loot and
-/// intentionally keep their default behaviour.
+/// Only objects that are <em>deactivated</em> (mobs, pickups) or levers/platforms/
+/// bridges are tracked. Destroyed pickups such as dropped shards are runtime loot
+/// and intentionally keep their default behaviour.
 /// </summary>
 public static class SceneStateSave
 {
@@ -126,11 +143,59 @@ public static class SceneStateSave
         }
         platforms.Sort((a, b) => string.CompareOrdinal(a.path, b.path));
         data.platforms = platforms.ToArray();
+
+        List<BridgeState> bridges = new List<BridgeState>();
+        foreach (BridgeCutscene cutscene in Find<BridgeCutscene>(scene))
+        {
+            if (cutscene == null) continue;
+            bridges.Add(new BridgeState
+            {
+                path = PathOf(cutscene.transform),
+                cutscenePlayed = cutscene.HasPlayed,
+                broken = cutscene.BridgeBroken,
+                repaired = cutscene.BridgeRepaired
+            });
+        }
+        foreach (CrystalBridge bridge in Find<CrystalBridge>(scene))
+        {
+            if (bridge == null) continue;
+            string path = PathOf(bridge.transform);
+            BridgeState state = bridges.Find(item => item.path == path);
+            if (state == null)
+            {
+                state = new BridgeState { path = path };
+                bridges.Add(state);
+            }
+            state.collapsed = bridge.Collapsed;
+        }
+        bridges.Sort((a, b) => string.CompareOrdinal(a.path, b.path));
+        data.bridges = bridges.ToArray();
     }
 
     public static void Apply(Scene scene, SaveData data)
     {
         if (data == null) return;
+
+        // Bridges must be restored before the first gameplay Update. In
+        // particular, a consumed cutscene must not get a second chance to start
+        // while the party is being teleported back to its respawn point.
+        if (data.bridges != null)
+        {
+            for (int i = 0; i < data.bridges.Length; i++)
+            {
+                BridgeState state = data.bridges[i];
+                if (state == null || string.IsNullOrEmpty(state.path)) continue;
+                GameObject target = Resolve(scene, state.path);
+                if (target == null) continue;
+
+                BridgeCutscene cutscene = target.GetComponent<BridgeCutscene>();
+                if (cutscene != null)
+                    cutscene.RestoreState(state.cutscenePlayed, state.broken, state.repaired);
+
+                CrystalBridge bridge = target.GetComponent<CrystalBridge>();
+                if (bridge != null) bridge.RestoreCollapsed(state.collapsed);
+            }
+        }
 
         // Platforms first: when a lever turns movement on, the platform must
         // already stand at the saved point so it resumes from the right waypoint.

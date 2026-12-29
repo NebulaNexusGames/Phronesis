@@ -87,7 +87,14 @@ public class BossArena : MonoBehaviour
     private bool weBlockedInput;
     private BossHealthUI healthUI;
     private Coroutine introRoutine;
+    private bool replaySuspended;
+    private bool fightStartPending;
     private AudioSource musicSource;
+
+    private static bool GameplaySuspended =>
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+    private static bool CutsceneSuspended => GameplaySuspended || PlayerShield.IsParrying;
     private Vector3 introStopPosition;
 
     public bool FightActive => state == State.Intro || state == State.Fighting;
@@ -142,13 +149,21 @@ public class BossArena : MonoBehaviour
         if (other.GetComponentInParent<PlayerHealth>() == null) return;
         if (other.GetComponentInParent<BossHealth>() != null) return;
 
+        if (CutsceneSuspended)
+        {
+            // Do not consume a trigger while a menu/replay owns the world.
+            // Update will start the encounter after that owner releases it.
+            fightStartPending = true;
+            return;
+        }
         StartFight();
     }
 
     private void StartFight()
     {
-        if (state != State.Dormant) return;
+        if (state != State.Dormant || CutsceneSuspended) return;
 
+        fightStartPending = false;
         state = State.Intro;
         ActiveFight = this;
 
@@ -205,17 +220,23 @@ public class BossArena : MonoBehaviour
 
         yield return FocusBossForIntro();
 
+        while (CutsceneSuspended) yield return null;
         if (boss.gameObject.activeInHierarchy)
             boss.StartCoroutine(boss.IntroChargeTo(introStopPosition, introRunSpeed));
 
         while (boss.gameObject.activeInHierarchy &&
                (boss.Position - introStopPosition).sqrMagnitude > 0.06f)
         {
+            if (CutsceneSuspended)
+            {
+                yield return GameplayFrame();
+                continue;
+            }
             FollowBossForIntro();
-            yield return null;
+            yield return GameplayFrame();
         }
         FollowBossForIntro();
-        yield return null;
+        yield return GameplayFrame();
 
         // 4. The camera transfers to the player. The boss is stopped and hidden
         //    the same moment: the player must not watch him run in place, and he
@@ -240,6 +261,11 @@ public class BossArena : MonoBehaviour
         float t = 0f;
         while (t < introDuration)
         {
+            if (CutsceneSuspended)
+            {
+                yield return GameplayFrame();
+                continue;
+            }
             t += Time.deltaTime;
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / Mathf.Max(0.01f, introDuration)));
             if (cam != null)
@@ -247,7 +273,7 @@ public class BossArena : MonoBehaviour
                 cam.transform.position = Vector3.Lerp(savedCameraPosition, target, k);
                 cam.fieldOfView = Mathf.Lerp(savedFov, targetFov, k);
             }
-            yield return null;
+            yield return GameplayFrame();
         }
 
         if (cam != null)
@@ -257,20 +283,32 @@ public class BossArena : MonoBehaviour
         }
     }
 
+    private IEnumerator GameplayFrame()
+    {
+        // A disabled MonoBehaviour keeps its coroutines alive. Wait on both
+        // sides of the frame so ACE, pause, photo mode and a parry cannot be
+        // overwritten by a cutscene step.
+        while (CutsceneSuspended) yield return null;
+        yield return null;
+        while (CutsceneSuspended) yield return null;
+    }
+
     private IEnumerator RunDialogue(DialogueAsset dialogue)
     {
         DialogueUI ui = DialogueUI.Instance;
         if (ui == null || dialogue == null) yield break;
 
+        yield return GameplayFrame();
+        if (ui == null || !ui.isActiveAndEnabled) yield break;
         ui.StartDialogue(dialogue, null, null, 0);
 
         // The window closes itself on the last authored line; wait for that.
         while (ui != null && ui.IsOpen)
-            yield return null;
+            yield return GameplayFrame();
 
         // One extra frame so the click that closed the window does not also
         // skip the first beat of the cutscene.
-        yield return null;
+        yield return GameplayFrame();
     }
 
     private IEnumerator TransferCameraTo(CharacterBody player)
@@ -296,11 +334,16 @@ public class BossArena : MonoBehaviour
         float t = 0f;
         while (t < duration)
         {
+            if (CutsceneSuspended)
+            {
+                yield return GameplayFrame();
+                continue;
+            }
             t += Time.deltaTime;
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / duration));
             cam.transform.position = Vector3.Lerp(start, goal, k);
             cam.fieldOfView = fov;
-            yield return null;
+            yield return GameplayFrame();
         }
 
         cam.transform.position = goal;
@@ -311,11 +354,17 @@ public class BossArena : MonoBehaviour
         // camera further away from him (still at the same zoom) so vanishing is
         // never on screen.
         int guard = 0;
-        while (BossInView(cam) && guard++ < 90)
+        while (BossInView(cam) && guard < 90)
         {
+            if (CutsceneSuspended)
+            {
+                yield return GameplayFrame();
+                continue;
+            }
+            guard++;
             cam.transform.position += new Vector3(side * 0.08f, 0f, 0f);
             cam.fieldOfView = fov;
-            yield return null;
+            yield return GameplayFrame();
         }
     }
 
@@ -358,6 +407,11 @@ public class BossArena : MonoBehaviour
         float t = 0f;
         while (t < duration)
         {
+            if (CutsceneSuspended)
+            {
+                yield return GameplayFrame();
+                continue;
+            }
             t += Time.deltaTime;
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / duration));
             if (cam != null)
@@ -365,7 +419,7 @@ public class BossArena : MonoBehaviour
                 cam.transform.position = Vector3.Lerp(start, target, k);
                 cam.fieldOfView = Mathf.Lerp(startFov, targetFov, k);
             }
-            yield return null;
+            yield return GameplayFrame();
         }
 
         if (cam != null)
@@ -374,6 +428,7 @@ public class BossArena : MonoBehaviour
             cam.fieldOfView = targetFov;
         }
 
+        while (CutsceneSuspended) yield return null;
         state = State.Fighting;
         if (boss != null) boss.BeginCombat();
         StartBattleMusic();
@@ -406,11 +461,16 @@ public class BossArena : MonoBehaviour
         float t = 0f;
         while (t < duration)
         {
+            if (CutsceneSuspended)
+            {
+                yield return GameplayFrame();
+                continue;
+            }
             t += Time.deltaTime;
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / duration));
             cam.transform.position = Vector3.Lerp(start, goal, k);
             cam.fieldOfView = Mathf.Lerp(startFov, introBossFov, k);
-            yield return null;
+            yield return GameplayFrame();
         }
 
         cam.transform.position = goal;
@@ -419,7 +479,7 @@ public class BossArena : MonoBehaviour
 
     private void FollowBossForIntro()
     {
-        if (cam == null || boss == null) return;
+        if (CutsceneSuspended || cam == null || boss == null) return;
 
         Vector3 goal = boss.Position + new Vector3(0f, 1.6f, 0f);
         goal.z = cam.transform.position.z;
@@ -485,7 +545,21 @@ public class BossArena : MonoBehaviour
 
     private void Update()
     {
-        if (ReplayManager.IsPlaying) return;
+        if (fightStartPending && !CutsceneSuspended)
+        {
+            fightStartPending = false;
+            if (state == State.Dormant) StartFight();
+        }
+        if (replaySuspended && !CutsceneSuspended)
+        {
+            replaySuspended = false;
+            if (state == State.Fighting)
+            {
+                ActiveFight = this;
+                StartBattleMusic();
+            }
+        }
+        if (CutsceneSuspended) return;
         if (state != State.Fighting) return;
 
         // A dead player should not leave the arena permanently input-locked.
@@ -503,7 +577,7 @@ public class BossArena : MonoBehaviour
 
     private void LateUpdate()
     {
-        if (ReplayManager.IsPlaying) return;
+        if (CutsceneSuspended) return;
         if (state == State.Fighting)
         {
             // Photo mode owns the camera: the arena must not snap it back to
@@ -590,8 +664,8 @@ public class BossArena : MonoBehaviour
 
         if (cam != null)
         {
+            cam.transform.SetPositionAndRotation(savedCameraPosition, savedCameraRotation);
             cam.fieldOfView = savedFov;
-            cam.transform.rotation = savedCameraRotation;
         }
         fightFovCaptured = false;
         cam = null;
@@ -599,7 +673,7 @@ public class BossArena : MonoBehaviour
 
     private void FollowBossCutscene()
     {
-        if (cam == null || boss == null) return;
+        if (CutsceneSuspended || cam == null || boss == null) return;
 
         Vector3 goal = boss.Position + new Vector3(0f, 1.6f, 0f);
         goal.z = cam.transform.position.z;
@@ -730,6 +804,20 @@ public class BossArena : MonoBehaviour
 
     private void OnDisable()
     {
+        // ACE disables scripts without deactivating their GameObjects. Keep the
+        // arena's fight/cutscene state and camera ownership intact; its coroutines
+        // use GameplayFrame to wait until playback has ended.
+        if (ReplayManager.IsPlaying)
+        {
+            replaySuspended = true;
+            return;
+        }
+
+        if (introRoutine != null)
+        {
+            StopCoroutine(introRoutine);
+            introRoutine = null;
+        }
         if (ActiveFight == this) ActiveFight = null;
         StopBattleMusic();
         if (weBlockedInput)

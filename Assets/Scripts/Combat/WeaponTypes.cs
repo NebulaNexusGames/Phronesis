@@ -46,6 +46,7 @@ public class WeaponBehaviour : MonoBehaviour
     private enum HammerStage { None, Start, Falling, Attack }
 
     private bool hammerSlamActive;
+    private bool bossParriedThisSwing;
     private float hammerCharge;
     private float hammerStageTimer;
     private HammerStage hammerStage;
@@ -114,6 +115,7 @@ public class WeaponBehaviour : MonoBehaviour
         hammerCharge = 0f;
         hammerStage = HammerStage.None;
         hammerStageTimer = 0f;
+        bossParriedThisSwing = false;
         if (playerAnimator != null) playerAnimator.CancelHammerFall();
     }
 
@@ -159,6 +161,7 @@ public class WeaponBehaviour : MonoBehaviour
         hammerCharge = 0f;
         hammerStage = HammerStage.None;
         hammerStageTimer = 0f;
+        bossParriedThisSwing = false;
         if (hadHammer && endHammerPose && playerAnimator != null)
             playerAnimator.EndHammerPose();
     }
@@ -284,6 +287,7 @@ public class WeaponBehaviour : MonoBehaviour
 
     private void PerformAttack()
     {
+        bossParriedThisSwing = false;
         Vector3 swordDirection = Vector3.zero;
 
         switch (definition.kind)
@@ -470,7 +474,9 @@ public class WeaponBehaviour : MonoBehaviour
 
         // The wave exists from the first frame of the swing. It stays still and
         // harmless until the configured delay after this attack has passed.
-        SpawnShockwave(center, dir);
+        // If Mecha Love parried the melee blow, do not release a second
+        // damaging sword wave into him as a follow-up.
+        if (!bossParriedThisSwing) SpawnShockwave(center, dir);
         return dir;
     }
 
@@ -901,6 +907,30 @@ public class WeaponBehaviour : MonoBehaviour
     private bool TryHit(Collider hit, int amount, Vector3 direction)
     {
         DamageQueryFilter.GetBehaviours(hit, behaviours);
+
+        // Boss melee parry happens before IDamageable.TakeDamage. In particular,
+        // a charged hammer can never multiply Mecha Love's one-HP counter.
+        for (int i = 0; i < behaviours.Count; i++)
+        {
+            if (behaviours[i] is BossHealth bossHealth)
+            {
+                // One swing has one boss counter, even if the boss has several
+                // colliders or later overlap frames during a knife/hammer hit.
+                if (bossParriedThisSwing) return true;
+                BossController boss = bossHealth.GetComponentInParent<BossController>();
+                if (boss != null && boss.TryParryMelee())
+                {
+                    bossParriedThisSwing = true;
+                    return true;
+                }
+
+                // BossHealth is not an ordinary damage target for weapons. If the
+                // boss cannot parry this exact moment, still consume the contact
+                // instead of bypassing the parry-only damage rule.
+                return true;
+            }
+        }
+
         for (int i = 0; i < behaviours.Count; i++)
         {
             if (behaviours[i] is MobHealth mob)

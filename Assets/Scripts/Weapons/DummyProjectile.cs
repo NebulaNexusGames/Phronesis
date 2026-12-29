@@ -20,6 +20,7 @@ public class DummyProjectile : ParryableProjectile
     private bool hitApplied;
     private TrailEmitter trail;
     private float parrySpeed;
+    private bool parryPending;
     private Collider[] overlapBuffer;
     private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
@@ -32,6 +33,7 @@ public class DummyProjectile : ParryableProjectile
         planeZ = targetZ;
         age = 0f;
         hitApplied = false;
+        parryPending = false;
         parrySpeed = velocity.magnitude;
         parryType = mode;
 
@@ -56,6 +58,10 @@ public class DummyProjectile : ParryableProjectile
 
     private void Update()
     {
+        // PlayerShield applies the reflection only after its freeze. Keep the
+        // shot stationary and do not let its old lifetime expire meanwhile.
+        if (parryPending || GameplaySuspended) return;
+
         float dt = Time.deltaTime;
         age += dt;
         TickParry(dt);
@@ -79,11 +85,12 @@ public class DummyProjectile : ParryableProjectile
 
     private void OnTriggerEnter(Collider other)
     {
-        ApplyHit(other);
+        if (!parryPending) ApplyHit(other);
     }
 
     private void TryHit()
     {
+        if (GameplaySuspended) return;
         // The authored player collider sits at z ~= -2 while the red dummy trigger
         // sits at z = 0. A spherical query on the projectile plane can only reach
         // one of them. Use a thin side-view box that spans both planes, keeping the
@@ -101,7 +108,7 @@ public class DummyProjectile : ParryableProjectile
 
     private bool ApplyHit(Collider other)
     {
-        if (hitApplied || DamageQueryFilter.IsIgnored(other)) return false;
+        if (hitApplied || parryPending || GameplaySuspended || DamageQueryFilter.IsIgnored(other)) return false;
 
         // A reflected shot belongs to the player's side: it must fly past Love and
         // strike the shooter, not immediately overlap the player and deal damage.
@@ -138,6 +145,7 @@ public class DummyProjectile : ParryableProjectile
                 {
                     // Keep the shot alive through the freeze so it can be reflected
                     // after the pause. OnParry clears this guard and retargets it.
+                    parryPending = true;
                     hitApplied = true;
                     return true;
                 }
@@ -158,8 +166,16 @@ public class DummyProjectile : ParryableProjectile
         return false;
     }
 
+    protected override void OnParryCancelled()
+    {
+        parryPending = false;
+        hitApplied = false;
+    }
+
     protected override void OnParry(bool perfect)
     {
+        parryPending = false;
+        age = 0f;
         damage = Mathf.Max(1, Mathf.RoundToInt(damage * ParryDamageMultiplier(perfect)));
         parrySpeed = Mathf.Max(5f, velocity.magnitude * ParrySpeedMultiplier(perfect));
         velocity = DirectionToSource(-velocity.normalized) * parrySpeed;

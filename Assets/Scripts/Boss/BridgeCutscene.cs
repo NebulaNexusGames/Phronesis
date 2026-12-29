@@ -66,6 +66,10 @@ public class BridgeCutscene : MonoBehaviour
     [SerializeField] private string[] crackSounds = { "HammerImpact", "KnifeHit", "SwordHit" };
     [SerializeField] private string shatterSound = "AcidGlass";
 
+    private bool startTriggerAuthoredEnabled = true;
+    private bool crashTriggerAuthoredEnabled = true;
+    private bool repairTriggerAuthoredEnabled = true;
+
     private bool started;
     private bool done;
     private bool bridgeBroken;
@@ -90,12 +94,22 @@ public class BridgeCutscene : MonoBehaviour
     private float deckTop;
     private float deckBottom;
     private Coroutine routine;
+    private Coroutine shakeRoutine;
+    private Coroutine bossFleeRoutine;
+    private Coroutine bossChargeRoutine;
+    private bool interruptedCutscene;
 
-    public bool HasPlayed => done;
+    /// <summary>True as soon as the intro has been consumed, even if a save happens mid-cutscene.</summary>
+    public bool HasPlayed => done || started || bridgeBroken || bridgeRepaired;
+    public bool BridgeBroken => bridgeBroken;
+    public bool BridgeRepaired => bridgeRepaired;
 
     private void Awake()
     {
         AutoBind();
+        if (startTrigger != null) startTriggerAuthoredEnabled = startTrigger.enabled;
+        if (crashTrigger != null) crashTriggerAuthoredEnabled = crashTrigger.enabled;
+        if (repairTrigger != null) repairTriggerAuthoredEnabled = repairTrigger.enabled;
 
         if (boss != null) bossHome = boss.transform.position;
         if (walkCollider != null)
@@ -164,14 +178,114 @@ public class BridgeCutscene : MonoBehaviour
         }
     }
 
+    private void StopCutsceneRoutines()
+    {
+        if (routine != null)
+        {
+            StopCoroutine(routine);
+            routine = null;
+        }
+        if (shakeRoutine != null)
+        {
+            StopCoroutine(shakeRoutine);
+            shakeRoutine = null;
+        }
+        if (bossFleeRoutine != null)
+        {
+            StopCoroutine(bossFleeRoutine);
+            bossFleeRoutine = null;
+        }
+        // IntroChargeTo is started on the boss, not on this component. Stop that
+        // nested coroutine explicitly; stopping BossFlees alone would leave it running.
+        if (bossChargeRoutine != null)
+        {
+            if (boss != null) boss.StopCoroutine(bossChargeRoutine);
+            bossChargeRoutine = null;
+        }
+    }
+
+    /// <summary>
+    /// Restores a save snapshot without playing the collapse or repair animation.
+    /// SaveGameLoader calls this from Start, before the first gameplay Update.
+    /// </summary>
+    public void RestoreState(bool cutscenePlayed, bool broken, bool repaired)
+    {
+        AutoBind();
+
+        // Applying a save over an already running scene is unusual, but must not
+        // leave the player pinned or the gameplay camera detached.
+        if (started && !done) OnDisable();
+        else StopCutsceneRoutines();
+        // OnDisable records an interruption for its next gameplay Update. A
+        // explicit restore has already chosen the snapshot state, so consume
+        // that notification instead of finalizing the bridge a second time.
+        interruptedCutscene = false;
+
+        bool consumed = cutscenePlayed || broken || repaired;
+        // This authored cutscene always breaks the deck. A save taken between
+        // StartCutscene and BreakDeck must not reload an intact bridge with its
+        // start trigger disabled: that would leave no way to finish the sequence.
+        // Restore the final broken state instead, while preserving the repair flag.
+        bridgeBroken = broken || repaired || cutscenePlayed;
+        bridgeRepaired = bridgeBroken && repaired;
+        started = consumed;
+        done = consumed;
+        // Also cover an inconsistent mid-cutscene snapshot where done was already
+        // set but the player pin was never released.
+        ReleasePlayer();
+        weBlockedInput = false;
+        player = null;
+        playerAnim = null;
+        playerPinned = false;
+
+        if (startTrigger != null)
+            startTrigger.enabled = startTriggerAuthoredEnabled && !consumed;
+        ApplyBridgeState();
+
+        // The intro boss is a one-shot actor. Do not leave him standing in a
+        // restored scene (or let a separately started flee coroutine keep him
+        // visible) after the cutscene has been consumed.
+        if (consumed && boss != null) boss.gameObject.SetActive(false);
+    }
+
+    private void ApplyBridgeState()
+    {
+        bool repaired = bridgeBroken && bridgeRepaired;
+
+        if (walkCollider != null) walkCollider.enabled = !bridgeBroken || repaired;
+        if (crashTrigger != null)
+            crashTrigger.enabled = crashTriggerAuthoredEnabled || bridgeBroken;
+        if (repairTrigger != null)
+            repairTrigger.enabled = repairTriggerAuthoredEnabled || (bridgeBroken && !repaired);
+
+        if (intactModel != null)
+        {
+            intactModel.transform.localPosition = intactHome;
+            intactModel.SetActive(!bridgeBroken);
+        }
+        // Model2 is the fallen debris. It remains visible after Model3 repairs
+        // the walkable deck, matching the authored repair behaviour.
+        if (fallenModel != null) fallenModel.SetActive(bridgeBroken);
+        if (repairModel != null) repairModel.SetActive(repaired);
+    }
+
     private void Update()
     {
+        if (interruptedCutscene && !ReplayManager.IsPlaying &&
+            !GameFlow.Paused && !GameFlow.PhotoMode)
+        {
+            interruptedCutscene = false;
+            FinalizeInterruptedCutscene();
+            return;
+        }
+        if (ReplayManager.IsPlaying) return;
+
         // The repair volume is the only thing left to do after the deck breaks:
         // touching it restores the crossing and the Model3 deck.
         if (bridgeBroken && !bridgeRepaired && !GameFlow.Paused && !GameFlow.PhotoMode)
             TryRepairBridge();
 
-        if (started || done || GameFlow.Paused || GameFlow.PhotoMode) return;
+        if (started || HasPlayed || GameFlow.Paused || GameFlow.PhotoMode) return;
         if (startTrigger == null || !startTrigger.enabled) return;
         if (walkCollider != null && !walkCollider.enabled) return;
 
@@ -189,9 +303,24 @@ public class BridgeCutscene : MonoBehaviour
         StartCutscene(body);
     }
 
+    private void FinalizeInterruptedCutscene()
+    {
+        // OnDisable has already released the pin and restored the gameplay
+        // camera/input. Finish the world state as well: otherwise done=true with
+        // an intact deck would consume the only cutscene trigger permanently.
+        started = true;
+        done = true;
+        bridgeBroken = true;
+        bridgeRepaired = false;
+        if (startTrigger != null) startTrigger.enabled = false;
+        ApplyBridgeState();
+        ReleasePlayer();
+        if (boss != null) boss.gameObject.SetActive(false);
+    }
+
     private void StartCutscene(CharacterBody body)
     {
-        if (started || done) return;
+        if (started || HasPlayed) return;
         started = true;
         player = body;
 
@@ -212,7 +341,7 @@ public class BridgeCutscene : MonoBehaviour
         PinPlayer();
         Log("start player=" + (player != null ? player.Position.ToString() : "none"));
 
-        if (routine != null) StopCoroutine(routine);
+        StopCutsceneRoutines();
         routine = StartCoroutine(CutsceneRoutine());
     }
 
@@ -240,8 +369,10 @@ public class BridgeCutscene : MonoBehaviour
         yield return new WaitForSeconds(0.28f);
 
         PlaySwordImpact(spawn);
-        StartCoroutine(ShakeDeck(shakeDuration));
-        StartCoroutine(BossFlees(spawn));
+        if (shakeRoutine != null) StopCoroutine(shakeRoutine);
+        shakeRoutine = StartCoroutine(ShakeDeck(shakeDuration));
+        if (bossFleeRoutine != null) StopCoroutine(bossFleeRoutine);
+        bossFleeRoutine = StartCoroutine(BossFlees(spawn));
         Log("sword impact; shaking for " + shakeDuration + "s");
 
         // 4. The shaking continues while he escapes. Then the deck gives way.
@@ -328,8 +459,9 @@ public class BridgeCutscene : MonoBehaviour
     /// <summary>Hands the body back to physics so it can fall with the deck.</summary>
     private void ReleasePlayer()
     {
-        if (!playerPinned || player == null) return;
+        if (!playerPinned) return;
         playerPinned = false;
+        if (player == null) return;
 
         player.frozen = playerWasFrozen;
         player.groundedNow = false;
@@ -415,7 +547,11 @@ public class BridgeCutscene : MonoBehaviour
 
     private IEnumerator BossFlees(Vector3 from)
     {
-        if (boss == null) yield break;
+        if (boss == null)
+        {
+            bossFleeRoutine = null;
+            yield break;
+        }
 
         Vector3 destination = from;
         if (bossRunPoint != null)
@@ -430,17 +566,24 @@ public class BridgeCutscene : MonoBehaviour
 
         yield return new WaitForSeconds(bossRunDelay);
 
-        if (boss == null || !boss.gameObject.activeInHierarchy) yield break;
+        if (boss == null || !boss.gameObject.activeInHierarchy)
+        {
+            bossFleeRoutine = null;
+            yield break;
+        }
         Log("boss flees to " + destination + " from " + boss.transform.position);
         // Wait for the authored run route to finish; hiding after a fixed short
         // interval made MechaLove disappear before reaching MechaLoveRunPoint.
-        yield return boss.StartCoroutine(boss.IntroChargeTo(destination, bossRunSpeed));
+        bossChargeRoutine = boss.StartCoroutine(boss.IntroChargeTo(destination, bossRunSpeed));
+        yield return bossChargeRoutine;
+        bossChargeRoutine = null;
         if (bossHideDelay > 0f) yield return new WaitForSeconds(bossHideDelay);
         if (boss != null)
         {
             Log("boss reached run point at " + boss.transform.position);
             boss.gameObject.SetActive(false);
         }
+        bossFleeRoutine = null;
     }
 
     // ----------------------------------------------------------- collapse ---
@@ -453,7 +596,11 @@ public class BridgeCutscene : MonoBehaviour
 
     private IEnumerator ShakeDeck(float duration)
     {
-        if (intactModel == null) yield break;
+        if (intactModel == null)
+        {
+            shakeRoutine = null;
+            yield break;
+        }
 
         float t = 0f;
         float nextCrack = 0f;
@@ -475,6 +622,7 @@ public class BridgeCutscene : MonoBehaviour
         }
 
         if (intactModel != null) intactModel.transform.localPosition = intactHome;
+        shakeRoutine = null;
     }
 
     private void PlayCrack()
@@ -495,20 +643,11 @@ public class BridgeCutscene : MonoBehaviour
         Vector3 center = walkCollider != null ? walkCollider.bounds.center : position;
 
         bridgeBroken = true;
-
-        if (walkCollider != null) walkCollider.enabled = false;
-        if (crashTrigger != null) crashTrigger.enabled = true;
+        bridgeRepaired = false;
+        ApplyBridgeState();
 
         // The deck is gone: give the player back to physics and let them drop.
         ReleasePlayer();
-
-        if (intactModel != null)
-        {
-            intactModel.transform.localPosition = intactHome;
-            intactModel.SetActive(false);
-        }
-        if (repairModel != null) repairModel.SetActive(false);
-        if (fallenModel != null) fallenModel.SetActive(true);
 
         GameSfx.PlayAt(center, shatterSound, 1f, 0.55f, 70f, 0.04f, 0.9f);
         GameSfx.PlayAt(center + Vector3.down * 3f, "HammerImpact", 0.9f, 0.6f, 55f, 0.05f, 0.5f);
@@ -552,9 +691,7 @@ public class BridgeCutscene : MonoBehaviour
     {
         if (!bridgeBroken || bridgeRepaired) return;
         bridgeRepaired = true;
-
-        if (walkCollider != null) walkCollider.enabled = true;
-        if (repairModel != null) repairModel.SetActive(true);
+        ApplyBridgeState();
 
         Log("bridge repaired: collision on, Model3 on");
     }
@@ -714,22 +851,20 @@ public class BridgeCutscene : MonoBehaviour
     {
         // A scene reload or disabling the bridge mid-cutscene must not leave the
         // player locked and the camera detached.
-        if (routine != null)
-        {
-            StopCoroutine(routine);
-            routine = null;
-        }
+        StopCutsceneRoutines();
 
         if (started && !done)
         {
+            interruptedCutscene = true;
             RestoreFollowCameras();
             ReleasePlayer();
             HudPresence.SetCutsceneHidden(false);
             if (cam != null)
             {
-                Vector3 position = cam.transform.position;
-                position.z = savedCameraPosition.z;
-                cam.transform.position = position;
+                // Loading during the intro must restore the complete gameplay
+                // camera, not just its depth/FOV while X/Y remain detached.
+                cam.transform.position = savedCameraPosition;
+                cam.transform.rotation = savedCameraRotation;
                 cam.fieldOfView = savedFov;
             }
             if (weBlockedInput)

@@ -24,6 +24,8 @@ public interface IParryableProjectile
     Transform Source { get; }
     bool TryArmPerfect();
     void ApplyParry(bool perfect);
+    /// <summary>Releases a pending contact when the shield sequence is interrupted.</summary>
+    void CancelPendingParry();
 }
 
 /// <summary>
@@ -38,7 +40,9 @@ public static class ParryRegistry
 
     public static void Register(IParryableProjectile projectile)
     {
-        if (projectile != null) Active.Add(projectile);
+        if (projectile == null) return;
+        if (projectile is MonoBehaviour behaviour && behaviour == null) return;
+        Active.Add(projectile);
     }
 
     public static void Unregister(IParryableProjectile projectile)
@@ -65,7 +69,13 @@ public static class ParryRegistry
         for (int i = 0; i < count; i++)
         {
             IParryableProjectile projectile = pressSnapshot[i];
-            if (projectile == null || !projectile.IsWithinReach(playerPosition, reach)) continue;
+            if (projectile == null) continue;
+            if (projectile is MonoBehaviour behaviour && behaviour == null)
+            {
+                Active.Remove(projectile);
+                continue;
+            }
+            if (!projectile.IsWithinReach(playerPosition, reach)) continue;
 
             nearShot = true;
             if (projectile.TryArmPerfect() && armedCollector != null)
@@ -116,9 +126,9 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
     private bool perfectStarSpawned;
 
     /// <summary>
-    /// Raised the instant a shot is reflected, before it can reach and destroy
-    /// itself on its shooter. Listeners (the boss brain) can therefore count a
-    /// successful player parry even if the reflected shot despawns in the same frame.
+    /// Raised when a shot starts reflecting. This event deliberately does not
+    /// apply damage: the boss brain counts a player parry only from the reflected
+    /// attack's later contact callback, after it reaches the boss.
     /// </summary>
     public static event System.Action<ParryableProjectile> Parried;
 
@@ -127,6 +137,16 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
     public bool PerfectArmed => perfectArmed;
     public Transform Source => source;
     public bool IsParried { get; private set; }
+    /// <summary>True when Mecha Love, rather than the player shield, parried this attack.</summary>
+    public bool ParriedByBoss { get; private set; }
+
+    /// <summary>
+    /// True when gameplay contacts must wait. Unity can still call Update and
+    /// physics callbacks with a zero clock, so a zero dt alone is not a guard.
+    /// </summary>
+    protected bool GameplaySuspended =>
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
 
     /// <summary>Assigns a random mode to shots that have no authored parry type.</summary>
     public void RandomizeParryType()
@@ -145,6 +165,7 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
         sourceCollider = null;
         perfectArmed = false;
         IsParried = false;
+        ParriedByBoss = false;
         perfectStarTimer = 0f;
         perfectStarSpawned = false;
         ReleaseStars();
@@ -163,7 +184,15 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
             GameplayFx.Play("ShieldStarIgniteBlue", 0.55f);
         }
 
-        if (!registered && parryType != ParryType.NoParry)
+        if (parryType == ParryType.NoParry)
+        {
+            if (registered)
+            {
+                registered = false;
+                ParryRegistry.Unregister(this);
+            }
+        }
+        else if (!registered)
         {
             registered = true;
             ParryRegistry.Register(this);
@@ -221,19 +250,41 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
 
     public void ApplyParry(bool perfect)
     {
-        if (parryType == ParryType.NoParry) return;
+        if (IsParried || parryType == ParryType.NoParry) return;
 
         perfectArmed = false;
         perfectStarTimer = 0f;
         perfectStarPending = false;
         perfectStarSpawned = true;
         IsParried = true;
+        ParriedByBoss = false;
         ReleaseStars();
         OnParry(perfect);
         Parried?.Invoke(this);
 
         // Played by PlayerShield only after timeScale is restored, i.e. after the
         // parry animation/freeze is over and the reflected shot starts moving.
+        GameplayFx.PlayAt(transform.position, parryImpactSound, 1f);
+    }
+
+    /// <summary>
+    /// Boss-side parry. Player-owned thrown weapons are often authored NoParry
+    /// because the player shield must not parry them; that authoring flag does
+    /// not prevent Mecha Love from catching and returning the weapon.
+    /// </summary>
+    public void ApplyBossParry(bool perfect)
+    {
+        if (IsParried) return;
+
+        perfectArmed = false;
+        perfectStarTimer = 0f;
+        perfectStarPending = false;
+        perfectStarSpawned = true;
+        IsParried = true;
+        ParriedByBoss = true;
+        ReleaseStars();
+        OnParry(perfect);
+        Parried?.Invoke(this);
         GameplayFx.PlayAt(transform.position, parryImpactSound, 1f);
     }
 
@@ -288,6 +339,23 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
         greenStarFx = null;
     }
 
+    /// <summary>
+    /// Cancels a parry that was accepted by PlayerShield but whose freeze was
+    /// interrupted before ApplyParry ran. Subclasses use this to release their
+    /// pending-contact gate without turning the attack into a reflection.
+    /// </summary>
+    public void CancelPendingParry()
+    {
+        if (IsParried) return;
+        // The press that armed this shot is over. Keep the authored star timer
+        // and registration alive so the resumed attack can be parried by a new
+        // press, but never let the old press supply a perfect-parry flag later.
+        perfectArmed = false;
+        OnParryCancelled();
+    }
+
+    protected virtual void OnParryCancelled() { }
+
     protected abstract void OnParry(bool perfect);
 
     protected virtual void OnEnable()
@@ -295,6 +363,14 @@ public abstract class ParryableProjectile : MonoBehaviour, IParryableProjectile
         // Projectiles are short-lived runtime actors. Register them as soon as
         // they appear instead of relying on a later scene-wide replay scan.
         ReplayManager.RegisterCommandReplayActor(transform);
+
+        // OnDisable unregisters the shot. Re-enabling an already initialized,
+        // unparried shot must restore its shield-press registration too.
+        if (!registered && parryType != ParryType.NoParry && !IsParried)
+        {
+            registered = true;
+            ParryRegistry.Register(this);
+        }
     }
 
     protected virtual void OnDisable()

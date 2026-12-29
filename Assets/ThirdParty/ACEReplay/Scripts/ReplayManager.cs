@@ -1484,7 +1484,7 @@ public class ReplayManager : MonoBehaviour
             if (lastIndex >= 0)
             {
                 Rigidbody rb = record.GetRigidbody();
-                if (rb != null && lastFrame != null)
+                if (rb != null && !rb.isKinematic && lastFrame != null)
                 {
                     rb.linearVelocity = lastFrame.GetRBVelocity();
                     rb.angularVelocity = lastFrame.GetRBAngularVelocity();
@@ -1695,7 +1695,7 @@ public class ReplayManager : MonoBehaviour
             record.SetKinematic(false);
 
             Rigidbody body = record.GetRigidbody();
-            if (body != null && frame != null && activeInReplay)
+            if (body != null && !body.isKinematic && frame != null && activeInReplay)
             {
                 body.linearVelocity = frame.GetRBVelocity();
                 body.angularVelocity = frame.GetRBAngularVelocity();
@@ -1729,6 +1729,10 @@ public class ReplayManager : MonoBehaviour
         travelBackTime = false;
         isReplayMode = false;
         RestoreWorldTimeScale();
+        // Travel-back is a replay exit just like QuitReplayMode. Without this
+        // notification the integration can retain its saved flow/clock state
+        // after actors, scripts and the world clock have already been restored.
+        ReplayFinished?.Invoke();
     }
 
 }

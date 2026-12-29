@@ -15,6 +15,8 @@ using UnityEngine;
 public class PlayerShield : MonoBehaviour
 {
     private const float ParryZoomScale = 0.72f;
+    public const float NormalParryCooldown = 1.5f;
+    public const float PerfectParryCooldown = 3f;
     private const string AnimationParameter = "ShieldAnimating";
 
     private static readonly int ShieldStartStateHash = Animator.StringToHash("ShieldStart");
@@ -25,13 +27,17 @@ public class PlayerShield : MonoBehaviour
 
     public static PlayerShield Instance { get; private set; }
 
+    /// <summary>Remaining shield-use lockout; deliberately has no HUD indicator.</summary>
+    public float ShieldCooldownRemaining => shieldCooldown;
+
     /// <summary>True only while the world is actually stopped by a live gameplay parry.</summary>
     public static bool WorldFrozen => Instance != null && Instance.isActiveAndEnabled &&
         !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.timeFrozen;
 
     /// <summary>True while RMB holds the shield up. Combat reads this to block attacks.</summary>
     public static bool IsShieldHeld => Instance != null && Instance.isActiveAndEnabled &&
-        !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.held;
+        !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.held &&
+        Instance.shieldCooldown <= 0f;
 
     /// <summary>True for the whole parry (freeze + camera pullback), not only while time is stopped.</summary>
     public static bool IsParrying => Instance != null && Instance.isActiveAndEnabled &&
@@ -106,6 +112,7 @@ public class PlayerShield : MonoBehaviour
     private bool hideShieldAfterAnimation;
     private string pendingShieldTrigger;
     private float parryTimer;
+    private float shieldCooldown;
     // Perfect markers armed by the CURRENT press only. A press from earlier
     // must never leave a projectile latched for a perfect parry on a later hit.
     private readonly HashSet<IParryableProjectile> armedThisPress = new HashSet<IParryableProjectile>();
@@ -129,6 +136,8 @@ public class PlayerShield : MonoBehaviour
     private float savedFov = -1f;
     private Camera parryCamera;
     private bool replayExitPending;
+    private bool restoreGameplayTimeAfterFlow;
+    private float gameplayTimeScaleBeforeFlow = 1f;
 
     /// <summary>
     /// The parry runs on unscaled time so it can freeze gameplay, but the pause
@@ -177,6 +186,11 @@ public class PlayerShield : MonoBehaviour
             return;
         }
 
+        // A newly loaded scene has a new component and therefore starts with a
+        // usable shield. Do not clear shieldCooldown here: disabling and
+        // re-enabling the same component must not refund a parry cooldown.
+        // Replay entry returns above and cannot erase an archived cooldown/state.
+
         // A normal re-enable must not inherit a frozen parry or a raised shield
         // pose. ACE restores scripts while IsPlaying is still true; that path
         // returns above and ReconcileReplayExit handles the archived pose later.
@@ -191,6 +205,9 @@ public class PlayerShield : MonoBehaviour
         pendingShieldTrigger = null;
         parryTimer = 0f;
         armedThisPress.Clear();
+        // A normal disable normally performs this cancellation already. Keep the
+        // boundary safe for domain reloads and other direct enable transitions.
+        CancelPendingProjectile(pendingProjectile);
         pendingProjectile = null;
         pendingPerfect = false;
         parrying = false;
@@ -253,11 +270,38 @@ public class PlayerShield : MonoBehaviour
         parryRoutine != null || parryOwnsTimeScale || parryTimer > 0f ||
         ShieldStateOwnsAnimation();
 
+    private static bool IsMissingProjectile(IParryableProjectile projectile)
+    {
+        if (projectile == null) return true;
+        // Interface references do not use Unity's overloaded null operator. Check
+        // the underlying component so a destroyed attack is not called again.
+        return projectile is MonoBehaviour behaviour && behaviour == null;
+    }
+
+    private static void CancelPendingProjectile(IParryableProjectile projectile)
+    {
+        if (IsMissingProjectile(projectile)) return;
+        projectile.CancelPendingParry();
+    }
+
     private void CancelShieldRuntime(bool force = false)
     {
         if (!force && !HasShieldRuntime) return;
         bool replaying = ReplayManager.IsPlaying;
         bool parryActive = parrying || timeFrozen;
+        IParryableProjectile cancelledProjectile = pendingProjectile;
+
+        // ACE captures Time.timeScale before it disables gameplay scripts. If a
+        // parry freeze is active, that captured value is zero. Remember the
+        // gameplay value so ReconcileReplayExit can undo ACE's zero restore.
+        if ((replaying || Suspended) && (parryActive || timeFrozen || parryOwnsTimeScale))
+        {
+            // ACE, pause and photo mode can all interrupt the coroutine before
+            // it gets a chance to restore the clock. Remember the pre-parry
+            // value and apply it only after that owner releases the world.
+            restoreGameplayTimeAfterFlow = true;
+            gameplayTimeScaleBeforeFlow = savedTimeScale;
+        }
 
         if (parryRoutine != null)
         {
@@ -270,7 +314,10 @@ public class PlayerShield : MonoBehaviour
             // Never un-freeze the world while a menu or replay still owns the
             // freeze; otherwise hand back the exact scale this parry captured.
             if (!replaying && !GameFlow.Paused && !GameFlow.PhotoMode)
-                Time.timeScale = savedTimeScale > 0f ? savedTimeScale : 1f;
+            {
+                Time.timeScale = savedTimeScale;
+                restoreGameplayTimeAfterFlow = false;
+            }
             timeFrozen = false;
         }
         parryOwnsTimeScale = false;
@@ -311,6 +358,12 @@ public class PlayerShield : MonoBehaviour
         pendingShieldTrigger = null;
         parryTimer = 0f;
         armedThisPress.Clear();
+
+        // If disable/replay interrupted the freeze before ApplyParry, release
+        // the attack's pending gate. This includes interface-only frog/roller
+        // implementations, not just ParryableProjectile subclasses.
+        CancelPendingProjectile(cancelledProjectile);
+
         pendingProjectile = null;
         pendingPerfect = false;
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
@@ -332,6 +385,32 @@ public class PlayerShield : MonoBehaviour
         }
     }
 
+    internal static bool RestoreDeferredGameplayTimeAfterFlow()
+    {
+        // The flow owners can call this even when the component is currently
+        // disabled. An active parry still owns the clock and declines the
+        // request; an interrupted parry has already cleared those flags.
+        return Instance != null && Instance.RestoreDeferredGameplayTime();
+    }
+
+    private bool RestoreDeferredGameplayTime()
+    {
+        if (!restoreGameplayTimeAfterFlow) return false;
+        if (ReplayManager.IsPlaying || Suspended || timeFrozen || parrying || parryOwnsTimeScale)
+            return false;
+        if (DeathRunMode.Active)
+        {
+            // The death scene owns the clock after this point; do not restore a
+            // stale pre-parry value when its transition finishes.
+            restoreGameplayTimeAfterFlow = false;
+            return false;
+        }
+
+        restoreGameplayTimeAfterFlow = false;
+        Time.timeScale = gameplayTimeScaleBeforeFlow;
+        return true;
+    }
+
     private void Update()
     {
         // ACE owns input, time and Animator state during playback. OnDisable
@@ -341,12 +420,22 @@ public class PlayerShield : MonoBehaviour
         // Pause and photo mode hold the current stance and parry frame. Raw
         // input queries must not turn into a release while the game is suspended.
         if (Suspended) return;
+        RestoreDeferredGameplayTime();
         if (replayExitPending)
         {
+            // Keep the handoff pending while a menu/photo freeze owns the clock.
+            // ReconcileReplayExit deliberately leaves the time-scale flag set in
+            // this state; clearing the handoff here would strand that flag forever.
+            if (Suspended) return;
             replayExitPending = false;
             ReconcileReplayExit();
             return;
         }
+
+        // The cooldown uses gameplay time and starts only after the complete
+        // parry sequence (freeze + camera pullback) has finished.
+        if (shieldCooldown > 0f && !parrying)
+            shieldCooldown = Mathf.Max(0f, shieldCooldown - Time.deltaTime);
 
         // These systems explicitly own the body now. Cancel the shield instead
         // of starting an End clip that would keep blocking their route/animation.
@@ -372,7 +461,7 @@ public class PlayerShield : MonoBehaviour
             // The parry clip owns the pose, but RMB can still be released during
             // the freeze. Update ShieldHeld without interrupting that clip; its
             // authored exit will then choose Hold or ShieldEnd correctly.
-            if (!Suspended && !ReplayManager.IsPlaying)
+            if (!Suspended && !ReplayManager.IsPlaying && shieldCooldown <= 0f)
             {
                 bool parryHeld = PlayerInput.ShieldHeld();
                 if (DialogueUI.IsDialogueBlockingInput) parryHeld = false;
@@ -388,8 +477,14 @@ public class PlayerShield : MonoBehaviour
         bool pressed = PlayerInput.ShieldPressed();
         bool nowHeld = PlayerInput.ShieldHeld();
         if (DialogueUI.IsDialogueBlockingInput) nowHeld = false;
+        bool canUseShield = shieldCooldown <= 0f;
+        if (!canUseShield)
+        {
+            parryTimer = 0f;
+            armedThisPress.Clear();
+        }
 
-        if (pressed && !DialogueUI.IsDialogueBlockingInput)
+        if (pressed && canUseShield && !DialogueUI.IsDialogueBlockingInput)
         {
             ReplayManager.RecordActorAction(this, "ShieldPress");
             // The parry window is opened ONLY by the press itself, never by the
@@ -406,12 +501,15 @@ public class PlayerShield : MonoBehaviour
                 ShieldPressedWithoutAttack?.Invoke();
         }
 
-        if (nowHeld && !held)
+        if (nowHeld && !held && canUseShield)
             BeginHold();
         else if (!nowHeld && held)
             EndHold();
 
-        held = nowHeld;
+        // A held RMB must not keep the shield active through its cooldown.
+        // Once the lockout expires, a still-held button can raise it again;
+        // parrying still requires a fresh press inside the normal window.
+        held = canUseShield && nowHeld;
         if (parryTimer > 0f)
         {
             parryTimer -= Time.unscaledDeltaTime;
@@ -432,6 +530,8 @@ public class PlayerShield : MonoBehaviour
     {
         if (ReplayManager.IsPlaying || DeathRunMode.Active) return;
 
+        RestoreDeferredGameplayTime();
+
         bool archivedHeld = false;
         if (animator != null && animator.isInitialized)
         {
@@ -440,9 +540,11 @@ public class PlayerShield : MonoBehaviour
         }
 
         bool shieldPose = ShieldStateOwnsAnimation();
+        IParryableProjectile cancelledProjectile = pendingProjectile;
         held = false;
         parryTimer = 0f;
         armedThisPress.Clear();
+        CancelPendingProjectile(cancelledProjectile);
         pendingProjectile = null;
         pendingPerfect = false;
 
@@ -669,8 +771,11 @@ public class PlayerShield : MonoBehaviour
     /// </summary>
     public bool BlocksFrontal(Vector3 sourcePosition)
     {
-        if (!isActiveAndEnabled || ReplayManager.IsPlaying || DeathRunMode.Active) return false;
-        if (!held && parryTimer <= 0f) return false;
+        if (!isActiveAndEnabled || ReplayManager.IsPlaying || DeathRunMode.Active ||
+            (shieldCooldown > 0f && !parrying)) return false;
+        // The active parry owns the guard through its freeze and camera pullback.
+        // Once it ends, the cooldown prevents a still-held RMB from raising it again.
+        if (!parrying && !held && parryTimer <= 0f) return false;
         if (merge != null && !merge.IsMerged) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
         if (body == null || body.frozen || body.tongueFrozen || body.scriptedMove) return false;
@@ -687,8 +792,9 @@ public class PlayerShield : MonoBehaviour
     /// </summary>
     public bool TryParry(IParryableProjectile projectile, Vector3 contactPoint, Vector3 sourcePosition)
     {
-        if (ReplayManager.IsPlaying || Suspended || DeathRunMode.Active ||
-            parrying || projectile == null || projectile.ParryType == ParryType.NoParry)
+        if (!isActiveAndEnabled || ReplayManager.IsPlaying || Suspended || DeathRunMode.Active ||
+            parrying || shieldCooldown > 0f || IsMissingProjectile(projectile) ||
+            projectile.ParryType == ParryType.NoParry)
             return false;
         if (merge != null && !merge.IsMerged) return false;
         if (body != null && (body.frozen || body.scriptedMove || body.tongueFrozen)) return false;
@@ -705,6 +811,10 @@ public class PlayerShield : MonoBehaviour
 
         parryTimer = 0f;
         armedThisPress.Clear();
+        shieldCooldown = perfect ? PerfectParryCooldown : NormalParryCooldown;
+        // A parry is a one-shot use of the shield. Do not let a held RMB keep
+        // the guard active while the new cooldown is running.
+        held = false;
         parrying = true;
         ReplayManager.RecordActorAction(this, perfect ? "PerfectParry" : "Parry",
             projectile.Source != null ? projectile.Source.name : "Unknown");
@@ -735,9 +845,21 @@ public class PlayerShield : MonoBehaviour
         return true;
     }
 
+    private void AbortParryForReplay()
+    {
+        // Do not stop the currently executing coroutine through CancelShieldRuntime;
+        // clearing the handle first lets the cleanup run to completion.
+        replayExitPending = true;
+        parryRoutine = null;
+        CancelShieldRuntime(force: true);
+    }
+
     private IEnumerator ParrySequence()
     {
         savedTimeScale = Time.timeScale;
+        // A new accepted parry supersedes any deferred restore from an earlier
+        // interrupted sequence; this sequence now owns the gameplay clock.
+        restoreGameplayTimeAfterFlow = false;
         parryOwnsTimeScale = true;
         if (animator != null)
         {
@@ -772,7 +894,7 @@ public class PlayerShield : MonoBehaviour
             // Replay owns time, Animator settings and script enablement.
             if (ReplayManager.IsPlaying)
             {
-                parryRoutine = null;
+                AbortParryForReplay();
                 yield break;
             }
             // Pause menu / photo mode freeze the parry too. The elapsed timer is
@@ -798,7 +920,7 @@ public class PlayerShield : MonoBehaviour
         {
             if (ReplayManager.IsPlaying)
             {
-                parryRoutine = null;
+                AbortParryForReplay();
                 yield break;
             }
             if (animator != null) animator.speed = 0f;
@@ -807,7 +929,7 @@ public class PlayerShield : MonoBehaviour
 
         if (ReplayManager.IsPlaying)
         {
-            parryRoutine = null;
+            AbortParryForReplay();
             yield break;
         }
         if (animator != null) animator.speed = savedAnimatorSpeed;
@@ -831,7 +953,7 @@ public class PlayerShield : MonoBehaviour
         pendingProjectile = null;
         pendingPerfect = false;
 
-        if (projectile != null) projectile.ApplyParry(perfect);
+        if (!IsMissingProjectile(projectile)) projectile.ApplyParry(perfect);
         if (perfect && health != null) health.FullRestore();
         ParryWorldDimmer.Restore();
         // The parry clip still owns the shield during the camera pullback.
@@ -845,7 +967,7 @@ public class PlayerShield : MonoBehaviour
         {
             if (ReplayManager.IsPlaying)
             {
-                parryRoutine = null;
+                AbortParryForReplay();
                 yield break;
             }
             if (Suspended)
