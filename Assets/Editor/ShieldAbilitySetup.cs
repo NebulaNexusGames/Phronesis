@@ -11,10 +11,10 @@ using UnityEngine.SceneManagement;
 /// <summary>
 /// Wires the already-authored Shield clips into Love's controller and adds the
 /// runtime RMB shield component. Clip curves are preserved; only their loop
-/// settings and the controller transitions are configured here. A steady hold
-/// no longer roots Love: the ShieldHold state carries a Speed blend tree that
-/// crosses into the generated ShieldWalk clip (Walk legs/torso, ShieldHold
-/// shield arm), so the character keeps walking with the shield raised.
+/// settings and the controller transitions are configured here. Runtime shield
+/// ownership roots Love while RMB is held. The authored ShieldWalk blend is
+/// retained for controller compatibility, but its Speed input stays at zero
+/// while the shield stance owns the character.
 /// </summary>
 internal static class ShieldAbilitySetup
 {
@@ -22,7 +22,7 @@ internal static class ShieldAbilitySetup
     private const string ControllerPath = "Assets/Anims/Player/Love.controller";
     private const string AnimDir = "Assets/Anims/Player/";
     private const string ShieldWalkName = "ShieldWalk";
-    /// <summary>Speed at which the hold pose is fully blended into the shield walk. Must match PlayerController.shieldWalkSpeed.</summary>
+    /// <summary>Speed threshold of the optional authored ShieldWalk blend asset.</summary>
     private const float ShieldWalkBlendSpeed = 4.5f;
 
     private static readonly string[] ClipNames =

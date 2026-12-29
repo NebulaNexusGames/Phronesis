@@ -96,13 +96,18 @@ public static class PlayerInput
     /// <summary>Gameplay input is off while a menu owns the frame or this layout is idling.</summary>
     public static bool GameplayInputBlocked(ControlLayout layout) => InputBlockedFor(layout);
 
-    private static bool InputBlockedFor(ControlLayout layout, bool ignoreLongIdleBlock = false)
+    private static bool InputBlockedFor(ControlLayout layout, bool ignoreLongIdleBlock = false,
+        bool ignoreShieldBlock = false)
     {
         // The command stream replaces hardware input, but must still respect
         // gameplay-owned cutscene/modal locks (including the pause state).
         if (GameFlow.InputBlocked || GameFlow.Paused || GameFlow.PhotoMode ||
             StasisLocked || HealingLocked) return true;
         if (layout == ControlLayout.None) return true;
+        // Love's shield owns the whole Player 1 control layout while it is held
+        // or parrying. Shield queries opt out below so RMB can still be released.
+        if (!ignoreShieldBlock && layout == ControlLayout.Player1Standard &&
+            (PlayerShield.IsShieldHeld || PlayerShield.IsParrying)) return true;
         if (ignoreLongIdleBlock) return false;
         int index = (int)layout;
         return index >= 0 && index < longIdleBlocked.Length && longIdleBlocked[index];
@@ -580,19 +585,22 @@ public static class PlayerInput
         // RMB is also the wake-up/interrupt action for LongIdle. Other gameplay
         // actions stay gated until LongIdleEnd, but shield must be able to cancel
         // that sequence instead of being swallowed by its input gate.
-        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true)) return false;
+        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true,
+            ignoreShieldBlock: true)) return false;
         return PressedKey(KeyFor(ControlLayout.Player1Standard, PlayerAction.Shield));
     }
 
     public static bool ShieldHeld()
     {
-        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true)) return false;
+        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true,
+            ignoreShieldBlock: true)) return false;
         return HeldKey(KeyFor(ControlLayout.Player1Standard, PlayerAction.Shield));
     }
 
     public static bool ShieldReleased()
     {
-        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true)) return false;
+        if (InputBlockedFor(ControlLayout.Player1Standard, ignoreLongIdleBlock: true,
+            ignoreShieldBlock: true)) return false;
         return ReleasedKey(KeyFor(ControlLayout.Player1Standard, PlayerAction.Shield));
     }
 

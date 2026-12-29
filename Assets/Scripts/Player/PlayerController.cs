@@ -24,8 +24,6 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private float walkSpeed = 7f;
     [SerializeField] private float runSpeed = 13f;
     [SerializeField] private float crouchSpeed = 3.5f;
-    [Tooltip("Скорость ходьбы с поднятым щитом. Бег зажатым щитом игнорируется. Должна совпадать с порогом бленда ShieldWalk в Love.controller (ShieldAbilitySetup).")]
-    [SerializeField] private float shieldWalkSpeed = 4.5f;
 
     [Header("Разгон")]
     [Tooltip("Как быстро персонаж набирает скорость на земле, единиц в секунду².")]
@@ -171,9 +169,9 @@ public class PlayerController : MonoBehaviour
         if (PlayerInput.DashPressed(layout)) body.dashQueued = true;
         if (PlayerInput.InteractPressed(layout)) body.interactPressed = true;
 
-        // One-shot shield clips root Love and suppress movement input. A steady
-        // hold deliberately remains walkable through ShieldHold/ShieldWalk.
-        if (PlayerShield.IsActionClipActiveFor(body)) ClearInput(body);
+        // Shield ownership roots Love and suppresses movement/action input,
+        // including a steady RMB hold.
+        if (PlayerShield.IsAnimationActiveFor(body)) ClearInput(body);
 
         if (DeathRunMode.Active)
         {
@@ -225,7 +223,7 @@ public class PlayerController : MonoBehaviour
         if (b.frozen)
         {
             b.groundedNow = b.IsGrounded(groundCheckDistance, groundMask);
-            if (!PlayerShield.IsActionClipActiveFor(b)) b.ApplyGroundMotion();
+            if (!PlayerShield.IsAnimationActiveFor(b)) b.ApplyGroundMotion();
             b.axisInput = 0f;
             b.runHeld = false;
             b.crouchHeld = false;
@@ -244,9 +242,8 @@ public class PlayerController : MonoBehaviour
         }
 
         // Resolve ownership before scripted routes as well as normal input.
-        // Only one-shot clips/parries root Love; a steady hold remains walkable.
-        bool shieldLock = PlayerShield.IsParrying || PlayerShield.IsActionClipActiveFor(b);
-        bool shieldHeldWalk = !shieldLock && PlayerShield.IsShieldHeld;
+        // Shield clips, parries and a steady RMB hold all root Love.
+        bool shieldLock = PlayerShield.IsParrying || PlayerShield.IsAnimationActiveFor(b);
 
         // Scripted routes are driven by BuildingDoorTrigger itself. The normal
         // controller must not add a second velocity or gravity pass: doing both
@@ -279,27 +276,22 @@ public class PlayerController : MonoBehaviour
 
         PlayerAnimator pa = AnimatorFor(b);
 
-        // A one-shot shield clip (raise, lower, parry) roots Love and cancels
-        // any knife dash that was already in progress. A steady hold no longer
-        // roots: Love walks with the shield at shieldWalkSpeed while the
-        // ShieldHold state blends into ShieldWalk by Speed. Jump and dash stay
-        // locked for as long as the shield is up.
-        if (shieldLock || shieldHeldWalk)
+        // A shield clip, parry or steady hold roots Love and cancels any knife
+        // dash that was already in progress. Jump and dash stay locked for as
+        // long as the shield is up.
+        if (shieldLock)
         {
-            if (shieldLock)
-            {
-                // Clear movement as well as queued actions for a rooted one-shot
-                // clip, and remove horizontal velocity left by the previous step.
-                b.axisInput = 0f;
-                b.runHeld = false;
-                b.crouchHeld = false;
-                b.jumpHeld = false;
-                b.interactHeld = false;
-                b.interactPressed = false;
-                Vector3 velocity = b.Body.linearVelocity;
-                if (!b.Body.isKinematic)
-                    b.Body.linearVelocity = new Vector3(0f, unscaledStep ? 0f : velocity.y, 0f);
-            }
+            // Clear movement as well as queued actions for a rooted shield
+            // stance, and remove horizontal velocity left by the previous step.
+            b.axisInput = 0f;
+            b.runHeld = false;
+            b.crouchHeld = false;
+            b.jumpHeld = false;
+            b.interactHeld = false;
+            b.interactPressed = false;
+            Vector3 velocity = b.Body.linearVelocity;
+            if (!b.Body.isKinematic)
+                b.Body.linearVelocity = new Vector3(0f, unscaledStep ? 0f : velocity.y, 0f);
 
             b.jumpQueued = false;
             b.dashQueued = false;
@@ -360,8 +352,8 @@ public class PlayerController : MonoBehaviour
         b.groundedNow = grounded;
         b.coyoteCounter = grounded ? coyoteTime : b.coyoteCounter - dt;
 
-        // A rooted one-shot shield clip takes precedence over moving platforms
-        // and elevators; a steady shield hold remains walkable.
+        // A rooted shield stance takes precedence over moving platforms and
+        // elevators, including while RMB is held.
         if (!shieldLock) b.ApplyGroundMotion();
 
         // Crouching is a ground action: while falling it must not change the
@@ -406,7 +398,7 @@ public class PlayerController : MonoBehaviour
             }
         }
 
-        if (b.dashQueued && !b.dashing && !b.IsCrouched && !shieldLock && !shieldHeldWalk &&
+        if (b.dashQueued && !b.dashing && !b.IsCrouched && !shieldLock &&
             b.attackMoveLock <= 0f && b.dashCooldownTimer <= 0f)
         {
             b.dashing = true;
@@ -441,7 +433,7 @@ public class PlayerController : MonoBehaviour
 
         bool wantsJump = b.jumpQueued || b.jumpBufferTimer > 0f;
 
-        if (!unscaledStep && !shieldLock && !shieldHeldWalk && b.attackMoveLock <= 0f &&
+        if (!unscaledStep && !shieldLock && b.attackMoveLock <= 0f &&
             wantsJump && !b.dashing && b.coyoteCounter > 0f)
         {
             vy = jumpForce;
@@ -477,11 +469,8 @@ public class PlayerController : MonoBehaviour
         else
         {
             float currentVx = b.Body.linearVelocity.x;
-            // A raised shield always walks at its own pace: holding Run must not
-            // turn the guarded stance into a full sprint.
             float topSpeed = DeathRunMode.Active
                 ? DeathRunMode.WalkSpeed
-                : shieldHeldWalk ? shieldWalkSpeed
                 : b.runHeld ? runSpeed : walkSpeed;
 
             if (DeathRunMode.Active)

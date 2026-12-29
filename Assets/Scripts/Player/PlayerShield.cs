@@ -4,19 +4,20 @@ using UnityEngine;
 
 /// <summary>
 /// RMB shield ability. Holding the button plays ShieldStart then the looping
-/// ShieldHold state, releasing plays ShieldEnd. Parries use ShieldParry or
-/// ShieldPerfectParry. Merely raising the shield is only a stance: it absorbs
-/// nothing. A fresh press opens the short guard window, and an attack that
-/// lands inside it is parried. The same press arms a green perfect star if it
-/// happens to be lit at that exact moment.
+/// ShieldHold state, releasing plays ShieldEnd. A held shield roots Love and
+/// absorbs damage without reflecting it. Parries use ShieldParry or
+/// ShieldPerfectParry. A fresh press opens the short guard window, and an attack
+/// that lands inside it is parried. The same press arms a green perfect star if
+/// it happens to be lit at that exact moment. Every accepted press starts a
+/// hidden two-second activation cooldown; it does not lower the current hold.
 /// </summary>
 [DisallowMultipleComponent]
 [DefaultExecutionOrder(-100)]
 public class PlayerShield : MonoBehaviour
 {
     private const float ParryZoomScale = 0.72f;
-    public const float NormalParryCooldown = 1.5f;
-    public const float PerfectParryCooldown = 3f;
+    /// <summary>Hidden lockout between accepted RMB shield activations.</summary>
+    public const float ShieldActivationCooldown = 2f;
     private const string AnimationParameter = "ShieldAnimating";
 
     private static readonly int ShieldStartStateHash = Animator.StringToHash("ShieldStart");
@@ -34,16 +35,19 @@ public class PlayerShield : MonoBehaviour
     public static bool WorldFrozen => Instance != null && Instance.isActiveAndEnabled &&
         !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.timeFrozen;
 
-    /// <summary>True while RMB holds the shield up. Combat reads this to block attacks.</summary>
+    /// <summary>
+    /// True while RMB holds an accepted shield up. The activation cooldown does
+    /// not lower the current hold; it only prevents the next fresh press.
+    /// Combat reads this to block attacks.
+    /// </summary>
     public static bool IsShieldHeld => Instance != null && Instance.isActiveAndEnabled &&
-        !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.held &&
-        Instance.shieldCooldown <= 0f;
+        !ReplayManager.IsPlaying && !DeathRunMode.Active && Instance.held;
 
     /// <summary>True for the whole parry (freeze + camera pullback), not only while time is stopped.</summary>
     public static bool IsParrying => Instance != null && Instance.isActiveAndEnabled &&
         !ReplayManager.IsPlaying && !DeathRunMode.Active && (Instance.parrying || Instance.timeFrozen);
 
-    /// <summary>True while a shield clip owns Love's animation, including its release tail.</summary>
+    /// <summary>True while a shield owns Love's animation, including a steady hold and its release tail.</summary>
     public bool IsAnimationActive => held || parrying || timeFrozen || animationLock > 0f ||
         hideShieldAfterAnimation || !string.IsNullOrEmpty(pendingShieldTrigger) ||
         ShieldStateOwnsAnimation();
@@ -62,14 +66,14 @@ public class PlayerShield : MonoBehaviour
 
     /// <summary>
     /// True only while a one-shot shield clip owns the character (raise, lower,
-    /// parry, including a queued trigger). A steady hold is NOT part of this:
-    /// Love walks with the shield up, blending ShieldHold into ShieldWalk by
-    /// Speed inside the same animator state.
+    /// parry, including a queued trigger). A steady hold is intentionally not
+    /// part of this one-shot query; full shield ownership, including a held
+    /// RMB stance, is exposed by IsAnimationActiveFor.
     /// </summary>
     public bool IsActionClipActive => parrying || timeFrozen || animationLock > 0f ||
         !string.IsNullOrEmpty(pendingShieldTrigger);
 
-    /// <summary>Rooting one-shot shield clip state for one body.</summary>
+    /// <summary>One-shot shield clip state for one body.</summary>
     public static bool IsActionClipActiveFor(CharacterBody character)
     {
         if (character == null || DeathRunMode.Active || ReplayManager.IsPlaying) return false;
@@ -432,8 +436,9 @@ public class PlayerShield : MonoBehaviour
             return;
         }
 
-        // The cooldown uses gameplay time and starts only after the complete
-        // parry sequence (freeze + camera pullback) has finished.
+        // The hidden activation cooldown uses gameplay time. It starts on an
+        // accepted RMB press and pauses during the parry freeze, when gameplay
+        // time itself is stopped.
         if (shieldCooldown > 0f && !parrying)
             shieldCooldown = Mathf.Max(0f, shieldCooldown - Time.deltaTime);
 
@@ -456,60 +461,59 @@ public class PlayerShield : MonoBehaviour
 
         RetryShieldAnimation();
         TickAnimationLock();
-        if (parrying)
-        {
-            // The parry clip owns the pose, but RMB can still be released during
-            // the freeze. Update ShieldHeld without interrupting that clip; its
-            // authored exit will then choose Hold or ShieldEnd correctly.
-            if (!Suspended && !ReplayManager.IsPlaying && shieldCooldown <= 0f)
-            {
-                bool parryHeld = PlayerInput.ShieldHeld();
-                if (DialogueUI.IsDialogueBlockingInput) parryHeld = false;
-                if (parryHeld != held)
-                {
-                    held = parryHeld;
-                    SetShieldParameter(heldParameter, held);
-                }
-            }
-            return;
-        }
 
         bool pressed = PlayerInput.ShieldPressed();
         bool nowHeld = PlayerInput.ShieldHeld();
-        if (DialogueUI.IsDialogueBlockingInput) nowHeld = false;
-        bool canUseShield = shieldCooldown <= 0f;
-        if (!canUseShield)
+        bool inputBlocked = DialogueUI.IsDialogueBlockingInput;
+        if (inputBlocked) nowHeld = false;
+
+        if (parrying)
         {
-            parryTimer = 0f;
-            armedThisPress.Clear();
+            // TryParry has already lowered the hold and given the parry clip
+            // ownership. Do not turn a button held through the cooldown into a
+            // new shield activation when the freeze ends.
+            return;
         }
 
-        if (pressed && canUseShield && !DialogueUI.IsDialogueBlockingInput)
+        bool canActivate = shieldCooldown <= 0f;
+        if (pressed)
         {
-            ReplayManager.RecordActorAction(this, "ShieldPress");
-            // The parry window is opened ONLY by the press itself, never by the
-            // button staying held down. The player must time the press around
-            // the incoming hit; holding shield after it expires parries nothing.
-            parryTimer = parryWindow;
-            armedThisPress.Clear();
+            if (canActivate && !inputBlocked)
+            {
+                ReplayManager.RecordActorAction(this, "ShieldPress");
+                // The parry window is opened ONLY by the press itself, never by the
+                // button staying held down. The player must time the press around
+                // the incoming hit; holding shield after it expires parries nothing.
+                parryTimer = parryWindow;
+                armedThisPress.Clear();
 
-            // A shot that is already in reach and has a lit green marker arms
-            // its perfect star for THIS press only, and tells the boss that
-            // this press had a real attack to answer.
-            bool nearAttack = ParryRegistry.SignalPress(PlayerPosition, parryReach, armedThisPress);
-            if (!nearAttack)
-                ShieldPressedWithoutAttack?.Invoke();
+                // Every accepted press starts the same hidden activation cooldown.
+                // It does not lower an already raised shield.
+                shieldCooldown = ShieldActivationCooldown;
+
+                // A shot that is already in reach and has a lit green marker arms
+                // its perfect star for THIS press only, and tells the boss that
+                // this press had a real attack to answer.
+                bool nearAttack = ParryRegistry.SignalPress(PlayerPosition, parryReach, armedThisPress);
+                if (!nearAttack)
+                    ShieldPressedWithoutAttack?.Invoke();
+
+                // A hold is started only by an accepted fresh press. In particular,
+                // a rejected press held through the cooldown cannot activate later.
+                if (nowHeld && !held) BeginHold();
+            }
+            else
+            {
+                // A press during the lockout is consumed, not queued.
+                parryTimer = 0f;
+                armedThisPress.Clear();
+            }
         }
 
-        if (nowHeld && !held && canUseShield)
-            BeginHold();
-        else if (!nowHeld && held)
-            EndHold();
+        if (!nowHeld && held) EndHold();
 
-        // A held RMB must not keep the shield active through its cooldown.
-        // Once the lockout expires, a still-held button can raise it again;
-        // parrying still requires a fresh press inside the normal window.
-        held = canUseShield && nowHeld;
+        // An accepted hold remains active while its activation cooldown runs.
+        // nowHeld alone never starts a new hold; only the press branch above does.
         if (parryTimer > 0f)
         {
             parryTimer -= Time.unscaledDeltaTime;
@@ -771,10 +775,9 @@ public class PlayerShield : MonoBehaviour
     /// </summary>
     public bool BlocksFrontal(Vector3 sourcePosition)
     {
-        if (!isActiveAndEnabled || ReplayManager.IsPlaying || DeathRunMode.Active ||
-            (shieldCooldown > 0f && !parrying)) return false;
+        if (!isActiveAndEnabled || ReplayManager.IsPlaying || DeathRunMode.Active) return false;
         // The active parry owns the guard through its freeze and camera pullback.
-        // Once it ends, the cooldown prevents a still-held RMB from raising it again.
+        // An accepted hold also owns it while its activation cooldown is running.
         if (!parrying && !held && parryTimer <= 0f) return false;
         if (merge != null && !merge.IsMerged) return false;
         if (DialogueUI.IsDialogueBlockingInput) return false;
@@ -793,7 +796,7 @@ public class PlayerShield : MonoBehaviour
     public bool TryParry(IParryableProjectile projectile, Vector3 contactPoint, Vector3 sourcePosition)
     {
         if (!isActiveAndEnabled || ReplayManager.IsPlaying || Suspended || DeathRunMode.Active ||
-            parrying || shieldCooldown > 0f || IsMissingProjectile(projectile) ||
+            parrying || IsMissingProjectile(projectile) ||
             projectile.ParryType == ParryType.NoParry)
             return false;
         if (merge != null && !merge.IsMerged) return false;
@@ -811,9 +814,11 @@ public class PlayerShield : MonoBehaviour
 
         parryTimer = 0f;
         armedThisPress.Clear();
-        shieldCooldown = perfect ? PerfectParryCooldown : NormalParryCooldown;
-        // A parry is a one-shot use of the shield. Do not let a held RMB keep
-        // the guard active while the new cooldown is running.
+        // The accepted press already started the shared activation cooldown.
+        // Keep a fallback for a parry restored by another gameplay path.
+        if (shieldCooldown <= 0f) shieldCooldown = ShieldActivationCooldown;
+        // A parry ends the current hold. Another hold requires a fresh press
+        // after the activation cooldown, not a button held through the freeze.
         held = false;
         parrying = true;
         ReplayManager.RecordActorAction(this, perfect ? "PerfectParry" : "Parry",
