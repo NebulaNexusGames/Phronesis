@@ -14,10 +14,12 @@ public class DistanceFadeAudio : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float multiplier = 1f;
 
     private AudioSource source;
+    private float baseVolume;
 
     private void Awake()
     {
         source = GetComponent<AudioSource>();
+        if (source != null) baseVolume = source.volume;
         if (listener == null)
             listener = FindAudioListener();
     }
@@ -30,14 +32,17 @@ public class DistanceFadeAudio : MonoBehaviour
             listener = FindAudioListener();
             if (listener == null)
             {
-                source.volume = source.volume;
+                // Do not leave a stale, possibly silent distance fade behind
+                // when the listener is temporarily missing.
+                source.volume = Mathf.Clamp01(baseVolume * GameAudio.GetChannelVolume(source));
                 return;
             }
         }
 
         float dist = Vector3.Distance(transform.position, listener.position);
         float t = Mathf.InverseLerp(minDistance, maxDistance, dist);
-        source.volume = (1f - t) * multiplier;
+        float channel = GameAudio.GetChannelVolume(source);
+        source.volume = Mathf.Clamp01(baseVolume * (1f - t) * multiplier * channel);
     }
 
     private static Transform FindAudioListener()

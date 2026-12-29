@@ -214,7 +214,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         {
             healingBody.frozen = healingBodyWasFrozen;
             Rigidbody body = healingBody.Body;
-            if (body != null) body.linearVelocity = Vector3.zero;
+            if (body != null && !body.isKinematic) body.linearVelocity = Vector3.zero;
             healingBody = null;
         }
         ScreenEffects.SetHealing(false);
@@ -813,7 +813,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         {
             survivor.axisInput = 0f;
             Vector3 velocity = survivor.Body.linearVelocity;
-            survivor.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+            if (!survivor.Body.isKinematic)
+                survivor.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
         }
     }
 
@@ -1042,7 +1043,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
             // the HP restore animation is running.
             healingBodyWasFrozen = healingBody.frozen;
             healingBody.frozen = true;
-            if (healingBody.Body != null)
+            if (healingBody.Body != null && !healingBody.Body.isKinematic)
             {
                 healingBody.Body.linearVelocity = Vector3.zero;
                 healingBody.Body.angularVelocity = Vector3.zero;
@@ -1071,7 +1072,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         }
 
         healingBody.axisInput = 0f;
-        if (healingBody.Body != null)
+        if (healingBody.Body != null && !healingBody.Body.isKinematic)
         {
             healingBody.Body.linearVelocity = Vector3.zero;
             healingBody.Body.angularVelocity = Vector3.zero;
@@ -1118,7 +1119,7 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         if (healingBody != null)
         {
             healingBody.frozen = healingBodyWasFrozen;
-            if (healingBody.Body != null)
+            if (healingBody.Body != null && !healingBody.Body.isKinematic)
             {
                 // Do not carry a stale fall/jump impulse out of the heal lock.
                 healingBody.Body.linearVelocity = Vector3.zero;

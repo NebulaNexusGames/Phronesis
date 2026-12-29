@@ -26,7 +26,15 @@ public static class GameAudio
         public float Resonance;
     }
 
+    private sealed class PitchInfo
+    {
+        public float BasePitch;
+        public float AppliedPitch;
+    }
+
     private static readonly Dictionary<AudioSource, SourceInfo> sources = new Dictionary<AudioSource, SourceInfo>();
+    private static readonly Dictionary<AudioSource, PitchInfo> pitchSources = new Dictionary<AudioSource, PitchInfo>();
+    private static readonly List<AudioSource> stalePitchSources = new List<AudioSource>();
     private static readonly Dictionary<AudioLowPassFilter, FilterState> sourceFilters = new Dictionary<AudioLowPassFilter, FilterState>();
     private static readonly HashSet<AudioLowPassFilter> ownedFilters = new HashSet<AudioLowPassFilter>();
     private static readonly List<AudioSource> stale = new List<AudioSource>();
@@ -35,10 +43,20 @@ public static class GameAudio
     private static AudioListener listener;
     private static bool initialized;
     private static bool muffled;
+    private static float pitchMultiplier = 1f;
     private static float nextScan;
     private static float appliedMusic = -1f;
     private static float appliedSfx = -1f;
     private static bool forceApply = true;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetPitchStatics()
+    {
+        // With domain reload disabled, a previous play session must not keep
+        // either its multiplier or its scaled AudioSources alive.
+        RestorePitchSources();
+        pitchMultiplier = 1f;
+    }
 
     public static void EnsureInitialized()
     {
@@ -58,6 +76,143 @@ public static class GameAudio
         Rescan();
     }
 
+    /// <summary>Current Death time-scale multiplier applied to audio pitch.</summary>
+    public static float PitchMultiplier => pitchMultiplier;
+
+    /// <summary>
+    /// Sets the pitch multiplier without losing each source's authored pitch.
+    /// Passing 1 restores every tracked source immediately, including sources
+    /// owned by persistent pools that survive a scene change.
+    /// </summary>
+    public static void SetPitchMultiplier(float value)
+    {
+        value = Mathf.Max(0.01f, value);
+        if (Mathf.Approximately(value, pitchMultiplier))
+        {
+            // Tick owns the periodic scan while accelerated. Avoid another
+            // FindObjectsByType pass on every Death Update with the same value.
+            if (pitchMultiplier <= 1.0001f && pitchSources.Count > 0) RestorePitchSources();
+            return;
+        }
+
+        // Sync before changing the multiplier so a pitch written by gameplay
+        // since the last Tick is treated as a new authored value, not as our
+        // previous scaled value. Only tracked sources need this; newly created
+        // sources were never scaled and are handled by the next active Tick.
+        if (pitchMultiplier > 1.0001f) SynchronizeTrackedPitchSources();
+        pitchMultiplier = value;
+        if (pitchMultiplier <= 1.0001f) RestorePitchSources();
+        else ApplyPitchMultiplier(true);
+    }
+
+    /// <summary>
+    /// Writes a source's unscaled pitch and applies the current multiplier.
+    /// GameSfx/GameplayFx use this so newly created one-shots do not wait for
+    /// the next scene-wide scan.
+    /// </summary>
+    public static void SetSourcePitch(AudioSource source, float basePitch)
+    {
+        if (source == null) return;
+        if (pitchMultiplier <= 1.0001f)
+        {
+            if (pitchSources.Count > 0) RestorePitchSources();
+            if (!Mathf.Approximately(source.pitch, basePitch)) source.pitch = basePitch;
+            return;
+        }
+
+        if (!pitchSources.TryGetValue(source, out PitchInfo info))
+        {
+            info = new PitchInfo();
+            pitchSources.Add(source, info);
+        }
+        info.BasePitch = basePitch;
+        float scaled = Mathf.Max(0.01f, basePitch * pitchMultiplier);
+        if (!Mathf.Approximately(source.pitch, scaled)) source.pitch = scaled;
+        info.AppliedPitch = scaled;
+    }
+
+    /// <summary>Returns the pitch to record, without Death's temporary scaling.</summary>
+    public static float GetBasePitch(AudioSource source)
+    {
+        if (source == null) return 1f;
+        return pitchSources.TryGetValue(source, out PitchInfo info) ? info.BasePitch : source.pitch;
+    }
+
+    private static void ApplyPitchMultiplier(bool rescan = false)
+    {
+        if (pitchMultiplier <= 1.0001f)
+        {
+            if (pitchSources.Count > 0) RestorePitchSources();
+            return;
+        }
+
+        stalePitchSources.Clear();
+        foreach (KeyValuePair<AudioSource, PitchInfo> pair in pitchSources)
+            if (pair.Key == null || pair.Value == null) stalePitchSources.Add(pair.Key);
+        for (int i = 0; i < stalePitchSources.Count; i++)
+            pitchSources.Remove(stalePitchSources[i]);
+
+        if (rescan)
+        {
+            // New scene actors and loops are picked up on the periodic audio
+            // rescan. GameSfx/GameplayFx register their own sources immediately
+            // through SetSourcePitch, so they do not wait for this scan.
+            AudioSource[] all = Object.FindObjectsByType<AudioSource>(FindObjectsInactive.Include);
+            for (int i = 0; i < all.Length; i++)
+            {
+                AudioSource source = all[i];
+                if (source == null || pitchSources.ContainsKey(source)) continue;
+                pitchSources.Add(source, new PitchInfo
+                {
+                    BasePitch = source.pitch,
+                    AppliedPitch = source.pitch
+                });
+            }
+        }
+
+        foreach (KeyValuePair<AudioSource, PitchInfo> pair in pitchSources)
+        {
+            AudioSource source = pair.Key;
+            PitchInfo info = pair.Value;
+            if (source == null || info == null) continue;
+            if (!Mathf.Approximately(source.pitch, info.AppliedPitch))
+            {
+                // Another system changed pitch (for example a looping enemy
+                // sound). That value is the new base, not a reason to compound
+                // the Death multiplier on top of our previous result.
+                info.BasePitch = source.pitch;
+            }
+
+            float scaled = Mathf.Max(0.01f, info.BasePitch * pitchMultiplier);
+            if (!Mathf.Approximately(source.pitch, scaled)) source.pitch = scaled;
+            info.AppliedPitch = scaled;
+        }
+    }
+
+    private static void SynchronizeTrackedPitchSources()
+    {
+        foreach (KeyValuePair<AudioSource, PitchInfo> pair in pitchSources)
+        {
+            AudioSource source = pair.Key;
+            PitchInfo info = pair.Value;
+            if (source == null || info == null) continue;
+            if (!Mathf.Approximately(source.pitch, info.AppliedPitch))
+                info.BasePitch = source.pitch;
+        }
+    }
+
+    private static void RestorePitchSources()
+    {
+        SynchronizeTrackedPitchSources();
+        foreach (KeyValuePair<AudioSource, PitchInfo> pair in pitchSources)
+        {
+            if (pair.Key != null && pair.Value != null)
+                pair.Key.pitch = pair.Value.BasePitch;
+        }
+        pitchSources.Clear();
+        stalePitchSources.Clear();
+    }
+
     /// <summary>
     /// The scene was reloaded: the old listener and its filter are gone. Drop
     /// those references so the next EnsureInitialized call attaches a fresh
@@ -65,6 +220,11 @@ public static class GameAudio
     /// </summary>
     public static void ResetForSceneLoad()
     {
+        // Pitch is scene-local effect state too. Restore persistent sources
+        // before dropping the caches so no source leaves Death accelerated.
+        RestorePitchSources();
+        pitchMultiplier = 1f;
+
         // Restore each source to its pre-pause filter state before dropping the
         // cache. Persistent audio sources survive a scene load, so leaving an
         // owned low-pass enabled makes the next scan mistake it for authored.
@@ -119,12 +279,26 @@ public static class GameAudio
     public static void Tick(float unscaledTime)
     {
         EnsureInitialized();
-        if (unscaledTime >= nextScan)
+        bool rescan = unscaledTime >= nextScan;
+        if (rescan)
         {
             nextScan = unscaledTime + 0.75f;
             Rescan();
         }
         Apply();
+        // Do not perform a scene-wide AudioSource search every frame while
+        // Death is accelerating. The rescan discovers new sources; ordinary
+        // frames only update the tracked set.
+        ApplyPitchMultiplier(rescan);
+    }
+
+    /// <summary>Returns the channel volume for a source's current clip/role.</summary>
+    public static float GetChannelVolume(AudioSource source)
+    {
+        GameSettings.EnsureLoaded();
+        return source != null && LooksLikeMusic(source)
+            ? GameSettings.MusicVolume
+            : GameSettings.SfxVolume;
     }
 
     public static void Apply()
@@ -133,7 +307,7 @@ public static class GameAudio
         GameSettings.EnsureLoaded();
 
         if (listener == null) listener = Object.FindAnyObjectByType<AudioListener>();
-        AudioListener.volume = GameSettings.MasterVolume;
+        if (listener != null) listener.volume = GameSettings.MasterVolume;
 
         float music = GameSettings.MusicVolume;
         float sfx = GameSettings.SfxVolume;
@@ -154,6 +328,10 @@ public static class GameAudio
         {
             AudioSource source = pair.Key;
             if (source == null) continue;
+            // DistanceFadeAudio owns the time-varying volume and applies the
+            // channel itself. Writing BaseVolume here would undo its fade (and
+            // could apply the channel twice) whenever a slider changes.
+            if (source.GetComponent<DistanceFadeAudio>() != null) continue;
             source.volume = pair.Value.BaseVolume * (pair.Value.Music ? music : sfx);
         }
     }

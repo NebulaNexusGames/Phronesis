@@ -27,6 +27,14 @@ public static class ScreenEffects
         visualClearVersion++;
     }
 
+    internal static void OnOverlayDestroyed(ScreenEffectsOverlay view)
+    {
+        // The overlay is scene-local. Clear the static reference during teardown
+        // so the next scene cannot observe a destroyed canvas or recreate it
+        // while the old scene is still unloading.
+        if (overlay == view) overlay = null;
+    }
+
     public static void SetReplaySuppressed(bool suppressed)
     {
         replaySuppressed = suppressed;
@@ -144,6 +152,7 @@ internal sealed class ScreenEffectsOverlay : MonoBehaviour
 
     private void OnDestroy()
     {
+        ScreenEffects.OnOverlayDestroyed(this);
         if (damageTexture != null) Destroy(damageTexture);
         if (healTexture != null) Destroy(healTexture);
     }

@@ -208,7 +208,8 @@ public sealed class SavePointTrigger : MonoBehaviour, IInteractionPromptSource
             body.scriptedMoveDirection = Vector3.zero;
             body.scriptedMoveSpeed = -1f;
             Vector3 velocity = body.Body.linearVelocity;
-            body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+            if (!body.Body.isKinematic)
+                body.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
             body.FacingDirection = facing >= 0f ? 1f : -1f;
             body.ApplyFacing();
 

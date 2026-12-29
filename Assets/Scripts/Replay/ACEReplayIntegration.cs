@@ -57,10 +57,15 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private ACEReplay.ReplayManager replayManager;
     private GameObject replayManagerRoot;
     private ACEReplayPlaybackUI playbackUi;
-    private ulong configuredSceneHandle = ulong.MaxValue;
+    // Unity 6.3+ exposes Scene.handle as SceneHandle. Keep the typed handle
+    // instead of assuming the older int API or converting through raw data.
+    private SceneHandle configuredSceneHandle;
+    private bool hasConfiguredSceneHandle;
     private string configuredSceneName = string.Empty;
 
     private bool hasSavedGameFlowState;
+    private bool hasSavedSceneHandle;
+    private SceneHandle savedSceneHandle;
     private float savedTimeScale;
     private bool savedPaused;
     private bool savedInputBlocked;
@@ -167,6 +172,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
     public static void BeforeSceneTransition(string nextSceneName)
     {
+        GameAudio.SetPitchMultiplier(1f);
         if (instance == null) return;
 
         if (instance.replayManager != null && instance.replayManager.IsCaptureEnabled)
@@ -290,6 +296,18 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     {
         if (mode == LoadSceneMode.Additive) return;
 
+        bool wasReplayActive = replayManager != null && replayManager.ReplayMode();
+        bool replayLoad = pendingPlaybackRestore != null ||
+                          ACEReplayArchive.HasPendingReplayFor(scene.name);
+        bool replayExit = leavingReplayToMenu || exitingReplayToMenu;
+        bool replayTransition = wasReplayActive || replayLoad || replayExit;
+        bool staleFlow = hasSavedGameFlowState && !SavedFlowBelongsToActiveScene();
+        // A multi-scene replay intentionally carries its original saved flow
+        // across scene handles. A new replay must not inherit stale state from
+        // an unrelated earlier session.
+        bool preserveSavedFlow = hasSavedGameFlowState &&
+                                 (!staleFlow || pendingPlaybackRestore != null);
+
         // SceneFade finalizes the outgoing segment before activation. A direct
         // scene load is still closed safely here rather than leaving a stale
         // capture running against destroyed actors.
@@ -298,15 +316,40 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             CaptureCurrentSegment();
             StopRecordingAndSave(false);
         }
-        if (replayManager != null && replayManager.ReplayMode())
-            replayManager.QuitReplayMode();
+        if (wasReplayActive) replayManager.QuitReplayMode();
 
         loadingPendingReplay = false;
         leavingReplayToMenu = false;
         SetReplayRenderingMode(false);
-        RestoreGameFlowState();
+        if (replayLoad && !replayExit)
+        {
+            // The new scene's Awake/Start runs before LoadPendingReplay. Keep
+            // its HUD hidden during that import instead of flashing it for a
+            // frame between the old and new replay segments.
+            HudPresence.SetReplayHidden(true);
+        }
+
+        if (replayLoad && !replayExit && preserveSavedFlow)
+        {
+            // Keep the pre-replay state for OnReplayFinished, but do not let a
+            // sceneLoaded handler or the outgoing scene's clock run the new
+            // scene while playback is being prepared.
+            SetReplayFlow();
+        }
+        else
+        {
+            // This includes replay exit, a direct load during replay, and any
+            // ordinary scene change with stale saved flow. Reset in ACE as well
+            // as PauseMenu so the result does not depend on subscriber order.
+            if (replayTransition || staleFlow || hasSavedGameFlowState)
+                DiscardGameFlowState();
+            ResetFlowForScene(scene);
+        }
+        GameAudio.SetPitchMultiplier(1f);
+
         ReleaseSceneManager();
-        configuredSceneHandle = ulong.MaxValue;
+        configuredSceneHandle = default(SceneHandle);
+        hasConfiguredSceneHandle = false;
 
         if (recordingSessionActive && !IsGameplayScene(scene.name))
             StopRecordingAndSave(false);
@@ -319,9 +362,10 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     {
         if (!scene.IsValid()) return;
 
-        ulong sceneHandle = scene.handle.GetRawData();
-        if (configuredSceneHandle == sceneHandle) return;
+        SceneHandle sceneHandle = scene.handle;
+        if (hasConfiguredSceneHandle && configuredSceneHandle == sceneHandle) return;
         configuredSceneHandle = sceneHandle;
+        hasConfiguredSceneHandle = true;
         configuredSceneName = scene.name;
         if (!IsGameplayScene(scene.name)) return;
 
@@ -329,7 +373,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (prefab == null)
         {
             Debug.LogError("ACE Replay manager prefab is missing at Resources/" + ReplayPrefabResourcePath + ".prefab");
-            configuredSceneHandle = ulong.MaxValue;
+            configuredSceneHandle = default(SceneHandle);
+            hasConfiguredSceneHandle = false;
             return;
         }
 
@@ -341,7 +386,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
             Debug.LogError("The ACE Replay prefab does not contain ACEReplay.ReplayManager.", replayManagerRoot);
             Destroy(replayManagerRoot);
             replayManagerRoot = null;
-            configuredSceneHandle = ulong.MaxValue;
+            configuredSceneHandle = default(SceneHandle);
+            hasConfiguredSceneHandle = false;
             return;
         }
 
@@ -514,7 +560,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
 
         if (replayManager == null)
         {
-            if (hasSavedGameFlowState && !loadingPendingReplay) RestoreGameFlowState();
+            if (hasSavedGameFlowState && !loadingPendingReplay && !SceneFade.IsTransitioning)
+                RestoreGameFlowState();
             return;
         }
 
@@ -548,7 +595,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         if (pendingPlaybackRestore != null) return;
         if (replaySaving) return;
         if (sceneTransitionPending) return;
-        if (hasSavedGameFlowState && !loadingPendingReplay) RestoreGameFlowState();
+        if (hasSavedGameFlowState && !loadingPendingReplay && !SceneFade.IsTransitioning)
+            RestoreGameFlowState();
     }
 
     private bool CanStartRecordingInternal
@@ -579,7 +627,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         // Repeating a full FindObjectsByType/hierarchy scan on every recording
         // start causes a large one-frame hitch. Keep the scan only as a fallback
         // for an unexpected active-scene change without ConfigureScene.
-        if (configuredSceneHandle != activeScene.handle.GetRawData() ||
+        if (!hasConfiguredSceneHandle || configuredSceneHandle != activeScene.handle ||
             replayManager.records.Count == 0)
             RegisterSceneActors(activeScene);
         if (!replayManager.BeginCapture()) return false;
@@ -740,7 +788,7 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         // Pause gameplay while the asynchronous-looking save UI animates.
         float savedTimeScale = Time.timeScale;
         bool savedPaused = GameFlow.Paused;
-        bool savedInputBlocked = GameFlow.InputBlocked;
+        bool savedInputBlocked = GameFlow.InputBlockedWithoutTransition;
         bool savedPhotoMode = GameFlow.PhotoMode;
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
@@ -887,10 +935,16 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private void OnReplayFinished()
     {
         loadingPendingReplay = false;
-        // Keep the HUD hidden across a multi-scene segment transition.
-        if (!advancingPlaybackSegment) SetReplayRenderingMode(false);
+        // Keep the HUD hidden across a multi-scene segment transition and
+        // while exiting to the menu. A natural finish is the only path that
+        // immediately restores the gameplay HUD.
+        if (!advancingPlaybackSegment && !leavingReplayToMenu && !exitingReplayToMenu)
+            SetReplayRenderingMode(false);
+        else if (leavingReplayToMenu || exitingReplayToMenu)
+            HudPresence.SetReplayHidden(true);
         GameSfx.StopTransientAudioForReplay();
-        if (!exitingReplayToMenu) RestoreGameFlowState();
+        if (!exitingReplayToMenu && !leavingReplayToMenu && !advancingPlaybackSegment)
+            RestoreGameFlowState();
         if (!advancingPlaybackSegment)
         {
             pendingPlaybackRestore = null;
@@ -903,18 +957,49 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         }
     }
 
-    private void PauseGameplayForReplay()
+    private static void SetReplayFlow()
     {
-        if (hasSavedGameFlowState) return;
-        savedTimeScale = Time.timeScale;
-        savedPaused = GameFlow.Paused;
-        savedInputBlocked = GameFlow.InputBlocked;
-        savedPhotoMode = GameFlow.PhotoMode;
-        hasSavedGameFlowState = true;
         GameFlow.Paused = true;
         GameFlow.InputBlocked = true;
         GameFlow.PhotoMode = false;
         Time.timeScale = 0f;
+    }
+
+    private static void ResetFlowForScene(Scene scene)
+    {
+        string sceneName = scene.IsValid() ? scene.name : string.Empty;
+        GameFlow.Paused = false;
+        GameFlow.PhotoMode = false;
+        GameFlow.InputBlocked = sceneName == "Menu" || sceneName == "AlphaIntro" ||
+                                sceneName == "AlphaEnd";
+        Time.timeScale = 1f;
+    }
+
+    private static void ResetFlowForActiveScene()
+    {
+        ResetFlowForScene(SceneManager.GetActiveScene());
+    }
+
+    private void DiscardGameFlowState()
+    {
+        hasSavedGameFlowState = false;
+        hasSavedSceneHandle = false;
+        savedSceneHandle = default(SceneHandle);
+    }
+
+    private void PauseGameplayForReplay()
+    {
+        if (hasSavedGameFlowState) return;
+        Scene activeScene = SceneManager.GetActiveScene();
+        hasSavedSceneHandle = activeScene.IsValid();
+        savedSceneHandle = hasSavedSceneHandle ? activeScene.handle : default(SceneHandle);
+        savedTimeScale = Time.timeScale;
+        savedPaused = GameFlow.Paused;
+        savedInputBlocked = GameFlow.InputBlockedWithoutTransition;
+        savedPhotoMode = GameFlow.PhotoMode;
+        hasSavedGameFlowState = true;
+        GameAudio.SetPitchMultiplier(1f);
+        SetReplayFlow();
     }
 
     private IEnumerator LoadPendingReplay(Scene scene)
@@ -1036,7 +1121,8 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         playbackSegmentIndex = 0;
         LoadingProgressUI.Hide();
         SetReplayRenderingMode(false);
-        RestoreGameFlowState();
+        if (hasSavedGameFlowState) RestoreGameFlowState();
+        else ResetFlowForActiveScene();
     }
 
     private void ExitSavedReplay()
@@ -1057,11 +1143,28 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         SceneFade.LoadScene("Menu");
     }
 
+    private bool SavedFlowBelongsToActiveScene()
+    {
+        if (!hasSavedGameFlowState || !hasSavedSceneHandle) return false;
+        Scene activeScene = SceneManager.GetActiveScene();
+        return activeScene.IsValid() && savedSceneHandle == activeScene.handle;
+    }
+
     private void RestoreGameFlowState()
     {
         if (!hasSavedGameFlowState) return;
 
-        hasSavedGameFlowState = false;
+        // A replay can span scenes. Its saved gameplay state is valid only in
+        // the scene where it was captured; never apply that old clock or input
+        // lock to a different scene when playback finishes or is cancelled.
+        bool belongsToActiveScene = SavedFlowBelongsToActiveScene();
+        DiscardGameFlowState();
+        if (!belongsToActiveScene)
+        {
+            ResetFlowForActiveScene();
+            return;
+        }
+
         GameFlow.Paused = savedPaused;
         GameFlow.InputBlocked = savedInputBlocked;
         GameFlow.PhotoMode = savedPhotoMode;

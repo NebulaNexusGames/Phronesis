@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 [DisallowMultipleComponent]
 public class CharacterBody : MonoBehaviour
@@ -199,7 +199,8 @@ public class CharacterBody : MonoBehaviour
     {
         Rigidbody rb = Body;
         if (rb == null) return;
-        rb.linearVelocity = new Vector3(rb.linearVelocity.x, Mathf.Max(0f, velocityY), rb.linearVelocity.z);
+        if (!rb.isKinematic)
+            rb.linearVelocity = new Vector3(rb.linearVelocity.x, Mathf.Max(0f, velocityY), rb.linearVelocity.z);
         groundedNow = false;
         coyoteCounter = 0f;
         jumpHoldTimer = 0f;
@@ -213,7 +214,7 @@ public class CharacterBody : MonoBehaviour
         if (rb != null)
         {
             Vector3 v = rb.linearVelocity;
-            rb.linearVelocity = new Vector3(0f, v.y, v.z);
+            if (!rb.isKinematic) rb.linearVelocity = new Vector3(0f, v.y, v.z);
         }
     }
 
@@ -262,7 +263,9 @@ public class CharacterBody : MonoBehaviour
         // and split/spawn logic must not snap characters back to the old Z.
         Body.position = position;
         transform.position = position;
-        Body.linearVelocity = Vector3.zero;
+        // Teleport is also used after a cutscene has made the body kinematic.
+        // Kinematic bodies are moved by position and must not receive velocity.
+        if (!Body.isKinematic) Body.linearVelocity = Vector3.zero;
         ResetGroundSupport();
     }
 
@@ -273,7 +276,8 @@ public class CharacterBody : MonoBehaviour
         Rigidbody rb = Body;
         rb.position = rb.position + Vector3.up * 0.001f;
         Vector3 velocity = rb.linearVelocity;
-        rb.linearVelocity = new Vector3(velocity.x, keepVerticalVelocity ? velocity.y : 0f, velocity.z);
+        if (!rb.isKinematic)
+            rb.linearVelocity = new Vector3(velocity.x, keepVerticalVelocity ? velocity.y : 0f, velocity.z);
     }
 
     private void ApplyColliderState(bool crouched)
@@ -404,7 +408,7 @@ public class CharacterBody : MonoBehaviour
                 velocity.z = corrected.z;
             }
         }
-        Body.linearVelocity = velocity;
+        if (!Body.isKinematic) Body.linearVelocity = velocity;
 
         bool above = false;
         bool below = false;

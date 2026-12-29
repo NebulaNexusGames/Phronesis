@@ -266,7 +266,8 @@ public class DialogueTrigger : MonoBehaviour, IInteractionPromptSource
     {
         Vector3 p = body.Body.position;
         body.Body.position = new Vector3(x, p.y, p.z);
-        body.Body.linearVelocity = new Vector3(0f, body.Body.linearVelocity.y, 0f);
+        if (!body.Body.isKinematic)
+            body.Body.linearVelocity = new Vector3(0f, body.Body.linearVelocity.y, 0f);
     }
 
     private bool PlayerTookControl(CharacterBody body)
@@ -423,7 +424,8 @@ public class DialogueTrigger : MonoBehaviour, IInteractionPromptSource
             body.interactHeld = false;
             body.dashing = false;
             body.dashTimer = 0f;
-            body.Body.linearVelocity = new Vector3(0f, body.Body.linearVelocity.y, 0f);
+            if (!body.Body.isKinematic)
+                body.Body.linearVelocity = new Vector3(0f, body.Body.linearVelocity.y, 0f);
         }
     }
 

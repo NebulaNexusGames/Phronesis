@@ -69,7 +69,7 @@ public static class GameSfx
         if (source == null) return;
 
         float pitch = 1f + Random.Range(-pitchJitter, pitchJitter);
-        source.pitch = pitch;
+        GameAudio.SetSourcePitch(source, pitch);
         float actualVolume = Mathf.Clamp01(volume) * ChannelVolume;
         source.PlayOneShot(clip, actualVolume);
         ReplayManager.RecordAudioEvent(clipName, Vector3.zero, actualVolume, pitch, 0f, 0f);
@@ -98,7 +98,7 @@ public static class GameSfx
         source.maxDistance = Mathf.Max(1f, maxDistance);
         source.dopplerLevel = 0f;
         float actualPitch = Mathf.Max(0.05f, pitch) + Random.Range(-pitchJitter, pitchJitter);
-        source.pitch = actualPitch;
+        GameAudio.SetSourcePitch(source, actualPitch);
         float actualVolume = Mathf.Clamp01(volume) * ChannelVolume;
         source.PlayOneShot(clip, actualVolume);
         ReplayManager.RecordAudioEvent(clipName, position, actualVolume, actualPitch,
@@ -131,7 +131,7 @@ public static class GameSfx
         source.maxDistance = Mathf.Max(1f, maxDistance);
         source.dopplerLevel = 0f;
         float actualPitch = Mathf.Max(0.05f, pitch) + Random.Range(-pitchJitter, pitchJitter);
-        source.pitch = actualPitch;
+        GameAudio.SetSourcePitch(source, actualPitch);
         float actualVolume = Mathf.Clamp01(volume) * ChannelVolume;
         source.PlayOneShot(clip, actualVolume);
         ReplayManager.RecordAudioEvent(clip.name, position, actualVolume, actualPitch,
@@ -172,7 +172,7 @@ public static class GameSfx
         source.maxDistance = Mathf.Max(1f, maxDistance);
         source.dopplerLevel = 0f;
         source.volume = Mathf.Clamp01(volume) * ChannelVolume;
-        source.pitch = 1f;
+        GameAudio.SetSourcePitch(source, 1f);
         source.Play();
         return source;
     }
@@ -263,7 +263,7 @@ public static class GameSfx
         {
             AudioSource pooled = NextSource();
             if (pooled == null) return;
-            pooled.pitch = actualPitch;
+            GameAudio.SetSourcePitch(pooled, actualPitch);
             pooled.PlayOneShot(clip, actualVolume);
             return;
         }
@@ -280,7 +280,7 @@ public static class GameSfx
         source.minDistance = 1f;
         source.maxDistance = Mathf.Max(1f, maxDistance);
         source.dopplerLevel = 0f;
-        source.pitch = actualPitch;
+        GameAudio.SetSourcePitch(source, actualPitch);
         source.PlayOneShot(clip, actualVolume);
         replayAudioObjects.Add(new ReplayAudioObject
         {

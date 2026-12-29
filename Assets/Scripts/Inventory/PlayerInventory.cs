@@ -19,6 +19,7 @@ public class PlayerInventory : MonoBehaviour
         [SerializeField] private Image frame;
 
         private bool roundedStyle;
+        private Image runtimeSurface;
         private System.Type labelType;
         private System.Reflection.PropertyInfo labelTextProperty;
 
@@ -29,8 +30,9 @@ public class PlayerInventory : MonoBehaviour
         private static readonly Color SelectedFallbackColor = new Color(0.96f, 0.35f, 0.94f, 1f);
 
         /// <summary>
-        /// Switches a slot from the old flat black frame to the shared rounded
-        /// dark-lava card. Used by inventory cells and every quick-slot bar;
+        /// Applies the inventory card style without replacing authored frame art.
+        /// The fallback dark-lava Surface is created only when no frame sprite
+        /// exists; an authored frame is also the alpha mask for the preview.
         /// HP cells and the tactility HUD keep their gameplay style.
         /// </summary>
         public void ApplyRoundedStyle()
@@ -39,10 +41,19 @@ public class PlayerInventory : MonoBehaviour
             roundedStyle = true;
 
             RectTransform root = frame.rectTransform;
-            frame.sprite = RuntimeUI.RoundedRectSprite;
+            // Scenes authored with Slot/SelectedSlot keep those sprites. The
+            // rounded sprite is only a fallback for a scene without frame art.
+            bool hasAuthoredFrame = frame.sprite != null;
+            if (!hasAuthoredFrame) frame.sprite = RuntimeUI.RoundedRectSprite;
             frame.type = Image.Type.Simple;
             frame.color = Color.white;
+            frame.material = null;
             frame.raycastTarget = true;
+
+            // A child Surface is rendered over the parent's Image in uGUI. With
+            // an authored frame it would hide the centre of Slot/SelectedSlot,
+            // so only use that fallback surface when there is no frame art.
+            if (hasAuthoredFrame) return;
 
             Transform existing = root.Find("Surface");
             RectTransform surfaceRect = existing as RectTransform;
@@ -59,6 +70,7 @@ public class PlayerInventory : MonoBehaviour
             surface.color = new Color(0.045f, 0.05f, 0.10f, 0.88f);
             surface.raycastTarget = false;
             LavaLampMaterial.TryApplyBackground(surface);
+            runtimeSurface = surface;
         }
 
         public void Set(string text, Sprite frameSprite, Color fallbackColor,
@@ -74,7 +86,6 @@ public class PlayerInventory : MonoBehaviour
                 {
                     if (preview.texture != texture) preview.texture = texture;
                     if (preview.uvRect != uv) preview.uvRect = uv;
-                    WeaponPreviewRig.FitPreview(preview);
                 }
             }
 
@@ -109,8 +120,27 @@ public class PlayerInventory : MonoBehaviour
 
             if (frame != null)
             {
-                if (roundedStyle)
+                // Authored slot art always wins over the runtime fallback. In
+                // particular, selected slots use SelectedSlot.png rather than
+                // a tinted rounded rectangle.
+                if (frameSprite != null)
                 {
+                    if (frame.sprite != frameSprite) frame.sprite = frameSprite;
+                    if (frame.type != Image.Type.Simple) frame.type = Image.Type.Simple;
+                    if (frame.material != null) frame.material = null;
+                    if (frame.color != Color.white) frame.color = Color.white;
+                    // If this view started without art and acquired a fallback
+                    // Surface, do not let that child cover the authored frame.
+                    if (runtimeSurface != null && runtimeSurface.gameObject.activeSelf)
+                        runtimeSurface.gameObject.SetActive(false);
+                }
+                else if (roundedStyle)
+                {
+                    // Fallback only for scenes that have no authored frame.
+                    if (frame.sprite != RuntimeUI.RoundedRectSprite)
+                        frame.sprite = RuntimeUI.RoundedRectSprite;
+                    if (runtimeSurface != null && !runtimeSurface.gameObject.activeSelf)
+                        runtimeSurface.gameObject.SetActive(true);
                     if (selected)
                     {
                         Material pink = LavaLampMaterial.PinkBlue;
@@ -134,20 +164,16 @@ public class PlayerInventory : MonoBehaviour
                         frame.color = BorderColor;
                     }
                 }
-                // The authored slot art is used as-is: never tint it, or its
-                // colours would be lost. The colour is only a fallback for a
-                // scene that has not been given the sprites yet.
-                else if (frameSprite != null)
-                {
-                    if (frame.sprite != frameSprite) frame.sprite = frameSprite;
-                    if (frame.type != Image.Type.Simple) frame.type = Image.Type.Simple;
-                    if (frame.color != Color.white) frame.color = Color.white;
-                }
                 else if (frame.color != fallbackColor)
                 {
                     frame.color = fallbackColor;
                 }
             }
+
+            // Mask after selecting the frame sprite. No anchor, pivot, position,
+            // or size is written here: the preview keeps its authored size.
+            if (preview != null && frame != null)
+                WeaponPreviewRig.ClipToFrame(preview, frame);
         }
     }
 

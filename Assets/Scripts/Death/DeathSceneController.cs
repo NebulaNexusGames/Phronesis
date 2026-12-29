@@ -105,6 +105,7 @@ public sealed class DeathSceneController : MonoBehaviour
 
     private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        if (mode == LoadSceneMode.Additive) return;
         TryCreate(scene);
     }
 
@@ -185,6 +186,7 @@ public sealed class DeathSceneController : MonoBehaviour
     public void PrepareForReplay()
     {
         replayPlayback = true;
+        GameAudio.SetPitchMultiplier(1f);
         introRunning = false;
         pulling = false;
         darkTurnTimer = 0f;
@@ -857,8 +859,13 @@ public sealed class DeathSceneController : MonoBehaviour
         // Pause, photo mode, replay and the shield's parry freeze own their time
         // scale. The scripted pull also stays at normal speed and cannot be skipped.
         bool suspended = ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
-                         PlayerShield.WorldFrozen;
+                         PlayerShield.WorldFrozen || SceneFade.IsTransitioning;
         bool fast = !suspended && !pulling && ShiftHeld();
+
+        // AudioSource.pitch is independent of Time.timeScale. Drive it from the
+        // same fast/suspended decision so release, pause and replay cannot leave
+        // a pitch shift behind.
+        GameAudio.SetPitchMultiplier(fast ? FastTimeScale : 1f);
 
         // Camera and screen-space feedback use unscaled time, so they remain
         // readable while the gameplay clock is accelerated.
@@ -1012,6 +1019,7 @@ public sealed class DeathSceneController : MonoBehaviour
         pulling = true;
         DeathRunMode.Active = true;
         SetWorldTimeScale(1f);
+        GameAudio.SetPitchMultiplier(1f);
         love.frozen = true;
         PlayerAnimator animator = love.GetComponent<PlayerAnimator>();
         if (animator != null) animator.PlayStateNow("Flying");
@@ -1038,6 +1046,7 @@ public sealed class DeathSceneController : MonoBehaviour
         pulling = true;
         DeathRunMode.Active = true;
         SetWorldTimeScale(1f);
+        GameAudio.SetPitchMultiplier(1f);
         love.frozen = true;
         PlayerAnimator animator = love.GetComponent<PlayerAnimator>();
         if (animator != null) animator.PlayStateNow("Flying");
@@ -1149,6 +1158,7 @@ public sealed class DeathSceneController : MonoBehaviour
     private void OnDestroy()
     {
         DeathRunMode.Active = false;
+        GameAudio.SetPitchMultiplier(1f);
         if (speedLines != null) speedLines.SetEmitting(false);
         if (follow != null) follow.SetDeathPullback(false, DeathCameraPullbackDistance);
 

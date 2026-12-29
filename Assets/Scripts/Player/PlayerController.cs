@@ -239,7 +239,7 @@ public class PlayerController : MonoBehaviour
             b.coyoteCounter = 0f;
             b.jumpHoldTimer = 0f;
             b.jumpBufferTimer = 0f;
-            b.Body.linearVelocity = Vector3.zero;
+            if (!b.Body.isKinematic) b.Body.linearVelocity = Vector3.zero;
             return;
         }
 
@@ -266,12 +266,14 @@ public class PlayerController : MonoBehaviour
             Vector3 velocity = b.Body.linearVelocity;
             if (shieldLock)
             {
-                b.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
+                if (!b.Body.isKinematic)
+                    b.Body.linearVelocity = new Vector3(0f, velocity.y, 0f);
                 return;
             }
             Vector3 route = b.scriptedMoveDirection;
             float routeSpeed = b.scriptedMoveSpeed > 0f ? b.scriptedMoveSpeed : walkSpeed;
-            b.Body.linearVelocity = new Vector3(route.x * routeSpeed, velocity.y, route.z * routeSpeed);
+            if (!b.Body.isKinematic)
+                b.Body.linearVelocity = new Vector3(route.x * routeSpeed, velocity.y, route.z * routeSpeed);
             return;
         }
 
@@ -295,7 +297,8 @@ public class PlayerController : MonoBehaviour
                 b.interactHeld = false;
                 b.interactPressed = false;
                 Vector3 velocity = b.Body.linearVelocity;
-                b.Body.linearVelocity = new Vector3(0f, unscaledStep ? 0f : velocity.y, 0f);
+                if (!b.Body.isKinematic)
+                    b.Body.linearVelocity = new Vector3(0f, unscaledStep ? 0f : velocity.y, 0f);
             }
 
             b.jumpQueued = false;
@@ -318,7 +321,8 @@ public class PlayerController : MonoBehaviour
             b.coyoteCounter = 0f;
             b.jumpHoldTimer = 0f;
             b.jumpBufferTimer = 0f;
-            b.Body.linearVelocity = new Vector3(0f, b.Body.linearVelocity.y, 0f);
+            if (!b.Body.isKinematic)
+                b.Body.linearVelocity = new Vector3(0f, b.Body.linearVelocity.y, 0f);
             return;
         }
 
@@ -340,7 +344,7 @@ public class PlayerController : MonoBehaviour
             b.coyoteCounter = 0f;
             b.jumpHoldTimer = 0f;
             b.jumpBufferTimer = 0f;
-            b.Body.linearVelocity = Vector3.zero;
+            if (!b.Body.isKinematic) b.Body.linearVelocity = Vector3.zero;
             return;
         }
 
@@ -548,7 +552,7 @@ public class PlayerController : MonoBehaviour
         }
         else
         {
-            b.Body.linearVelocity = stepVelocity;
+            if (!b.Body.isKinematic) b.Body.linearVelocity = stepVelocity;
 
             // Walls must never wedge the party. Push out of any real overlap
             // and keep only the part of the step that slides along the surface;

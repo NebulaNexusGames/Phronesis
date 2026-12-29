@@ -30,6 +30,10 @@ public static class SceneFade
     private static CanvasGroup overlay;
     private static SceneFadeRunner runner;
     private static bool loading;
+    // True from sceneLoaded until the reveal fade finishes. Keeping this
+    // separate from loading closes the one-frame gap in which PauseMenu could
+    // otherwise open over the newly active scene.
+    private static bool sceneReveal;
     private static int fadeToken;
 
     private static GameObject loadingRoot;
@@ -43,6 +47,7 @@ public static class SceneFade
         overlay = null;
         runner = null;
         loading = false;
+        sceneReveal = false;
         fadeToken = 0;
         loadingRoot = null;
         loadingLogo = null;
@@ -105,8 +110,19 @@ public static class SceneFade
     {
         EnsureOverlay();
         fadeToken++;
+        // SetBlack cancels the active fade coroutine, including a scene reveal.
+        sceneReveal = false;
         overlay.alpha = black ? 1f : 0f;
     }
+
+    /// <summary>True while a scene is being streamed in.</summary>
+    public static bool IsLoading => loading;
+
+    /// <summary>
+    /// True for the whole scene transition, including the reveal after the new
+    /// scene becomes active. Modal gameplay input must not be toggled meanwhile.
+    /// </summary>
+    public static bool IsTransitioning => loading || sceneReveal;
 
     /// <summary>0 = fully visible, 1 = fully black.</summary>
     public static float OverlayAlpha
@@ -133,6 +149,7 @@ public static class SceneFade
         if (loading) return;
 
         loading = true;
+        sceneReveal = false;
         runner.StartCoroutine(LoadRoutine(asyncLoad, syncLoad,
             Mathf.Max(0.01f, fadeOutSeconds), nextSceneName));
     }
@@ -204,7 +221,7 @@ public static class SceneFade
 
     private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
-        if (overlay == null) return;
+        if (overlay == null || mode == LoadSceneMode.Additive) return;
         loading = false;
         HideLoading();
 
@@ -212,16 +229,20 @@ public static class SceneFade
         // fade that was interrupted by an immediate load) would otherwise start
         // revealing from alpha 0 and look like a hard cut.
         overlay.alpha = 1f;
-        StartFade(0f, FadeInSeconds);
+        sceneReveal = true;
+        StartFade(0f, FadeInSeconds, true);
     }
 
-    private static Coroutine StartFade(float target, float duration)
+    private static Coroutine StartFade(float target, float duration, bool completesSceneReveal = false)
     {
         fadeToken++;
-        return runner.StartCoroutine(FadeTo(target, duration, fadeToken));
+        // A newer non-scene fade supersedes the old reveal. A scene reveal
+        // marks itself before calling StartFade and must remain active.
+        if (!completesSceneReveal) sceneReveal = false;
+        return runner.StartCoroutine(FadeTo(target, duration, fadeToken, completesSceneReveal));
     }
 
-    private static IEnumerator FadeTo(float target, float duration, int token)
+    private static IEnumerator FadeTo(float target, float duration, int token, bool completesSceneReveal)
     {
         if (overlay == null) yield break;
 
@@ -240,7 +261,11 @@ public static class SceneFade
             overlay.alpha = Mathf.Lerp(start, target, Mathf.Clamp01(time / duration));
             yield return null;
         }
-        if (token == fadeToken) overlay.alpha = target;
+        if (token == fadeToken)
+        {
+            overlay.alpha = target;
+            if (completesSceneReveal && target <= 0.001f) sceneReveal = false;
+        }
     }
 
     /// <summary>Fades the whole loading screen in or out (unscaled time).</summary>

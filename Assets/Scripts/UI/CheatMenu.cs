@@ -322,7 +322,7 @@ public class CheatMenu : MonoBehaviour
         BuildOnce();
         if (root == null) return;
 
-        previousInputBlocked = GameFlow.InputBlocked;
+        previousInputBlocked = GameFlow.InputBlockedWithoutTransition;
         GameFlow.InputBlocked = true;
 
         previousCursorVisible = Cursor.visible;
@@ -667,11 +667,11 @@ public class CheatMenu : MonoBehaviour
         itemPanelOpen = true;
         itemPanel.gameObject.SetActive(true);
 
-        // The picker is built while its panel may still be inactive. Re-fit after
-        // activation so the first visible frame also respects the icon borders.
+        // The picker is built while its panel may still be inactive. Install the
+        // mask after activation without changing any preview RectTransform.
         RawImage[] previews = itemPanel.GetComponentsInChildren<RawImage>(true);
         for (int i = 0; i < previews.Length; i++)
-            if (previews[i] != null) WeaponPreviewRig.FitPreview(previews[i]);
+            if (previews[i] != null) WeaponPreviewRig.ClipToFrame(previews[i]);
     }
 
     private void CloseItemPanel()

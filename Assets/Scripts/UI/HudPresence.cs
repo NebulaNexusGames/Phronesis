@@ -131,6 +131,9 @@ public sealed class HudPresence : MonoBehaviour
 
     private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        // Additive content must not replace the active scene's HUD references
+        // or restart its reveal while the main scene is still running.
+        if (mode == LoadSceneMode.Additive) return;
         EnsureInstance();
         instance.CaptureScene();
     }
@@ -521,6 +524,14 @@ public sealed class HudPresence : MonoBehaviour
 
     private void OnDestroy()
     {
+        // This host is persistent during normal play, but it can be destroyed
+        // on play-mode teardown. Unsubscribe before clearing it so a sceneLoaded
+        // callback cannot recreate the host while objects are being unloaded.
+        SceneManager.sceneLoaded -= OnSceneLoaded;
         if (instance == this) instance = null;
+        groups.Clear();
+        groupRoots.Clear();
+        replayCanvasStates.Clear();
+        replayHiddenObjects.Clear();
     }
 }

@@ -1457,7 +1457,7 @@ public void OnMouthOpened()
         else if (grabbedRb != null)
             heldPosition = grabbedRb.position;
         survivor.Teleport(heldPosition);
-        if (grabbedRb != null) grabbedRb.linearVelocity = Vector3.zero;
+        if (grabbedRb != null && !grabbedRb.isKinematic) grabbedRb.linearVelocity = Vector3.zero;
         grabbedBody = survivor;
         grabbedRb = survivor.GetComponent<Rigidbody>();
         grabbedCollider = survivor.ActiveCollider;
@@ -2800,7 +2800,7 @@ public void OnMouthOpened()
 
         float t = 1f - Mathf.Exp(-pullRate * dt);
         grabbedRb.MovePosition(Vector3.Lerp(from, pullTarget, t));
-        grabbedRb.linearVelocity = Vector3.zero;
+        if (!grabbedRb.isKinematic) grabbedRb.linearVelocity = Vector3.zero;
 
         tongueTip = grabbedRb.position;
         if (dist > 0.05f)
@@ -2836,7 +2836,7 @@ public void OnMouthOpened()
             grabbedRbUseGravity = grabbedRb.useGravity;
             grabbedRbGravityCached = true;
             grabbedRb.useGravity = false;
-            grabbedRb.linearVelocity = Vector3.zero;
+            if (!grabbedRb.isKinematic) grabbedRb.linearVelocity = Vector3.zero;
         }
     }
 
@@ -2845,7 +2845,7 @@ public void OnMouthOpened()
         if (grabbedRb != null)
         {
             if (grabbedRbGravityCached) grabbedRb.useGravity = grabbedRbUseGravity;
-            grabbedRb.linearVelocity = Vector3.zero;
+            if (!grabbedRb.isKinematic) grabbedRb.linearVelocity = Vector3.zero;
         }
         grabbedRbGravityCached = false;
     }
@@ -3073,11 +3073,13 @@ public void OnMouthOpened()
             // is ejected separately by PlayerHealth using its own corpse rig.
             if (releasedCharacter != null)
                 releasedCharacter.Teleport(releasedBody.position + new Vector3(spitDirection * 1.5f, 0.35f, 0f));
-            releasedBody.linearVelocity = new Vector3(spitDirection * 13f, 5f, 0f);
+            if (!releasedBody.isKinematic)
+                releasedBody.linearVelocity = new Vector3(spitDirection * 13f, 5f, 0f);
         }
         if (spitPlayer && victimDied && grabbedHp != null && releasedCharacter != null && grabbedDeadCharacter != null)
             EjectPlayerCorpse(releasedCharacter, grabbedDeadCharacter);
-        if (releasedRoller != null && victimDied && releasedBody != null && releasedRoller.gameObject.activeInHierarchy)
+        if (releasedRoller != null && victimDied && releasedBody != null && releasedRoller.gameObject.activeInHierarchy &&
+            !releasedBody.isKinematic)
             releasedBody.linearVelocity = new Vector3(spitDirection * 13f, 5f, 0f);
         if (grabbedRoller != null)
             grabbedRoller.tongueGrabbed = false;
