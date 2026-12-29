@@ -5,8 +5,8 @@ using UnityEngine.UI;
 /// <summary>
 /// Boss HUD built at runtime: no backing plate, just the two mech health sliders
 /// (Rose pink on the left, Blu blue on the right) split by a thin white line, the
-/// boss name centred above them, and the player's tactility charge as a small
-/// white line underneath.
+/// boss name centred above them, and Mecha Love's own tactility charge as a
+/// small line underneath.
 /// </summary>
 [DisallowMultipleComponent]
 public class BossHealthUI : MonoBehaviour
@@ -19,23 +19,19 @@ public class BossHealthUI : MonoBehaviour
     private static readonly Color DividerColor = new Color(1f, 1f, 1f, 0.95f);
     private static readonly Color NameColor = new Color(1f, 1f, 1f, 0.98f);
     private static readonly Color TrackColor = new Color(1f, 1f, 1f, 0.16f);
-    private static readonly Color TactilityColor = new Color(1f, 1f, 1f, 0.95f);
 
     private const float SliderWidth = 400f;
     private const float SliderHeight = 22f;
     private const float SliderOffset = SliderWidth * 0.5f + 12f;
     private const float SliderY = 2f;
     private const float TactilityWidth = 600f;
-    private const float TactilityHeight = 5f;
-    private const float TactilityY = -22f;
-    private const float BossTactilityY = -34f;
+    private const float BossTactilityY = -22f;
     private const float BossTactilityHeight = 4f;
 
     private BossHealth health;
     private Slider roseSlider;
     private Slider bluSlider;
     private TextMeshProUGUI nameLabel;
-    private Image tactilityFill;
     private Image bossTactilityFill;
 
     private static readonly Color BossTactilityColor = new Color(0.35f, 0.95f, 1f, 0.95f);
@@ -145,26 +141,6 @@ public class BossHealthUI : MonoBehaviour
 
     private void Update()
     {
-        // The tactility lines are live values, not boss health events.
-        PlayerHealth player = PlayerHealth.Instance;
-        float value = player != null ? Mathf.Clamp01(player.Tactility) : 0f;
-        if (tactilityFill != null)
-        {
-            tactilityFill.fillAmount = value;
-
-            // A full meter pulses cyan-pink so the heal is obvious during a fight.
-            if (value >= 1f)
-            {
-                float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 7.5f);
-                tactilityFill.color = Color.Lerp(TactilityColor,
-                    new Color(0.35f, 0.95f, 1f, 1f), pulse);
-            }
-            else
-            {
-                tactilityFill.color = TactilityColor;
-            }
-        }
-
         // Mecha Love charges his own slower heal meter. It is reset by damage
         // and, when full, restores his HP.
         float bossValue = health != null ? Mathf.Clamp01(health.Tactility) : 0f;
@@ -209,23 +185,7 @@ public class BossHealthUI : MonoBehaviour
         MakeRect(transform, "Divider", new Vector2(0f, SliderY),
             new Vector2(3f, 28f), DividerColor);
 
-        // Player tactility charge as a small line under the HP bars.
-        RectTransform track = RuntimeUI.Rect(transform, "Tactility");
-        RuntimeUI.Place(track, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-            new Vector2(0.5f, 0.5f), new Vector2(0f, TactilityY),
-            new Vector2(TactilityWidth, TactilityHeight));
-        RuntimeUI.AddImage(track, TrackColor);
-
-        RectTransform fillRect = RuntimeUI.Rect(track, "Fill");
-        RuntimeUI.Stretch(fillRect);
-        tactilityFill = RuntimeUI.AddImage(fillRect, TactilityColor);
-        tactilityFill.sprite = WhiteSprite();
-        tactilityFill.type = Image.Type.Filled;
-        tactilityFill.fillMethod = Image.FillMethod.Horizontal;
-        tactilityFill.fillOrigin = 0;
-        tactilityFill.fillAmount = 0f;
-
-        // Mecha Love's own slow heal charge, a second thin line below the player's.
+        // Mecha Love's own slow heal charge, the only tactility line in this HUD.
         RectTransform bossTrack = RuntimeUI.Rect(transform, "BossTactility");
         RuntimeUI.Place(bossTrack, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
             new Vector2(0.5f, 0.5f), new Vector2(0f, BossTactilityY),

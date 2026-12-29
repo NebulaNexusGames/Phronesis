@@ -229,8 +229,9 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     public bool IsWithinReach(Vector3 playerPosition, float reach)
     {
-        if (parryType == global::ParryType.NoParry || reach <= 0f) return false;
-        if (myHealth != null && myHealth.IsDead) return false;
+        if (Friendly || parryType == global::ParryType.NoParry || reach <= 0f) return false;
+        if (myHealth != null && myHealth.IsDead || isCrashed || !parryRegistered ||
+            !IsPlayerTargeted()) return false;
 
         Vector3 delta = transform.position - playerPosition;
         delta.z = 0f;
@@ -267,13 +268,31 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         pauseTimer = Mathf.Max(pauseTimer, 1f);
         isCrashed = true;
         crashSleepTimer = Mathf.Max(crashSleepTimer, 1f);
-        if (body != null)
+        if (body != null && !body.isKinematic)
         {
             body.linearVelocity = Vector3.zero;
             KnockAwayFromTarget(player != null ? player.position : transform.position - Vector3.right,
                 3.2f);
         }
         GameplayFx.PlayAt(transform.position, "ThrowHit", 1f);
+    }
+
+    /// <summary>
+    /// Cancels an accepted parry without dealing the reflected damage. Stop the
+    /// lunge and give the roller a short damage/pause grace period so the next
+    /// physics contact cannot immediately hit the player after a replay/disable.
+    /// </summary>
+    public void CancelPendingParry()
+    {
+        EndParryFeedback();
+        isJumping = false;
+        wasAirborne = false;
+        isAttackJump = false;
+        attackTarget = null;
+        damageTimer = Mathf.Max(damageTimer, damageCooldown);
+        pauseTimer = Mathf.Max(pauseTimer, 0.35f);
+        if (body != null && !body.isKinematic)
+            body.linearVelocity = new Vector3(0f, body.linearVelocity.y, 0f);
     }
 
     /// <summary>
@@ -284,6 +303,9 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     private void UpdateParryFeedback(float dt)
     {
         bool visible = ShouldShowParryStar();
+        // Register only while this roller is actually telegraphing an attack.
+        // A nearby idle/friendly roller must not consume the shield's fresh press.
+        RefreshParryRegistration(visible);
 
         if (visible)
         {
@@ -386,8 +408,30 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
         return transform.position + Vector3.up * 0.75f;
     }
 
+    private void RefreshParryRegistration(bool visible)
+    {
+        if (visible)
+        {
+            // HashSet registration is idempotent. Reassert it while the attack is
+            // visible so a scene-wide ParryRegistry.Clear cannot leave a stale flag.
+            parryRegistered = true;
+            ParryRegistry.Register(this);
+        }
+        else if (parryRegistered)
+        {
+            UnregisterParry();
+        }
+    }
+
+    private void UnregisterParry()
+    {
+        parryRegistered = false;
+        ParryRegistry.Unregister(this);
+    }
+
     private void EndParryFeedback()
     {
+        UnregisterParry();
         PerfectArmed = false;
         perfectStarTimer = 0f;
         perfectGreenSpawned = false;
@@ -413,7 +457,9 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private bool TryPlayerParry(Collider hitCollider, Vector3 contactPoint)
     {
-        if (hitCollider == null) return false;
+        if (hitCollider == null || Friendly || isCrashed ||
+            parryType == global::ParryType.NoParry ||
+            (myHealth != null && myHealth.IsDead)) return false;
         if (hitCollider.GetComponentInParent<PlayerHealth>() == null) return false;
         PlayerShield shield = PlayerShield.Instance;
         return shield != null && shield.TryParry(this, contactPoint, transform.position);
@@ -530,6 +576,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     private float attackParryElapsed;
     private float attackParryFlightTime;
     private Vector3 lastStarPoint;
+    private bool parryRegistered;
 
     private int moveDirection = 1;
 
@@ -910,10 +957,11 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     {
         Registry.Add(this);
         IgnoreCache.Clear();
-        // A nearby roller must arm the shield's fresh-press parry window just
-        // like a parryable projectile does. Contact is still required to parry.
-        ParryRegistry.Register(this);
+        // A nearby attacking roller must arm the shield's fresh-press parry
+        // window just like a parryable projectile does. Contact is still required
+        // to parry; idle rollers stay out of the registry.
         EndParryFeedback();
+        RefreshParryRegistration(ShouldShowParryStar());
         MobHealth.Died += OnMobDied;
         if (myHealth != null) myHealth.Damaged += OnDamaged;
         damageSubscribed = myHealth != null;
@@ -924,7 +972,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     {
         Registry.Remove(this);
         IgnoreCache.Clear();
-        ParryRegistry.Unregister(this);
+        UnregisterParry();
         EndParryFeedback();
         MobHealth.Died -= OnMobDied;
         if (damageSubscribed && myHealth != null) myHealth.Damaged -= OnDamaged;
@@ -1106,6 +1154,10 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void FixedUpdate()
     {
+        // ACE owns transforms and kinematic state during replay. Never drive a
+        // missing or kinematic Rigidbody from the normal AI physics step.
+        if (body == null || body.isKinematic || ReplayManager.IsPlaying) return;
+
         if (Time.unscaledTime >= nextPairRefresh)
         {
             nextPairRefresh = Time.unscaledTime + PairRefreshInterval;
@@ -1255,7 +1307,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
     /// <summary>Never let a jump, flee impulse or collision shove the roller off-course.</summary>
     private void ClampBodyVelocity()
     {
-        if (body == null) return;
+        if (body == null || body.isKinematic) return;
         Vector3 v = body.linearVelocity;
         v.z = 0f;
         v.x = Mathf.Clamp(v.x, -maxHorizontalSpeed, maxHorizontalSpeed);
@@ -1791,6 +1843,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void LaunchJump(float dirX, float targetDist, bool replayForce = false)
     {
+        if (body == null || body.isKinematic) return;
         if (!replayForce &&
             (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.01f)) return;
         float g = Mathf.Abs(Physics.gravity.y * gravityScale);
@@ -1814,6 +1867,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void DodgeHop(float dirX, bool replayForce = false)
     {
+        if (body == null || body.isKinematic) return;
         if (!replayForce &&
             (isJumping || !IsGrounded() || wasAirborne || body.linearVelocity.y > 0.01f)) return;
 
@@ -1840,7 +1894,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void KnockAwayFromTarget(Vector3 targetPosition, float multiplier)
     {
-        if (body == null) return;
+        if (body == null || body.isKinematic) return;
         int away = (int)Mathf.Sign(transform.position.x - targetPosition.x);
         if (away == 0) away = -(int)Mathf.Sign(lastAttackJumpDirection);
         if (away == 0) away = -moveDirection;
@@ -1858,6 +1912,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void BounceAway(Vector3 fromPos, bool replayForce = false, float forcedDirection = 0f)
     {
+        if (body == null || body.isKinematic) return;
         float dirX = Mathf.Abs(forcedDirection) > 0.01f
             ? Mathf.Sign(forcedDirection)
             : (transform.position.x >= fromPos.x ? 1f : -1f);
@@ -1884,7 +1939,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void RetreatAfterPlayerHit(Vector3 victimPosition)
     {
-        if (body == null) return;
+        if (body == null || body.isKinematic) return;
         int away = (int)Mathf.Sign(transform.position.x - victimPosition.x);
         if (away == 0) away = -(int)Mathf.Sign(lastAttackJumpDirection);
         if (away == 0) away = -moveDirection;
@@ -2443,6 +2498,7 @@ public class CrystalRoller : MonoBehaviour, IParryableProjectile
 
     private void AttackJump(Vector3 targetPos, bool replayForce = false)
     {
+        if (body == null || body.isKinematic) return;
         // A small upward velocity is normal when rolling over block edges. The
         // old 0.01 threshold cancelled attack jumps for frames at a time, so
         // the roller kept rolling into the player while its marker was up.

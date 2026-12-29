@@ -45,12 +45,17 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     private float invulnerableUntil;
     private float tactility;
 
+    private static bool GameplaySuspended =>
+        ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+        PlayerShield.WorldFrozen || Time.timeScale <= 0f;
+
     /// <summary>True while the boss is staggered after a successful player parry.</summary>
     public bool IsInvulnerable => Time.time < invulnerableUntil;
 
     /// <summary>Grants the post-parry stun its invulnerability window.</summary>
     public void BeginStun(float duration)
     {
+        if (GameplaySuspended) return;
         invulnerableUntil = Mathf.Max(invulnerableUntil, Time.time + Mathf.Max(0f, duration));
     }
 
@@ -98,6 +103,11 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
         roseHp = Mathf.Clamp(rose, 0, MaxHalfHp);
         FightStarted = fightStarted;
         Defeated = defeated;
+        // A snapshot is a new playback boundary, not a continuation of the
+        // live encounter. Do not carry a stale stagger or parry counter into
+        // the restored health state (or let it suppress the next real parry).
+        invulnerableUntil = 0f;
+        ParriesTaken = 0;
         tactility = 0f;
         Changed?.Invoke(this);
     }
@@ -108,7 +118,7 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     /// </summary>
     private void Update()
     {
-        if (!FightStarted || Defeated) return;
+        if (GameplaySuspended || !FightStarted || Defeated) return;
         if (controller != null && controller.IsStunned) return;
 
         tactility = Mathf.Clamp01(tactility + tactilityFillSpeed * Time.deltaTime);
@@ -121,6 +131,10 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     /// </summary>
     private void UseTactility()
     {
+        // Update normally owns this call, but keep the heal itself guarded so
+        // a direct/replay-driven call cannot consume a full meter while the
+        // world is suspended.
+        if (GameplaySuspended) return;
         tactility = 0f;
 
         bool healed = false;
@@ -148,7 +162,7 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     /// </summary>
     public void RegisterPlayerParry()
     {
-        if (!FightStarted || Defeated || IsInvulnerable) return;
+        if (GameplaySuspended || !FightStarted || Defeated || IsInvulnerable) return;
 
         ParriesTaken++;
         ReplayManager.RecordEvent("BossParried", "Blu=" + bluHp + ";Rose=" + roseHp);
@@ -160,24 +174,15 @@ public class BossHealth : MonoBehaviour, IDamageable, IPoisonImmune
     public void TakeDamage(int amount) => TakeDamage(amount, Vector3.zero);
 
     /// <summary>
-    /// Weapon damage. While Blu has more than one point it absorbs the hit; once
-    /// it is down to its last point the damage passes through to Rose. The last
-    /// point of Blu is never removed: the escape pose depends on it.
+    /// Ordinary weapon contacts only produce feedback. BossController consumes
+    /// those contacts through its parry/deflect routing; this method must never
+    /// bypass that rule and remove health directly. RegisterPlayerParry is the
+    /// sole gameplay entry point that applies boss damage.
     /// </summary>
     public void TakeDamage(int amount, Vector3 hitDirection)
     {
         if (amount <= 0 || !FightStarted || Defeated) return;
-
-        // The stagger after a parry is a short breather: the boss is invulnerable
-        // for its whole length, so hits during it only spark off the armour.
-        if (IsInvulnerable)
-        {
-            if (controller != null) controller.PlayWeaponHit(hitDirection);
-            return;
-        }
-
         if (controller != null) controller.PlayWeaponHit(hitDirection);
-        ApplyHits(amount);
     }
 
     private void ApplyHits(int amount)

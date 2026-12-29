@@ -46,10 +46,17 @@ public sealed class PhotoMode : MonoBehaviour
 
     private bool scenePaused = true;
     private bool uiVisible = true;
+    // The pause menu's saved gameplay clock. Photo mode may unpause for camera
+    // movement, but it must not replace a custom or deliberately zero scale.
+    private float gameplayTimeScale = 1f;
     private float yaw;
     private float pitch;
 
     public bool Active => active;
+
+    private static bool ReplayOwnsFlow =>
+        ReplayManager.IsPlaying || ACEReplayIntegration.IsPlaying ||
+        ACEReplayIntegration.BlocksPauseMenu;
 
     private void Awake()
     {
@@ -61,9 +68,10 @@ public sealed class PhotoMode : MonoBehaviour
         if (active) RestoreWorld();
     }
 
-    public void Begin(PauseMenu menu)
+    public void Begin(PauseMenu menu, float savedGameplayTimeScale)
     {
         owner = menu;
+        gameplayTimeScale = savedGameplayTimeScale;
         if (!created) BuildOverlay();
         created = true;
 
@@ -93,7 +101,7 @@ public sealed class PhotoMode : MonoBehaviour
 
     private void Update()
     {
-        if (!active) return;
+        if (!active || ReplayOwnsFlow) return;
 
         HandleKeys();
         if (!active) return;
@@ -116,7 +124,7 @@ public sealed class PhotoMode : MonoBehaviour
             scenePaused = !scenePaused;
             // A suspended parry still owns a zero time scale; do not let the
             // photo-mode toggle run the world behind its frozen animation.
-            Time.timeScale = (scenePaused || PlayerShield.WorldFrozen) ? 0f : 1f;
+            Time.timeScale = (scenePaused || PlayerShield.WorldFrozen) ? 0f : gameplayTimeScale;
         }
 
         bool toggleUi = PressedKey(KeyCode.C);
@@ -320,7 +328,10 @@ public sealed class PhotoMode : MonoBehaviour
 
     private void Exit()
     {
-        if (!active) return;
+        // ACE may be loading or playing over a saved photo-mode state. Leave
+        // that state intact until playback releases it; HudPresence hides the
+        // photo UI for the duration of the replay.
+        if (!active || ReplayOwnsFlow) return;
         active = false;
         enabled = false;
 
@@ -334,6 +345,7 @@ public sealed class PhotoMode : MonoBehaviour
         GameFlow.PhotoMode = false;
 
         if (owner != null) owner.OnPhotoModeExited();
+        else PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
     }
 
     /// <summary>

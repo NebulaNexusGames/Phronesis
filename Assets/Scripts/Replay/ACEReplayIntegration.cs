@@ -968,11 +968,13 @@ public sealed class ACEReplayIntegration : MonoBehaviour
     private static void ResetFlowForScene(Scene scene)
     {
         string sceneName = scene.IsValid() ? scene.name : string.Empty;
+        bool preserveGameplayClock = PlayerShield.WorldFrozen || PlayerShield.IsParrying ||
+                                     DeathRunMode.Active;
         GameFlow.Paused = false;
         GameFlow.PhotoMode = false;
         GameFlow.InputBlocked = sceneName == "Menu" || sceneName == "AlphaIntro" ||
                                 sceneName == "AlphaEnd";
-        Time.timeScale = 1f;
+        if (!preserveGameplayClock) Time.timeScale = 1f;
     }
 
     private static void ResetFlowForActiveScene()
@@ -1169,6 +1171,11 @@ public sealed class ACEReplayIntegration : MonoBehaviour
         GameFlow.InputBlocked = savedInputBlocked;
         GameFlow.PhotoMode = savedPhotoMode;
         Time.timeScale = savedTimeScale;
+        // ACE may have captured a parry's zero clock before the shield was
+        // disabled. Once replay and any saved menu/photo state are released,
+        // let the shield's deferred pre-parry value take precedence.
+        if (!GameFlow.Paused && !GameFlow.PhotoMode)
+            PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
     }
 
     private void RegisterSceneActors(Scene scene)

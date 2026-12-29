@@ -127,6 +127,10 @@ public sealed class PauseMenu : MonoBehaviour
     /// <summary>True while the pause/settings UI is on screen.</summary>
     public bool IsOpen => state != MenuState.Closed;
 
+    private static bool ReplayOwnsFlow =>
+        ReplayManager.IsPlaying || ACEReplayIntegration.IsPlaying ||
+        ACEReplayIntegration.BlocksPauseMenu;
+
     /// <summary>True while the external (main-menu) settings close animation runs.</summary>
     public bool ClosingExternalSettings => closingExternalSettings;
 
@@ -279,7 +283,9 @@ public sealed class PauseMenu : MonoBehaviour
 
         CheatMenu.CloseIfOpen();
 
-        previousTimeScale = Time.timeScale > 0.0001f ? Time.timeScale : 1f;
+        // Preserve the exact gameplay clock, including a deliberate zero scale
+        // owned by another system. Coercing it to 1 changes that state on Resume.
+        previousTimeScale = Time.timeScale;
         Time.timeScale = 0f;
         GameAudio.SetPitchMultiplier(1f);
 
@@ -318,7 +324,7 @@ public sealed class PauseMenu : MonoBehaviour
 
     private void Resume()
     {
-        if (state == MenuState.Closed) return;
+        if (state == MenuState.Closed || ReplayOwnsFlow) return;
 
         state = MenuState.Closed;
         capturing = false;
@@ -339,9 +345,12 @@ public sealed class PauseMenu : MonoBehaviour
         GameFlow.InputBlocked = false;
 
         // A parry still owns the freeze: keep time stopped and let the parry
-        // restart the world when its (suspended) sequence finishes.
-        if (!PlayerShield.WorldFrozen)
-            Time.timeScale = previousTimeScale > 0.0001f ? previousTimeScale : 1f;
+        // restart the world when its (suspended) sequence finishes. If the
+        // shield was disabled during the interruption, its deferred value is
+        // the one that must win over the pause menu's saved zero scale.
+        bool deferredRestored = PlayerShield.RestoreDeferredGameplayTimeAfterFlow();
+        if (!deferredRestored && !PlayerShield.WorldFrozen)
+            Time.timeScale = previousTimeScale;
         GameAudio.SetPitchMultiplier(1f);
         GameAudio.SetMuffled(false);
         ClearBackdrop();
@@ -545,12 +554,13 @@ public sealed class PauseMenu : MonoBehaviour
             photoMode = gameObject.GetComponent<PhotoMode>();
             if (photoMode == null) photoMode = gameObject.AddComponent<PhotoMode>();
         }
-        photoMode.Begin(this);
+        photoMode.Begin(this, previousTimeScale);
     }
 
     /// <summary>Called by <see cref="PhotoMode"/> when the user leaves photo mode.</summary>
     internal void OnPhotoModeExited()
     {
+        if (ReplayOwnsFlow) return;
         // The Escape that closed photo mode must not immediately resume the
         // pause menu when this Update runs later in the same frame.
         suppressEscapeFrame = Time.frameCount;
@@ -578,6 +588,10 @@ public sealed class PauseMenu : MonoBehaviour
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         if (mode == LoadSceneMode.Additive) return;
+        // Do not let the generic scene reset erase a clock owned by a live
+        // parry/death transition. ACE has its own scene-handle-aware restore.
+        bool preserveGameplayClock = PlayerShield.WorldFrozen || PlayerShield.IsParrying ||
+                                     DeathRunMode.Active;
         if (photoMode != null && photoMode.Active) photoMode.AbortFromSceneLoad();
         state = MenuState.Closed;
         capturing = false;
@@ -613,7 +627,7 @@ public sealed class PauseMenu : MonoBehaviour
             GameFlow.PhotoMode = false;
             GameFlow.InputBlocked = scene.name == "Menu" || scene.name == "AlphaIntro" ||
                                     scene.name == "AlphaEnd";
-            Time.timeScale = 1f;
+            if (!preserveGameplayClock) Time.timeScale = 1f;
         }
         GameAudio.ResetForSceneLoad();
         GameAudio.SetMuffled(false);

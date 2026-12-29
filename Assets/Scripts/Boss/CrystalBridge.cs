@@ -27,12 +27,15 @@ public class CrystalBridge : MonoBehaviour
     [SerializeField] private string breakSound = "AcidGlass";
 
     private bool collapsed;
+    private Coroutine collapseRoutine;
+    private Vector3 visualHome;
 
     public bool Collapsed => collapsed;
 
     private void Awake()
     {
         AutoBind();
+        if (visualRoot != null) visualHome = visualRoot.localPosition;
         FreezeChunks();
     }
 
@@ -133,6 +136,7 @@ public class CrystalBridge : MonoBehaviour
     public void Collapse()
     {
         if (collapsed) return;
+        if (visualRoot != null) visualHome = visualRoot.localPosition;
         collapsed = true;
 
         // The walk surface goes away immediately: the player falls if they are
@@ -143,17 +147,64 @@ public class CrystalBridge : MonoBehaviour
         GameSfx.PlayAt(transform.position, breakSound, 0.85f);
 
         if (visualRoot == null)
+        {
+            collapseRoutine = null;
             return;
+        }
 
         if (visualRoot.childCount > 0)
-            StartCoroutine(CollapseRoutine());
+            collapseRoutine = StartCoroutine(CollapseRoutine());
         else
+        {
+            collapseRoutine = null;
             visualRoot.gameObject.SetActive(false);
+        }
+    }
+
+    /// <summary>
+    /// Restores the final collapsed/intact state from a save without running the
+    /// collapse coroutine, spawning debris, or playing the break sound.
+    /// </summary>
+    public void RestoreCollapsed(bool value)
+    {
+        AutoBind();
+        if (collapseRoutine != null)
+        {
+            StopCoroutine(collapseRoutine);
+            collapseRoutine = null;
+        }
+        collapsed = value;
+
+        if (walkCollider != null) walkCollider.enabled = !collapsed;
+        if (triggerCollider != null) triggerCollider.enabled = !collapsed;
+        if (visualRoot != null)
+        {
+            visualRoot.localPosition = visualHome;
+            visualRoot.gameObject.SetActive(!collapsed);
+        }
+
+        if (!collapsed) FreezeChunks();
+    }
+
+    private void OnDisable()
+    {
+        if (collapseRoutine == null) return;
+        StopCoroutine(collapseRoutine);
+        collapseRoutine = null;
+
+        // Do not leave the root between two animation frames when ACE or a
+        // scene transition disables this component. Collapsed is already true,
+        // so the consistent final presentation is an inactive visual root.
+        if (visualRoot != null)
+        {
+            visualRoot.localPosition = visualHome;
+            visualRoot.gameObject.SetActive(!collapsed);
+        }
     }
 
     private IEnumerator CollapseRoutine()
     {
-        Vector3 home = visualRoot.localPosition;
+        Vector3 home = visualHome;
         float t = 0f;
         while (t < shakeDuration)
         {
@@ -192,5 +243,6 @@ public class CrystalBridge : MonoBehaviour
         }
 
         visualRoot.gameObject.SetActive(false);
+        collapseRoutine = null;
     }
 }

@@ -4,8 +4,9 @@ using UnityEngine;
 /// <summary>
 /// Sword shockwave. It travels in the direction of the swing, damages what it
 /// overlaps, and is stopped only by solid scenery. The player's sword waves are
-/// harmless to the player and cannot be parried; the boss's sword waves are
-/// hostile and parryable, so the same visual is reused for both.
+/// harmless to the player and cannot be parried by the player shield; Mecha Love
+/// can still parry them as melee attacks. The boss's sword waves are hostile and
+/// parryable, so the same visual is reused for both.
 /// </summary>
 [DisallowMultipleComponent]
 public class Shockwave : ParryableProjectile
@@ -32,6 +33,7 @@ public class Shockwave : ParryableProjectile
     // Hostile waves hurt the player and can be parried back at their owner.
     private bool hostileToPlayer;
     private bool parryPending;
+    private bool contactConsumed;
 
     public void Initialize(GameObject ownerObject, Vector3 travelDirection, int hitDamage,
         float delayBeforeTravel = 0f, bool hostile = false, ParryType parry = ParryType.NoParry)
@@ -47,6 +49,7 @@ public class Shockwave : ParryableProjectile
         travelling = startDelay <= 0f;
         hostileToPlayer = hostile;
         parryPending = false;
+        contactConsumed = false;
         parryType = parry;
         damaged.Clear();
         planeZ = transform.position.z;
@@ -71,21 +74,22 @@ public class Shockwave : ParryableProjectile
         }
         visual.Initialize(direction, Color.white, startDelay);
 
-        if (parryType != ParryType.NoParry)
-        {
-            Vector3 memorized = transform.position + direction * 6f;
-            BeginParry(ownerObject != null ? ownerObject.transform : null, memorized);
-        }
+        // Keep the thrower even for a NoParry player wave. The player shield
+        // still rejects NoParry, but Mecha Love needs the source to recognise
+        // his own wave and to counter a player's melee wave correctly.
+        Vector3 memorized = transform.position + direction * 6f;
+        BeginParry(ownerObject != null ? ownerObject.transform : null, memorized);
     }
 
     private void Update()
     {
+        // While the player's parry freeze is running, wait for ApplyParry to
+        // reverse the wave instead of touching the player again or ticking its
+        // perfect-window timer.
+        if (parryPending || GameplaySuspended) return;
+
         float dt = Time.deltaTime;
         TickParry(dt);
-
-        // While the player's parry freeze is running, wait for ApplyParry to
-        // reverse the wave instead of touching the player again.
-        if (parryPending) return;
 
         if (!travelling)
         {
@@ -101,27 +105,77 @@ public class Shockwave : ParryableProjectile
 
         age += dt;
 
+        if (IsParried)
+        {
+            // The boss can move during the parry recovery. Keep the reflected
+            // wave homing to its actual source instead of using a stale vector.
+            Vector3 home = DirectionToSource(-direction);
+            home.z = 0f;
+            if (home.sqrMagnitude > 0.0001f)
+                direction = Vector3.Lerp(direction, home, dt * 8f).normalized;
+            direction.z = 0f;
+        }
+
         Vector3 pos = transform.position + direction * speed * dt;
         pos.z = planeZ;
         transform.position = pos;
 
+        // A consumed overlap list is frame-local. In particular, a reflected
+        // wave must be able to process its source on a later frame.
+        if (GameplaySuspended) return;
+        contactConsumed = false;
         int hitCount = DamageQueryFilter.OverlapSideView(pos,
             new Vector3(radius, verticalRadius, 0f), ref overlapBuffer);
         for (int i = 0; i < hitCount; i++)
         {
+            if (contactConsumed) return;
             Collider hit = overlapBuffer[i];
             if (DamageQueryFilter.IsIgnored(hit)) continue;
             if (owner != null && (hit.gameObject == owner || hit.transform.IsChildOf(owner.transform))) continue;
 
+            // A player's sword wave is a melee attack too. Love catches it
+            // before BossHealth can take damage; the counter is exactly one HP.
+            if (!IsParried && !hostileToPlayer)
+            {
+                BossController incomingBoss = hit.GetComponentInParent<BossController>();
+                if (incomingBoss != null && incomingBoss.transform != Source)
+                {
+                    // A player sword wave is a melee attack too. Love parries it
+                    // before BossHealth can take ordinary weapon damage; if he is
+                    // unable to parry right now, the wave is still consumed.
+                    incomingBoss.TryParryMelee();
+                    contactConsumed = true;
+                    ReleaseVisual();
+                    Destroy(gameObject);
+                    return;
+                }
+            }
+
             DamageQueryFilter.GetBehaviours(hit, behaviours);
 
-            // The player parried this wave: it now flies back at its owner and
-            // bursts on the first damageable it meets there.
+            // A reflected wave damages its original thrower only on contact.
             if (IsParried)
             {
+                if (IsSourceCollider(hit))
+                {
+                    contactConsumed = true;
+                    BossController sourceBoss = !ParriedByBoss
+                        ? hit.GetComponentInParent<BossController>()
+                        : null;
+                    if (sourceBoss != null && sourceBoss.transform == Source)
+                        sourceBoss.OnReflectedProjectileHit(this);
+                    else
+                        ApplyDamage(behaviours);
+                    ReleaseVisual();
+                    Destroy(gameObject);
+                    return;
+                }
+
+                if (ParriedByBoss && hit.GetComponentInParent<BossController>() != null) continue;
                 if (IsPlayer(behaviours)) continue;
                 if (IsMob(behaviours))
                 {
+                    contactConsumed = true;
                     if (damaged.Add(hit.gameObject)) ApplyDamage(behaviours);
                     ReleaseVisual();
                     Destroy(gameObject);
@@ -213,6 +267,23 @@ public class Shockwave : ParryableProjectile
                 return;
             }
         }
+        for (int i = 0; i < behaviours.Count; i++)
+        {
+            if (behaviours[i] is PlayerHealth player)
+            {
+                Vector3 source = owner != null ? owner.transform.position : transform.position - direction;
+                player.TakeDamage(damage, source);
+                return;
+            }
+        }
+    }
+
+    private bool IsSourceCollider(Collider other)
+    {
+        Transform shooter = Source;
+        if (shooter == null || other == null) return false;
+        return other.gameObject == shooter.gameObject || other.transform.IsChildOf(shooter) ||
+               shooter.IsChildOf(other.transform);
     }
 
     private static bool IsMob(List<MonoBehaviour> behaviours)
@@ -231,11 +302,19 @@ public class Shockwave : ParryableProjectile
 
     /// <summary>
     /// A parried boss wave belongs to the player now: it reverses and flies back
-    /// to the boss. The actual boss damage/stun is counted by the Parried event.
+    /// to the boss. Boss damage/stun is applied only by the contact callback.
     /// </summary>
+    protected override void OnParryCancelled()
+    {
+        parryPending = false;
+        contactConsumed = false;
+    }
+
     protected override void OnParry(bool perfect)
     {
         parryPending = false;
+        contactConsumed = false;
+        age = 0f;
         hostileToPlayer = false;
         owner = null;
         direction = DirectionToSource(-direction);

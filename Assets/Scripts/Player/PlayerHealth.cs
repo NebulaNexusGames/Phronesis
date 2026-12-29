@@ -97,7 +97,8 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
     public void TakeDamageCharacter(CharacterBody body, int amount, Vector3 sourcePosition)
     {
-        if (ReplayManager.IsPlaying || body == null || amount <= 0 || healing || DeathRunMode.Active)
+        if (ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+            PlayerShield.WorldFrozen || body == null || amount <= 0 || healing || DeathRunMode.Active)
             return;
         if (merge == null) return;
         if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(sourcePosition)) return;
@@ -385,13 +386,22 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
     public void TakeDamage(int amount) => TakeDamage(amount, Vector3.zero);
 
     /// <summary>
-    /// Any damage aimed at the player is exactly one HP. A raised, held shield
-    /// absorbs ALL of it; a fresh press additionally parries parryable attacks
-    /// through PlayerShield.TryParry before damage reaches here.
+    /// Ordinary damage aimed at the player is exactly one HP. A raised, held
+    /// shield absorbs ALL of it; a fresh press additionally parries parryable
+    /// attacks through PlayerShield.TryParry before damage reaches here.
     /// </summary>
-    public void TakeDamage(int amount, Vector3 sourcePosition)
+    public void TakeDamage(int amount, Vector3 sourcePosition) =>
+        TakeDamage(amount, sourcePosition, false);
+
+    /// <summary>
+    /// Boss hammer attacks can request their accumulated damage explicitly.
+    /// The default path remains one HP; the optional path spends the requested
+    /// number of points across the still-living halves.
+    /// </summary>
+    public void TakeDamage(int amount, Vector3 sourcePosition, bool applyAmount)
     {
-        if (ReplayManager.IsPlaying || GameFlow.PhotoMode) return;
+        if (ReplayManager.IsPlaying || GameFlow.Paused || GameFlow.PhotoMode ||
+            PlayerShield.WorldFrozen) return;
         if (DeathRunMode.Active) return;
         if (amount <= 0 || shieldTimer > 0f || healing || BothDead) return;
         if (PlayerShield.Instance != null &&
@@ -400,7 +410,11 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
 
         bool bluWasAlive = bluHp > 0;
         bool roseWasAlive = roseHp > 0;
-        if (!ApplyOneDamage(out Half damagedHalf)) return;
+        Half damagedHalf = Half.None;
+        bool damaged = applyAmount
+            ? ApplyDamagePoints(amount, out damagedHalf)
+            : ApplyOneDamage(out damagedHalf);
+        if (!damaged) return;
 
         UpdateUI();
         PlayHurtFeedback(damagedHalf);
@@ -540,6 +554,20 @@ public class PlayerHealth : MonoBehaviour, IInteractionPromptSource
         roseHp = maxHp;
         if (deathScreen != null) deathScreen.SetActive(false);
         UpdateUI();
+    }
+
+    /// <summary>Spends multiple points without ever exceeding the living HP pools.</summary>
+    private bool ApplyDamagePoints(int amount, out Half damagedHalf)
+    {
+        damagedHalf = Half.None;
+        bool damaged = false;
+        for (int i = 0; i < amount; i++)
+        {
+            if (!ApplyOneDamage(out Half hitHalf)) break;
+            damagedHalf = hitHalf;
+            damaged = true;
+        }
+        return damaged;
     }
 
     /// <summary>

@@ -48,6 +48,7 @@ public class WeaponProjectile : ParryableProjectile
     private TrailEmitter flightTrail;
     private float parrySpeed;
     private bool parryPending;
+    private bool contactConsumed;
 
     // One actor can own several colliders (body + mouth trigger). Keying the
     // cooldown by collider let a single scythe pass apply its damage twice in
@@ -77,6 +78,7 @@ public class WeaponProjectile : ParryableProjectile
     private static void ResetStatics()
     {
         ActiveProjectiles.Clear();
+        activeScythes = 0;
     }
 
     private void RegisterActive()
@@ -123,7 +125,8 @@ public class WeaponProjectile : ParryableProjectile
     }
 
     public void Initialize(Vector3 initialVelocity, GameObject ownerObject, WeaponDefinition def,
-        ParryType mode = ParryType.NoParry, Vector3 memorizedTarget = default)
+        ParryType mode = ParryType.NoParry, Vector3 memorizedTarget = default,
+        bool forceReturn = false)
     {
         velocity = initialVelocity;
         velocity.z = 0f;
@@ -142,7 +145,9 @@ public class WeaponProjectile : ParryableProjectile
         boomerangDistance = def != null && def.boomerangDistance > 0f ? def.boomerangDistance : initialSpeed * 1.2f;
         // The scythe is still a boomerang; it only returns after it has covered the
         // configured (increased) distance, not immediately after a mob hit.
-        allowReturn = def != null && def.returnToOwner;
+        allowReturn = forceReturn || (def != null && def.returnToOwner);
+        parryPending = false;
+        contactConsumed = false;
         acidCloudPrefab = def != null ? def.acidCloudPrefab : null;
         acidCloudCount = def != null ? Mathf.Max(1, def.acidCloudCount) : 18;
         ApplyFlightOrientation();
@@ -186,6 +191,8 @@ public class WeaponProjectile : ParryableProjectile
         arcGravity = gravity;
         boomerangDistance = initialSpeed * 1.2f;
         allowReturn = returns;
+        parryPending = false;
+        contactConsumed = false;
         acidCloudPrefab = null;
         ApplyFlightOrientation();
         DisableTriggerContact();
@@ -265,6 +272,10 @@ public class WeaponProjectile : ParryableProjectile
 
     private void Update()
     {
+        // PlayerShield applies the reflection only after its freeze. Keep the
+        // weapon completely stationary and do not age or expire it meanwhile.
+        if (parryPending || GameplaySuspended) return;
+
         float dt = Time.deltaTime;
         age += dt;
         TickParry(dt);
@@ -308,48 +319,96 @@ public class WeaponProjectile : ParryableProjectile
         // queries so the pending reflection cannot immediately hit the player again.
         if (!parryPending) CheckContacts();
 
-        if (age > lifetime) Destroy(gameObject);
+        // A parry near the end of lifetime still has to survive the freeze so
+        // the reflected weapon can reach its original thrower.
+        if (age > lifetime && !parryPending) Destroy(gameObject);
     }
 
     private void CheckContacts()
     {
+        if (GameplaySuspended) return;
         // Trigger colliders are queried too, but only damageable ones are accepted.
         // This keeps the weapon from reacting to dialogue/vision zones while still
         // letting it hit targets whose hitbox is authored as a trigger.
+        // contactConsumed stops the remaining overlaps in this frame only. A
+        // boss-parried weapon must survive to hit its original thrower later.
+        contactConsumed = false;
         int overlapCount = DamageQueryFilter.OverlapSideView(transform.position, hitRadius, ref overlapBuffer);
         for (int i = 0; i < overlapCount; i++)
         {
             // The projectile may have been destroyed by an earlier overlap.
-            if (this == null) return;
+            if (this == null || contactConsumed) return;
             HandleContact(overlapBuffer[i]);
         }
     }
 
     private void HandleContact(Collider other)
     {
-        if (parryPending || DamageQueryFilter.IsIgnored(other)) return;
+        if (parryPending || GameplaySuspended || contactConsumed || DamageQueryFilter.IsIgnored(other)) return;
 
-        // Once reflected, the projectile is on the player's side. It must pass by
-        // Love and keep flying to the original shooter instead of hitting again.
+        // Mecha Love can catch a live player weapon before it reaches BossHealth.
+        // This is deliberately before the ordinary damage/contact routing.
+        if (!IsParried)
+        {
+            BossController incomingBoss = other.GetComponentInParent<BossController>();
+            if (incomingBoss != null && incomingBoss.transform != Source)
+            {
+                if (incomingBoss.TryParryProjectile(this))
+                {
+                    contactConsumed = true;
+                    return;
+                }
+
+                // Mecha Love deflects player weapons rather than taking ordinary
+                // weapon damage. If he is currently unable to parry (for example
+                // while stunned), consume this contact without damaging him.
+                contactConsumed = true;
+                return;
+            }
+        }
+
+        // An unparried returning scythe is caught by its owner instead of being
+        // ignored forever by the normal owner filter.
+        if (!IsParried && owner != null &&
+            (other.gameObject == owner || other.transform.IsChildOf(owner.transform)))
+        {
+            if (returning)
+            {
+                contactConsumed = true;
+                Destroy(gameObject);
+            }
+            return;
+        }
+
         bool behavioursReady = false;
         if (IsParried)
         {
             DamageQueryFilter.GetBehaviours(other, behaviours);
             behavioursReady = true;
+
+            // The original thrower is the valid target of a reflection. For a
+            // player-parried boss shot this is the contact that damages/stuns the
+            // boss; for a boss-parried player shot it is the player/thrower.
+            if (IsSourceCollider(other))
+            {
+                contactConsumed = true;
+                BossController sourceBoss = !ParriedByBoss
+                    ? other.GetComponentInParent<BossController>()
+                    : null;
+                if (sourceBoss != null && sourceBoss.transform == Source)
+                    sourceBoss.OnReflectedProjectileHit(this);
+                else
+                    ApplyDamage(behaviours, damage, velocity.normalized);
+                Destroy(gameObject);
+                return;
+            }
+
+            // Never let a boss-parried weapon damage the boss that caught it.
+            if (ParriedByBoss && other.GetComponentInParent<BossController>() != null) return;
+
+            // Once reflected, it passes through the player unless that player is
+            // the original thrower handled above.
             if (IsPlayerBehaviours(behaviours)) return;
-        }
-
-        if (!IsParried && owner != null &&
-            (other.gameObject == owner || other.transform.IsChildOf(owner.transform))) return;
-
-        // A reflected shot that reaches its original shooter deals its multiplied
-        // damage and disappears. It must not bounce, boomerang or keep flying like
-        // an ordinary player weapon.
-        if (IsParried && IsSourceCollider(other))
-        {
-            ApplyDamage(behaviours, damage, velocity.normalized);
-            Destroy(gameObject);
-            return;
         }
 
         GameObject hitActor = other.transform.root != null ? other.transform.root.gameObject : other.gameObject;
@@ -370,14 +429,17 @@ public class WeaponProjectile : ParryableProjectile
                 hasMobOrDamageable = true;
         }
 
-        if (contactPlayer != null && parryType != ParryType.NoParry)
+        if (contactPlayer != null)
         {
             Vector3 source = owner != null ? owner.transform.position
                 : transform.position - velocity.normalized;
-            if (PlayerShield.Instance != null &&
+            // NoParry disables only the fresh-press parry. A held shield still
+            // absorbs the hit, and an unguarded NoParry shot still damages Love.
+            if (parryType != ParryType.NoParry && PlayerShield.Instance != null &&
                 PlayerShield.Instance.TryParry(this, transform.position, source))
             {
                 parryPending = true;
+                contactConsumed = true;
                 return;
             }
 
@@ -385,15 +447,20 @@ public class WeaponProjectile : ParryableProjectile
             // destroys this shot. It must never bounce it back or count as parry.
             if (PlayerShield.Instance != null && PlayerShield.Instance.BlocksFrontal(source))
             {
+                contactConsumed = true;
                 Destroy(gameObject);
                 return;
             }
         }
 
-        bool damageable = hasMobOrDamageable ||
-                          (contactPlayer != null && parryType != ParryType.NoParry);
+        bool damageable = hasMobOrDamageable || contactPlayer != null;
         // Non-damageable triggers are ignored; damageable trigger hitboxes count as hits.
         if (other.isTrigger && !damageable) return;
+
+        // Unity defers Destroy to the end of the frame. Consume the rest of this
+        // overlap list explicitly so one solid/damageable contact cannot damage
+        // several actors in the same frame. The next CheckContacts call resets it.
+        contactConsumed = true;
         lastHitTimes[hitActor] = Time.time;
 
         // Solid scenery/walls get a collision sound. Damageable targets keep their
@@ -598,7 +665,7 @@ public class WeaponProjectile : ParryableProjectile
         }
         for (int i = 0; i < targetBehaviours.Count; i++)
         {
-            if (targetBehaviours[i] is PlayerHealth player && parryType != ParryType.NoParry)
+            if (targetBehaviours[i] is PlayerHealth player)
             {
                 Vector3 source = owner != null ? owner.transform.position
                     : transform.position - direction;
@@ -609,9 +676,17 @@ public class WeaponProjectile : ParryableProjectile
         return false;
     }
 
+    protected override void OnParryCancelled()
+    {
+        parryPending = false;
+        contactConsumed = false;
+    }
+
     protected override void OnParry(bool perfect)
     {
         parryPending = false;
+        contactConsumed = false;
+        age = 0f;
         damage = Mathf.Max(1, Mathf.RoundToInt(damage * ParryDamageMultiplier(perfect)));
         parrySpeed = Mathf.Max(5f, velocity.magnitude * ParrySpeedMultiplier(perfect));
         velocity = DirectionToSource(-velocity.normalized) * parrySpeed;
@@ -654,7 +729,8 @@ public class WeaponProjectile : ParryableProjectile
     {
         Transform shooter = Source;
         if (shooter == null || other == null) return false;
-        return other.gameObject == shooter.gameObject || other.transform.IsChildOf(shooter);
+        return other.gameObject == shooter.gameObject || other.transform.IsChildOf(shooter) ||
+               shooter.IsChildOf(other.transform);
     }
 
     protected override void OnDisable()

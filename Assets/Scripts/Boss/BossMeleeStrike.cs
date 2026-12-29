@@ -20,6 +20,10 @@ public class BossMeleeStrike : ParryableProjectile
     private bool finished;
     private float windupTimer;
     private bool launched;
+    private bool applyAmount;
+    private bool homing;
+    private Vector3 homingTarget;
+    private CharacterBody homingBody;
     private Collider[] overlapBuffer;
     private readonly List<MonoBehaviour> behaviours = new List<MonoBehaviour>(16);
 
@@ -30,7 +34,8 @@ public class BossMeleeStrike : ParryableProjectile
     /// </summary>
     public void Initialize(Vector3 direction, GameObject ownerObject, int hitDamage,
         float life, float speed, ParryType mode, Vector3 memorizedTarget,
-        float windupTime = 0.26f)
+        float windupTime = 0.26f, bool applyDamageAmount = false, bool homeToTarget = false,
+        CharacterBody targetBody = null)
     {
         direction.z = 0f;
         if (direction.sqrMagnitude < 0.0001f) direction = Vector3.right;
@@ -45,6 +50,10 @@ public class BossMeleeStrike : ParryableProjectile
         finished = false;
         windupTimer = Mathf.Max(0f, windupTime);
         launched = windupTimer <= 0f;
+        applyAmount = applyDamageAmount;
+        homing = homeToTarget;
+        homingTarget = memorizedTarget;
+        homingBody = homeToTarget ? targetBody : null;
 
         planeZ = ownerObject != null ? ownerObject.transform.position.z : transform.position.z;
         transform.position = new Vector3(transform.position.x, transform.position.y, planeZ);
@@ -58,7 +67,7 @@ public class BossMeleeStrike : ParryableProjectile
 
     private void Update()
     {
-        if (finished) return;
+        if (finished || GameplaySuspended) return;
 
         float dt = Time.deltaTime;
         TickParry(dt);
@@ -74,6 +83,23 @@ public class BossMeleeStrike : ParryableProjectile
 
         age += dt;
 
+        // Knife and hammer track the live player body (with the predicted point
+        // as fallback), so a jumping or moving target is not missed on a fixed line.
+        if (homing && !IsParried)
+        {
+            Vector3 target = homingBody != null
+                ? homingBody.Position + Vector3.up * 0.8f
+                : homingTarget;
+            Vector3 toTarget = target - transform.position;
+            toTarget.z = 0f;
+            if (toTarget.sqrMagnitude > 0.001f)
+            {
+                Vector3 desired = toTarget.normalized * parrySpeed;
+                velocity = Vector3.Lerp(velocity, desired, dt * 12f);
+                velocity.z = 0f;
+            }
+        }
+
         if (IsParried && owner == null && parrySpeed > 0f)
         {
             Vector3 back = DirectionToSource(-velocity.normalized);
@@ -86,18 +112,19 @@ public class BossMeleeStrike : ParryableProjectile
         transform.position = pos;
 
         CheckContact();
+        if (finished) return;
 
         if (age >= lifetime)
         {
-            // A reflected arc has already done its job (the boss parry counter
-            // is read by BossController), so it can simply disappear on timeout.
+            // A reflected arc expires without contact, so it cannot count as a
+            // boss parry; only an actual hit reaches BossController.
             Finish();
         }
     }
 
     private void CheckContact()
     {
-        if (finished) return;
+        if (finished || GameplaySuspended) return;
 
         int hitCount = DamageQueryFilter.OverlapBoxNonAlloc(transform.position,
             new Vector3(0.75f, 1.5f, 2.5f), Quaternion.identity, ~0,
@@ -135,6 +162,19 @@ public class BossMeleeStrike : ParryableProjectile
                     return;
                 }
 
+                if (IsParried && behaviours[b] is BossHealth bossHealth)
+                {
+                    BossController boss = bossHealth.GetComponentInParent<BossController>();
+                    if (boss != null && !ParriedByBoss && Source == boss.transform)
+                    {
+                        boss.OnReflectedProjectileHit(this);
+                        Finish();
+                        return;
+                    }
+                    // A boss-parried melee attack must never hurt its parrier.
+                    if (ParriedByBoss) continue;
+                }
+
                 // Once reflected, the arc is the player's attack. Let it be
                 // consumed by whatever damageable it reaches (the boss).
                 if (IsParried && behaviours[b] is IDamageable damageable)
@@ -167,18 +207,27 @@ public class BossMeleeStrike : ParryableProjectile
         }
 
         DeathLog.SetPendingCause(DeathLog.MechaLove);
-        player.TakeDamage(damage, source);
+        player.TakeDamage(damage, source, applyAmount);
         Finish();
+    }
+
+    protected override void OnParryCancelled()
+    {
+        // The accepted parry was interrupted before it could reflect the arc.
+        // Resume the original attack instead of leaving it permanently finished.
+        finished = false;
     }
 
     protected override void OnParry(bool perfect)
     {
         finished = false;
+        age = 0f;
         damage = Mathf.Max(1, Mathf.RoundToInt(damage * ParryDamageMultiplier(perfect)));
         parrySpeed = Mathf.Max(6f, velocity.magnitude * ParrySpeedMultiplier(perfect));
         velocity = DirectionToSource(-velocity.normalized) * parrySpeed;
         velocity.z = 0f;
         owner = null;
+        homing = false;
     }
 
     private void Finish()
