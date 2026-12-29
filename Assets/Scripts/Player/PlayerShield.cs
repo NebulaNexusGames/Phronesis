@@ -81,9 +81,9 @@ public class PlayerShield : MonoBehaviour
     {
         get
         {
-            int activeHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
-            if (parrySceneHandle >= 0) return parrySceneHandle != activeHandle;
-            return parryCamera != null && parryCamera.gameObject.scene.handle != activeHandle;
+            ulong activeHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle.GetRawData();
+            if (parrySceneHandle != ulong.MaxValue) return parrySceneHandle != activeHandle;
+            return parryCamera != null && parryCamera.gameObject.scene.handle.GetRawData() != activeHandle;
         }
     }
 
@@ -171,7 +171,7 @@ public class PlayerShield : MonoBehaviour
     private bool parryOwnsTimeScale;
     private float savedFov = -1f;
     private Camera parryCamera;
-    private int parrySceneHandle = -1;
+    private ulong parrySceneHandle = ulong.MaxValue;
     private bool replayExitPending;
     private bool deathCleanupDone;
     private bool restoreGameplayTimeAfterFlow;
@@ -261,7 +261,7 @@ public class PlayerShield : MonoBehaviour
         {
             savedFov = -1f;
             parryCamera = null;
-            parrySceneHandle = -1;
+            parrySceneHandle = ulong.MaxValue;
         }
         if (shieldVisual != null) shieldVisual.gameObject.SetActive(false);
         if (animator != null)
@@ -420,7 +420,7 @@ public class PlayerShield : MonoBehaviour
                 restoreCameraAfterFlow = false;
                 savedFov = -1f;
                 parryCamera = null;
-                parrySceneHandle = -1;
+                parrySceneHandle = ulong.MaxValue;
             }
             else if (deferCameraRestore)
             {
@@ -486,7 +486,7 @@ public class PlayerShield : MonoBehaviour
         {
             savedFov = -1f;
             parryCamera = null;
-            parrySceneHandle = -1;
+            parrySceneHandle = ulong.MaxValue;
             restoreCameraAfterFlow = false;
             return;
         }
@@ -495,7 +495,7 @@ public class PlayerShield : MonoBehaviour
         {
             savedFov = -1f;
             parryCamera = null;
-            parrySceneHandle = -1;
+            parrySceneHandle = ulong.MaxValue;
             restoreCameraAfterFlow = false;
             return;
         }
@@ -1053,13 +1053,13 @@ public class PlayerShield : MonoBehaviour
 
         // Keep the original gameplay camera: ACE creates its own replay camera
         // before disabling this component, so Camera.main is not reliable then.
-        parrySceneHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
+        parrySceneHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle.GetRawData();
         savedFov = -1f;
         parryCamera = Camera.main;
         Camera cam = parryCamera;
         if (cam != null)
         {
-            parrySceneHandle = cam.gameObject.scene.handle;
+            parrySceneHandle = cam.gameObject.scene.handle.GetRawData();
             savedFov = cam.fieldOfView;
         }
 
@@ -1194,7 +1194,7 @@ public class PlayerShield : MonoBehaviour
         {
             savedFov = -1f;
             parryCamera = null;
-            parrySceneHandle = -1;
+            parrySceneHandle = ulong.MaxValue;
             restoreCameraAfterFlow = false;
             return;
         }
@@ -1202,7 +1202,7 @@ public class PlayerShield : MonoBehaviour
             cam.fieldOfView = savedFov;
         savedFov = -1f;
         parryCamera = null;
-        parrySceneHandle = -1;
+        parrySceneHandle = ulong.MaxValue;
         if (ReplayManager.IsPlaying && !restoreDuringReplay) return;
 
         // The parry changed the lens while the shared building/dialogue zoom was
