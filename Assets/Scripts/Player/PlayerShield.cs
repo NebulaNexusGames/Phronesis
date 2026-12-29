@@ -281,7 +281,7 @@ public class PlayerShield : MonoBehaviour
             }
             catch (UnityException) { }
         }
-        RestoreDeferredCameraAfterFlow();
+        RestoreDeferredCameraAfterFlowCore();
     }
 
     private void OnDisable()
@@ -473,10 +473,10 @@ public class PlayerShield : MonoBehaviour
     /// </summary>
     internal static void RestoreDeferredCameraAfterFlow()
     {
-        if (Instance != null) Instance.RestoreDeferredCameraAfterFlow();
+        if (Instance != null) Instance.RestoreDeferredCameraAfterFlowCore();
     }
 
-    private void RestoreDeferredCameraAfterFlow()
+    private void RestoreDeferredCameraAfterFlowCore()
     {
         if (!restoreCameraAfterFlow) return;
 
@@ -572,7 +572,7 @@ public class PlayerShield : MonoBehaviour
             {
                 deathCleanupDone = true;
                 RestoreDeferredGameplayTime();
-                RestoreDeferredCameraAfterFlow();
+                RestoreDeferredCameraAfterFlowCore();
                 if (HasShieldRuntime) CancelShieldRuntime(force: true);
             }
             return;
@@ -581,7 +581,7 @@ public class PlayerShield : MonoBehaviour
         // stance and parry frame. Raw input must not release them underneath.
         if (Suspended || EntityAnimationGroup.IsFrozen) return;
         RestoreDeferredGameplayTime();
-        RestoreDeferredCameraAfterFlow();
+        RestoreDeferredCameraAfterFlowCore();
         if (replayExitPending)
         {
             // Keep the handoff pending while a menu/photo freeze owns the clock.
@@ -692,7 +692,7 @@ public class PlayerShield : MonoBehaviour
         if (ReplayManager.IsPlaying || DeathRunMode.Active) return;
 
         RestoreDeferredGameplayTime();
-        RestoreDeferredCameraAfterFlow();
+        RestoreDeferredCameraAfterFlowCore();
 
         bool archivedHeld = false;
         if (animator != null && animator.isInitialized)
