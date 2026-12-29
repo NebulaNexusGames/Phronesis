@@ -13,6 +13,7 @@ public sealed class ScrollSelectionIntoView : MonoBehaviour
     private ScrollRect scroll;
     private RectTransform viewport;
     private RectTransform content;
+    private GameObject lastSelected;
     private readonly Vector3[] corners = new Vector3[4];
     private readonly Vector3[] viewCorners = new Vector3[4];
 
@@ -21,6 +22,12 @@ public sealed class ScrollSelectionIntoView : MonoBehaviour
         scroll = scrollRect;
         viewport = viewportRect;
         content = contentRect;
+        lastSelected = null;
+    }
+
+    private void OnEnable()
+    {
+        lastSelected = null;
     }
 
     private void LateUpdate()
@@ -31,6 +38,12 @@ public sealed class ScrollSelectionIntoView : MonoBehaviour
         if (events == null) return;
 
         GameObject selected = events.currentSelectedGameObject;
+
+        // ScrollRect also moves the content for wheel input and dragging. Only
+        // react to a selection change: continuously chasing the old selection
+        // would undo every wheel scroll because it stays on the first button.
+        if (selected == lastSelected) return;
+        lastSelected = selected;
         if (selected == null) return;
 
         RectTransform item = selected.transform as RectTransform;
