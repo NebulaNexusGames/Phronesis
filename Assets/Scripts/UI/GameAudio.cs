@@ -307,7 +307,9 @@ public static class GameAudio
         GameSettings.EnsureLoaded();
 
         if (listener == null) listener = Object.FindAnyObjectByType<AudioListener>();
-        if (listener != null) listener.volume = GameSettings.MasterVolume;
+        // AudioListener.volume is static in Unity; the listener reference is
+        // only used to detect whether a listener exists in the scene.
+        if (listener != null) AudioListener.volume = GameSettings.MasterVolume;
 
         float music = GameSettings.MusicVolume;
         float sfx = GameSettings.SfxVolume;
