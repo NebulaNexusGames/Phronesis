@@ -39,6 +39,8 @@ public class FollowCamera : MonoBehaviour
 
     private Vector2 lookAhead;
     private float baseDepth;
+    private float deathPullback;
+    private float deathPullbackTarget;
     private static float shakeTime;
     private static float shakeDuration;
     private static float shakeStrength;
@@ -102,6 +104,15 @@ public class FollowCamera : MonoBehaviour
         }
 
         baseDepth = sharedBaseDepth;
+    }
+
+    /// <summary>
+    /// Moves the Death-scene camera away from Love while Shift is held. The
+    /// offset is smoothed in unscaled time by LateUpdate.
+    /// </summary>
+    public void SetDeathPullback(bool active, float distance)
+    {
+        deathPullbackTarget = active ? Mathf.Max(0f, distance) : 0f;
     }
 
     public void SetTemporaryMode(BorderMode mode)
@@ -177,6 +188,18 @@ public class FollowCamera : MonoBehaviour
     {
         if (targetCamera == null) return;
 
+        if (!DeathRunMode.Active)
+        {
+            deathPullback = 0f;
+            deathPullbackTarget = 0f;
+        }
+        else
+        {
+            float presentationDelta = Time.unscaledDeltaTime;
+            deathPullback = Mathf.MoveTowards(deathPullback, deathPullbackTarget,
+                presentationDelta * 16f);
+        }
+
         ClearStaleSharedFocus();
 
         bool focused = sharedFocusTarget != null;
@@ -238,22 +261,28 @@ public class FollowCamera : MonoBehaviour
         float lead = lookAheadSmoothness <= 0f ? 1f : 1f - Mathf.Exp(-lookAheadSmoothness * Time.deltaTime);
         lookAhead = Vector2.Lerp(lookAhead, target, lead);
 
+        float deathDepthOffset = DeathRunMode.Active ? deathPullback : 0f;
         Vector3 goal = new Vector3(
             anchor.x + lookAhead.x,
             anchor.y + lookAhead.y + verticalOffset,
-            baseDepth);
+            baseDepth - deathDepthOffset);
         // In crouch passages preserve the authored camera depth and lower the
         // framing toward the crouched body. Collision zoom here creates an
         // extreme close-up that hides the route the player needs to see.
         bool crouched = followedBody != null && followedBody.IsCrouched;
         if (crouched)
         {
-            goal.z = baseDepth;
+            goal.z = baseDepth - deathDepthOffset;
             goal.y = anchor.y + verticalOffset - 0.2f;
         }
         float t = followSmoothness <= 0f ? 1f : 1f - Mathf.Exp(-followSmoothness * Time.deltaTime);
         Vector3 next = Vector3.Lerp(targetCamera.transform.position, goal, t);
-        targetCamera.transform.position = crouched ? next : ResolveCollision(anchor, next);
+        // During the Death boost, do not let a platform collision cancel the
+        // requested pullback. Normal gameplay keeps the existing collision logic.
+        Vector3 resolved = DeathRunMode.Active && deathPullback > 0.01f
+            ? next
+            : ResolveCollision(anchor, next);
+        targetCamera.transform.position = crouched ? next : resolved;
 
         ApplyShake();
     }

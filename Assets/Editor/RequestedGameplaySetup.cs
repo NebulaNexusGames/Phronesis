@@ -520,7 +520,7 @@ internal static class RequestedGameplaySetup
             Require(Resources.Load<AudioClip>("FX/Audio/" + clips[i]) != null,
                 "Missing combat FX sound: " + clips[i]);
 
-        string[] sprites = { "ShockwaveRing", "ShockwaveSlash", "HitSlash", "ImpactBurst", "Spark", "Debris", "ParryStar" };
+        string[] sprites = { "ShockwaveRing", "ShockwaveSlash", "HitSlash", "ImpactBurst", "Debris", "ParryStar" };
         for (int i = 0; i < sprites.Length; i++)
             Require(Resources.Load<Sprite>("FX/Sprites/" + sprites[i]) != null,
                 "Missing combat FX sprite: " + sprites[i]);

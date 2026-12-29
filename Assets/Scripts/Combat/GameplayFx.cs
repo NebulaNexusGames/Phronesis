@@ -11,6 +11,10 @@ public static class GameplayFx
 {
     private const string AudioRoot = "FX/Audio/";
     private const string SpriteRoot = "FX/Sprites/";
+    // Debris is the project's standard opaque white square. Keep the old Spark
+    // name as a replay-compatible alias, but never load the old spark texture.
+    private const string SquareSpriteName = "Debris";
+    private const string LegacySparkSpriteName = "Spark";
 
     private static readonly Dictionary<string, AudioClip> AudioCache = new Dictionary<string, AudioClip>();
     private static readonly Dictionary<string, Sprite> SpriteCache = new Dictionary<string, Sprite>();
@@ -144,7 +148,8 @@ public static class GameplayFx
 
     public static void SpawnSpark(Vector3 position, Color color, float size = 1f)
     {
-        Spawn("Spark", position, color, 0.2f * size, 0.85f * size, 0.18f, -180f, 61);
+        Spawn(SquareSpriteName, position, color, 0.2f * size, 0.85f * size, 0.18f, -180f, 61,
+            recordName: LegacySparkSpriteName);
     }
 
     public static void SpawnRing(Vector3 position, Color color, float startSize, float endSize, float duration)
@@ -823,7 +828,8 @@ public static class GameplayFx
     }
 
     private static void Spawn(string spriteName, Vector3 position, Color color,
-        float startScale, float endScale, float duration, float spin, int sortingOrder, float angle = 0f)
+        float startScale, float endScale, float duration, float spin, int sortingOrder,
+        float angle = 0f, string recordName = null)
     {
         Sprite sprite = SpriteAsset(spriteName);
         if (sprite == null) return;
@@ -839,8 +845,8 @@ public static class GameplayFx
 
         TransientSpriteFx effect = go.AddComponent<TransientSpriteFx>();
         effect.Initialize(startScale, endScale, duration, spin, color);
-        ReplayManager.RecordFxEvent(spriteName, go.transform.position, color,
-            startScale, endScale, duration, spin, angle, sortingOrder);
+        ReplayManager.RecordFxEvent(string.IsNullOrEmpty(recordName) ? spriteName : recordName,
+            go.transform.position, color, startScale, endScale, duration, spin, angle, sortingOrder);
     }
 
     /// <summary>Recreates one recorded transient FX during replay playback.
@@ -867,14 +873,17 @@ public static class GameplayFx
 
     private static Sprite SpriteAsset(string spriteName)
     {
+        // Older archives can still contain Spark events. Resolve those events to
+        // the same square used by new trails instead of reviving the old texture.
+        string assetName = spriteName == LegacySparkSpriteName ? SquareSpriteName : spriteName;
         Sprite sprite;
-        if (!SpriteCache.TryGetValue(spriteName, out sprite))
+        if (!SpriteCache.TryGetValue(assetName, out sprite))
         {
-            sprite = Resources.Load<Sprite>(SpriteRoot + spriteName);
-            SpriteCache[spriteName] = sprite;
+            sprite = Resources.Load<Sprite>(SpriteRoot + assetName);
+            SpriteCache[assetName] = sprite;
         }
 
-        if (sprite == null) WarnOnce(SpriteRoot + spriteName);
+        if (sprite == null) WarnOnce(SpriteRoot + assetName);
         return sprite;
     }
 
