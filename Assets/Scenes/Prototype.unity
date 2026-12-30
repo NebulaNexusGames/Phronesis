@@ -11329,6 +11329,8 @@ MonoBehaviour:
   timerDuration: 5
   activators:
   - {fileID: 232473301}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -37038,6 +37040,8 @@ MonoBehaviour:
   requireAllWithinTimer: 0
   timerDuration: 5
   activators: []
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -46375,7 +46379,7 @@ AudioSource:
   serializedVersion: 4
   OutputAudioMixerGroup: {fileID: 0}
   m_audioClip: {fileID: 0}
-  m_Resource: {fileID: 8300000, guid: f55f8b07ba7f71e4fa7d52cfa07df0ab, type: 3}
+  m_Resource: {fileID: 8300000, guid: d1f453aac41b1724ba81065dd7a5cbc0, type: 3}
   m_PlayOnAwake: 1
   m_Volume: 1
   m_Pitch: 1
@@ -92793,6 +92797,7 @@ MonoBehaviour:
   dialogueControl: 0
   dialogueAxis: 0
   frozen: 0
+  cutsceneFall: 0
   waterContacts: 0
   scriptedMove: 0
   scriptedMoveDirection: {x: 0, y: 0, z: 0}
@@ -97697,6 +97702,8 @@ MonoBehaviour:
   - {fileID: 49917430447181778}
   - {fileID: 3375490799995815407}
   - {fileID: 795791300645204584}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -116853,6 +116860,8 @@ MonoBehaviour:
   timerDuration: 5
   activators:
   - {fileID: 754430674}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: DoorStone
   moveLoopSound: 
   moveStopSound: 
@@ -118661,6 +118670,7 @@ MonoBehaviour:
   dialogueControl: 0
   dialogueAxis: 0
   frozen: 0
+  cutsceneFall: 0
   waterContacts: 0
   scriptedMove: 0
   scriptedMoveDirection: {x: 0, y: 0, z: 0}
@@ -139987,7 +139997,7 @@ MeshRenderer:
   m_RenderingLayerMask: 2
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: d478b448001dc884095a83000171ae56, type: 2}
+  - {fileID: 2100000, guid: 3977acdeb99ae6142b462982a595e964, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
@@ -185195,6 +185205,8 @@ MonoBehaviour:
   timerDuration: 5
   activators:
   - {fileID: 253737720}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -199637,6 +199649,8 @@ MonoBehaviour:
   - {fileID: 7226603129959116211}
   - {fileID: 7221690338549779211}
   - {fileID: 8035258747054683841}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: DoorStone
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -209808,6 +209822,7 @@ MonoBehaviour:
   dialogueControl: 0
   dialogueAxis: 0
   frozen: 0
+  cutsceneFall: 0
   waterContacts: 0
   scriptedMove: 0
   scriptedMoveDirection: {x: 0, y: 0, z: 0}
@@ -217169,6 +217184,7 @@ MonoBehaviour:
   dialogueControl: 0
   dialogueAxis: 0
   frozen: 0
+  cutsceneFall: 0
   waterContacts: 0
   scriptedMove: 0
   scriptedMoveDirection: {x: 0, y: 0, z: 0}
@@ -250004,6 +250020,7 @@ MonoBehaviour:
   dialogueControl: 0
   dialogueAxis: 0
   frozen: 0
+  cutsceneFall: 0
   waterContacts: 0
   scriptedMove: 0
   scriptedMoveDirection: {x: 0, y: 0, z: 0}
@@ -259297,7 +259314,7 @@ MeshRenderer:
   m_RenderingLayerMask: 2
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: 6b9ca2ae904e98440b56acd67021f5a0, type: 2}
+  - {fileID: 2100000, guid: 3977acdeb99ae6142b462982a595e964, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
@@ -269025,7 +269042,7 @@ MonoBehaviour:
   walkCollider: {fileID: 213573995}
   crashTrigger: {fileID: 837187593}
   repairTrigger: {fileID: 2017988054}
-  standPoint: {fileID: 0}
+  startTrigger: {fileID: 0}
   bossSpawn: {fileID: 1011392287}
   bossRunPoint: {fileID: 928572340}
   intactModel: {fileID: 192837149}
@@ -269034,8 +269051,6 @@ MonoBehaviour:
   boss: {fileID: 846103219}
   bossBody: {fileID: 846103222}
   bossAnim: {fileID: 846103221}
-  standPointRadius: 3.2
-  maxTimeOnBridge: 3
   cameraIntroDuration: 0.7
   appearPause: 0.45
   noticePause: 0.55
@@ -284360,6 +284375,8 @@ MonoBehaviour:
   activators:
   - {fileID: 1783303921}
   - {fileID: 1384916498}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -300282,6 +300299,8 @@ MonoBehaviour:
   - {fileID: 49917430447181778}
   - {fileID: 3375490799995815407}
   - {fileID: 795791300645204584}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -300496,6 +300515,8 @@ MonoBehaviour:
   timerDuration: 5
   activators:
   - {fileID: 5615167631260089775}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -302243,6 +302264,8 @@ MonoBehaviour:
   activators:
   - {fileID: 1138921668292972961}
   - {fileID: 1134018026380212009}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -302874,6 +302897,8 @@ MonoBehaviour:
   activators:
   - {fileID: 946452849359130483}
   - {fileID: 6180782096485192133}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -302904,6 +302929,8 @@ MonoBehaviour:
   timerDuration: 5
   activators:
   - {fileID: 5678745702691501859}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
@@ -303003,6 +303030,8 @@ MonoBehaviour:
   - {fileID: 7226603129959116211}
   - {fileID: 7221690338549779211}
   - {fileID: 8035258747054683841}
+  activationStages: []
+  defaultTargetWaypointIndex: 0
   moveStartSound: ElevatorStart
   moveLoopSound: ElevatorLoop
   moveStopSound: 
