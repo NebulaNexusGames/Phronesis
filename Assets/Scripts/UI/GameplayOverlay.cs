@@ -159,7 +159,7 @@ public sealed class GameplayOverlay : MonoBehaviour
 #if ENABLE_INPUT_SYSTEM
         if (!pressed && Keyboard.current != null)
         {
-            KeyControl control = Keyboard.current[Key.F3];
+            var control = Keyboard.current[Key.F3];
             pressed = control != null && control.wasPressedThisFrame;
         }
 #endif
