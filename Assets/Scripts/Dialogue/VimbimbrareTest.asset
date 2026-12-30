@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c18f48e9d9453264da9a421bcfdceab6, type: 3}
   m_Name: VimbimbrareTest
   m_EditorClassIdentifier: 
-  npcName: "\u041A\u0438\u043F\u0435\u0440"
+  npcName: "[800080]\u041A\u0438\u043F\u0435\u0440[/#]"
   playerName: "\u0418\u0433\u0440\u043E\u043A"
   npcPortrait: {fileID: -1291169306461079172, guid: feeddd296199ae541b9f7e530c5a57eb, type: 3}
   playerPortrait: {fileID: -8987917987607314744, guid: 09c8e348ae517b3499e3c960f499cb2e, type: 3}
@@ -155,7 +155,7 @@ MonoBehaviour:
     npcPortraitOverride: {fileID: 0}
     playerPortraitOverride: {fileID: 0}
     npcNameOverride: 
-    playerNameOverride: Love
+    playerNameOverride: "[0000FF]\u041B\u044E\u0431[/#][FF00FF]\u043E\u0432\u044C[/#]"
     npcVoiceOverride: {fileID: 0}
     playerVoiceOverride: {fileID: 0}
     choices: []
@@ -170,7 +170,7 @@ MonoBehaviour:
     npcPortraitOverride: {fileID: 0}
     playerPortraitOverride: {fileID: 0}
     npcNameOverride: 
-    playerNameOverride: Love
+    playerNameOverride: "[0000FF]\u041B\u044E\u0431[/#][FF00FF]\u043E\u0432\u044C[/#]"
     npcVoiceOverride: {fileID: 0}
     playerVoiceOverride: {fileID: 0}
     choices: []
@@ -185,7 +185,7 @@ MonoBehaviour:
     npcPortraitOverride: {fileID: 0}
     playerPortraitOverride: {fileID: 0}
     npcNameOverride: 
-    playerNameOverride: Love
+    playerNameOverride: "[0000FF]\u041B\u044E\u0431[/#][FF00FF]\u043E\u0432\u044C[/#]"
     npcVoiceOverride: {fileID: 0}
     playerVoiceOverride: {fileID: 0}
     choices: []
@@ -200,7 +200,7 @@ MonoBehaviour:
     npcPortraitOverride: {fileID: 0}
     playerPortraitOverride: {fileID: 0}
     npcNameOverride: 
-    playerNameOverride: Love
+    playerNameOverride: "[0000FF]\u041B\u044E\u0431[/#][FF00FF]\u043E\u0432\u044C[/#]"
     npcVoiceOverride: {fileID: 0}
     playerVoiceOverride: {fileID: 0}
     choices: []

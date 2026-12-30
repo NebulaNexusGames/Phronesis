@@ -55,8 +55,7 @@ public class MobHealth : MonoBehaviour
         ReplayManager.RecordActorAction(this, "Damaged", "HP=" + hp + "/" + maxHp, applied);
 
         Vector3 effectPoint = transform.position + Vector3.up * 0.85f;
-        DamageNumber.Spawn(applied, transform.position + Vector3.up * 1.1f,
-            new Color(1f, 0.82f, 0.25f, 1f));
+        DamageNumber.Spawn(applied, transform.position + Vector3.up * 1.1f);
         GameplayFx.SpawnMobHit(effectPoint, string.IsNullOrEmpty(hitSound) ? "MobHit" : hitSound);
 
         Damaged?.Invoke(this);

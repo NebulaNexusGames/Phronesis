@@ -134,6 +134,8 @@ public class DialogueUI : MonoBehaviour
 
     private static readonly Regex ColorOpenRegex = new Regex(@"\[([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\]");
     private static readonly Regex ColorCloseRegex = new Regex(@"\[/#\]");
+    private static readonly Regex ColorTagSplitRegex = new Regex(
+        @"(\[[0-9a-fA-F]{3}\]|\[[0-9a-fA-F]{6}\]|\[/#\])");
 
     public bool IsOpen => window != null && window.activeSelf;
     public bool IsTyping { get; private set; }
@@ -422,6 +424,9 @@ public class DialogueUI : MonoBehaviour
 
         if (window != null) window.SetActive(true);
         onDialogueStarted.Invoke();
+        // The scene's legacy event hides the HUD GameObject directly. Tell the
+        // persistent HUD owner as well so F1 and stasis retain their own state.
+        HudPresence.SetDialogueHidden(true);
         ShowLine();
     }
 
@@ -447,6 +452,7 @@ public class DialogueUI : MonoBehaviour
         mode = DialogueMode.Line;
         if (window != null) window.SetActive(false);
         onDialogueEnded.Invoke();
+        HudPresence.SetDialogueHidden(false);
     }
 
     private WeaponDefinition[] PickStockFromRig()
@@ -515,8 +521,8 @@ public class DialogueUI : MonoBehaviour
         if (speakerNameText != null)
         {
             speakerNameText.text = line.isPlayerSpeaking
-                ? ConvertColorTags(Localization.T(ResolveName(line.playerNameOverride, currentDialogue.playerName)))
-                : ConvertColorTags(Localization.T(ResolveName(line.npcNameOverride, currentDialogue.npcName)));
+                ? LocalizeSpeakerName(ResolveName(line.playerNameOverride, currentDialogue.playerName))
+                : LocalizeSpeakerName(ResolveName(line.npcNameOverride, currentDialogue.npcName));
         }
 
         AudioClip authoredVoice = line.isPlayerSpeaking
@@ -619,6 +625,27 @@ public class DialogueUI : MonoBehaviour
         if (string.IsNullOrEmpty(source)) return source ?? string.Empty;
         string result = ColorOpenRegex.Replace(source, ExpandHex);
         return ColorCloseRegex.Replace(result, "</color>");
+    }
+
+    /// <summary>
+    /// Localizes the visible fragments without discarding the editor-authored
+    /// [hex] colour tags. This is important for Love, whose blue and pink halves
+    /// are separate fragments in the dialogue asset.
+    /// </summary>
+    private static string LocalizeSpeakerName(string source)
+    {
+        if (string.IsNullOrEmpty(source)) return source ?? string.Empty;
+        string[] parts = ColorTagSplitRegex.Split(source);
+        StringBuilder localized = new StringBuilder(source.Length);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string part = parts[i];
+            if (ColorOpenRegex.IsMatch(part) || ColorCloseRegex.IsMatch(part))
+                localized.Append(part);
+            else
+                localized.Append(Localization.T(part));
+        }
+        return ConvertColorTags(localized.ToString());
     }
 
     private static string ExpandHex(Match match)
@@ -1307,7 +1334,7 @@ public class DialogueUI : MonoBehaviour
 
     private void SetSpeakerName(string name)
     {
-        if (speakerNameText != null) speakerNameText.text = ConvertColorTags(Localization.T(name ?? string.Empty));
+        if (speakerNameText != null) speakerNameText.text = LocalizeSpeakerName(name ?? string.Empty);
     }
 
     private void Advance()

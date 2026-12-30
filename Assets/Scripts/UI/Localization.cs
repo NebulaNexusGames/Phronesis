@@ -89,6 +89,11 @@ public static class Localization
         Pair("Ограничение FPS", "FPS Limit");
         Pair("Без ограничения", "Unlimited");
 
+        // ---- Gameplay settings ----
+        Pair("Геймплей", "Gameplay");
+        Pair("Показатель урона", "Damage Numbers");
+        Pair("Игровое время", "Game Time");
+
         // ---- Actions (settings rows) ----
         Pair("Право", "Right");
         Pair("Лево", "Left");
@@ -218,6 +223,11 @@ public static class Localization
             "I used to trade all sorts of things. But after that tin can lost its mind, I had to start selling weapons. I hope it won't bring me trouble. After you went into stasis, surviving here without weapons became impossible. You could use a purchase too.");
 
         // ---- Dialogue: hero reactions (Blu/Rose/Love) ----
+        // These two fragments are translated independently so the authored
+        // blue/pink colour boundary in "Любовь" survives a language change.
+        Pair("Люб", "Lo");
+        Pair("овь", "ve");
+        Pair("Любовь", "Love");
         Pair("Кристальные пещеры... {pause:0.4}Вот это да. {slow}Столько света под землёй{/slow}, и всё это — из кристаллов?",
             "The crystal caves... {pause:0.4}Wow. {slow}So much light underground{/slow}, and all of it from crystals?");
         Pair("Воплощение любви?.. {pause:0.35}{slow}Вот это новость.{/slow} Услышать такое от торговца оружием — вдвойне.",

@@ -85,7 +85,8 @@ public class BossHealthUI : MonoBehaviour
             Canvas candidate = canvases[i];
             if (candidate == null || candidate.renderMode != RenderMode.ScreenSpaceOverlay)
                 continue;
-            if (candidate.gameObject.name == "[SceneFade]") continue;
+            // Persistent debug/readout canvases are not gameplay HUD parents.
+            if (candidate.gameObject.name.StartsWith("[", System.StringComparison.Ordinal)) continue;
             if (candidate.gameObject.name == "Canvas") return candidate;
             if (fallback == null) fallback = candidate;
         }

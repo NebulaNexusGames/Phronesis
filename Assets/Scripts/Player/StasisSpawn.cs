@@ -313,6 +313,9 @@ public class StasisSpawn : MonoBehaviour
         if (breaking || !active) return;
         breaking = true;
         crystalBroken = true;
+        // The run clock starts at the authored crystal break, not at scene load.
+        // Replay playback must not change the player's real session timer.
+        if (!replayManaged && !ReplayManager.IsPlaying) GameRunTimer.Start();
         ReplayManager.RecordEvent("StasisCrystalBroken");
 
         // The break is instant: no fade, exactly as requested.

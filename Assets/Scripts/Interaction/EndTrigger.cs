@@ -40,6 +40,9 @@ public class EndTrigger : MonoBehaviour
         if (body == null) return;
 
         triggered = true;
+        // The run is over at the touch itself, not after the ending fade.
+        if (!ReplayManager.IsPlaying && !ACEReplayIntegration.IsPlaying)
+            GameRunTimer.Stop();
         caught = body;
         caughtAnimator = body.GetComponent<PlayerAnimator>();
         StartCoroutine(EndRoutine());

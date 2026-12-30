@@ -266,6 +266,30 @@ public static class RuntimeUI
         return go;
     }
 
+    /// <summary>
+    /// Finds the authored screen canvas rather than whichever runtime overlay
+    /// happens to be first. Persistent debug/readout canvases use bracketed
+    /// names and must never become the parent of gameplay HUD elements.
+    /// </summary>
+    public static Canvas FindAuthoredCanvas()
+    {
+        Canvas[] canvases = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include);
+        Canvas fallback = null;
+        Canvas hudFallback = null;
+        for (int i = 0; i < canvases.Length; i++)
+        {
+            Canvas canvas = canvases[i];
+            if (canvas == null || canvas.name.StartsWith("[", System.StringComparison.Ordinal)) continue;
+
+            bool hasHud = canvas.transform.Find("HUD") != null;
+            if (hasHud && canvas.name == "Canvas") return canvas;
+            if (hasHud && hudFallback == null) hudFallback = canvas;
+            if (fallback == null || (fallback.name != "Canvas" && canvas.name == "Canvas"))
+                fallback = canvas;
+        }
+        return hudFallback != null ? hudFallback : fallback;
+    }
+
     public static RectTransform Rect(Transform parent, string name)
     {
         GameObject go = new GameObject(name, typeof(RectTransform));

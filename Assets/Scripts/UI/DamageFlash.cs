@@ -20,7 +20,7 @@ public static class DamageFlash
     public static void Show(Color color, float duration = 0.35f)
     {
         if (ReplaySuppressed) return;
-        Canvas canvas = Object.FindAnyObjectByType<Canvas>();
+        Canvas canvas = RuntimeUI.FindAuthoredCanvas();
         if (canvas == null) return;
 
         if (overlay == null || overlay.transform.parent != canvas.transform)

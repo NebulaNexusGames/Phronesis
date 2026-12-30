@@ -54,7 +54,7 @@ public class LoveShardCurrencyUI : MonoBehaviour
             Destroy(go);
         }
 
-        Canvas canvas = FindAnyObjectByType<Canvas>();
+        Canvas canvas = RuntimeUI.FindAuthoredCanvas();
         if (canvas == null) return;
 
         GameObject root = new GameObject(CounterName, typeof(RectTransform), typeof(CanvasRenderer));
