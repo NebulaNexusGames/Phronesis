@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c18f48e9d9453264da9a421bcfdceab6, type: 3}
   m_Name: MapperDialogue
   m_EditorClassIdentifier: 
-  npcName: "Картограф"
+  npcName: "[00FF00]Картограф[/#]"
   playerName: "Игрок"
   npcPortrait: {fileID: 0}
   playerPortrait: {fileID: 0}

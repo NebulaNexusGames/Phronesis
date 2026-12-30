@@ -1025,6 +1025,14 @@ public sealed class PauseMenu : MonoBehaviour
         AddVolumeRow("Громкость музыки", GameSettings.MusicVolume, GameSettings.SetMusicVolume);
         AddVolumeRow("Громкость эффектов", GameSettings.SfxVolume, GameSettings.SetSfxVolume);
 
+        AddHeader("Геймплей", 58f);
+        AddToggleRow("Показатель урона",
+            () => GameSettings.DamageNumbersEnabled ? 1 : 0,
+            value => GameSettings.SetDamageNumbersEnabled(value == 1));
+        AddToggleRow("Игровое время",
+            () => GameSettings.GameTimeEnabled ? 1 : 0,
+            value => GameSettings.SetGameTimeEnabled(value == 1));
+
         AddHeader("Графика", 58f, "graphics");
         AddChoiceRow("Качество графики", new[] { "Низкое", "Среднее", "Высокое", "Ультра" },
             () => (int)GameSettings.Quality,

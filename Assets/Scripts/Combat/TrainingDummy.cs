@@ -170,8 +170,7 @@ public class TrainingDummy : MonoBehaviour, IDamageable
         if (amount <= 0) return;
 
         int shown = Mathf.Max(1, amount);
-        DamageNumber.Spawn(shown, transform.position + Vector3.up * 1.2f,
-            new Color(1f, 0.95f, 0.45f, 1f));
+        DamageNumber.Spawn(shown, transform.position + Vector3.up * 1.2f);
         // Visual only. The ordinary dummy stays silent; the red dummy keeps its
         // own assigned damage clip through PlayDamageSfx().
         GameplayFx.SpawnHit(transform.position + Vector3.up * 0.9f, 0.9f);

@@ -203,6 +203,7 @@ public static class SaveSystem
         current = data;
         activeSlot = index;
         worldCaptured = false;
+        GameRunTimer.ResetSession();
         return true;
     }
 
@@ -219,6 +220,7 @@ public static class SaveSystem
         current = info.Data;
         activeSlot = index;
         worldCaptured = false;
+        GameRunTimer.ResetSession();
         return true;
     }
 

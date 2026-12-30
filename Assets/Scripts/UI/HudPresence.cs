@@ -38,6 +38,7 @@ public sealed class HudPresence : MonoBehaviour
     private const float CutsceneFadeSpeed = 1.8f;
 
     private static HudPresence instance;
+    private static bool resetPersistentInstance;
 
     private sealed class ReplayCanvasState
     {
@@ -79,6 +80,8 @@ public sealed class HudPresence : MonoBehaviour
     private PlayerInventory inventory;
     private Transform mainCanvas;
     private Transform hudRoot;
+    private bool hudRootHiddenByController;
+    private bool hudRootActiveBeforeControllerHide = true;
     private Transform loveShardRoot;
     private Transform textRoot;
     private float nextMainCanvasSearch;
@@ -87,6 +90,7 @@ public sealed class HudPresence : MonoBehaviour
     private float nextReplayCanvasScan;
     private bool revealPending = true;
     private bool cutsceneHidden;
+    private bool dialogueHidden;
     private bool replayHidden;
     private float appliedAlpha = float.NaN;
     private bool appliedInteractive;
@@ -127,11 +131,14 @@ public sealed class HudPresence : MonoBehaviour
         EnsureInstance();
         if (instance == null) return;
 
+        // F1 is also useful on the first frame after a scene load, before the
+        // regular Update has had a chance to register a late HUD root.
+        instance.RegisterLateGroups();
         instance.userHidden = !instance.userHidden;
         instance.lastActivity = Time.unscaledTime;
         instance.revealPending = false;
         bool forcedHidden = instance.photoModeHidden || instance.replayHidden ||
-            instance.cutsceneHidden || PlayerInput.StasisLocked;
+            instance.cutsceneHidden || instance.dialogueHidden || PlayerInput.StasisLocked;
         instance.alpha = instance.userHidden || forcedHidden ? 0f : 1f;
         instance.applyDirty = true;
         instance.Apply();
@@ -141,6 +148,44 @@ public sealed class HudPresence : MonoBehaviour
     public static bool GameplayHudHiddenByUser
     {
         get { return instance != null && instance.userHidden; }
+    }
+
+    /// <summary>
+    /// True when the gameplay HUD is currently allowed to be seen. Auxiliary
+    /// HUD readouts use this instead of maintaining a second visibility state.
+    /// </summary>
+    public static bool GameplayHudVisible
+    {
+        get
+        {
+            if (instance == null || instance.alpha <= 0.01f) return false;
+            if (instance.userHidden || instance.photoModeHidden || instance.replayHidden ||
+                instance.cutsceneHidden || instance.dialogueHidden || PlayerInput.StasisLocked)
+                return false;
+            if (GameFlow.Paused || GameFlow.PhotoMode || GameFlow.InputBlocked) return false;
+            if (ReplayManager.IsPlaying || ACEReplayIntegration.BlocksPauseMenu) return false;
+            string sceneName = SceneManager.GetActiveScene().name;
+            return sceneName != "Menu" && sceneName != "AlphaIntro" &&
+                sceneName != "AlphaEnd" && sceneName != DeathFlow.DeathScene;
+        }
+    }
+
+    /// <summary>
+    /// Dialogue owns a temporary HUD hide without changing the player's F1
+    /// preference. The authored scene events still toggle the HUD object for
+    /// older scenes; Apply enforces this owner-aware state immediately afterwards.
+    /// </summary>
+    public static void SetDialogueHidden(bool hidden)
+    {
+        EnsureInstance();
+        if (instance == null) return;
+
+        instance.dialogueHidden = hidden;
+        instance.applyDirty = true;
+        instance.lastActivity = Time.unscaledTime;
+        if (hidden) instance.alpha = 0f;
+        instance.revealPending = true;
+        instance.Apply();
     }
 
     /// <summary>
@@ -155,7 +200,12 @@ public sealed class HudPresence : MonoBehaviour
         if (instance == null) return;
 
         instance.cutsceneHidden = hidden;
-        if (hidden) instance.lastActivity = Time.unscaledTime;
+        instance.applyDirty = true;
+        if (hidden)
+        {
+            instance.lastActivity = Time.unscaledTime;
+            instance.revealPending = true;
+        }
     }
 
     /// <summary>
@@ -191,6 +241,7 @@ public sealed class HudPresence : MonoBehaviour
     private static void ResetStatics()
     {
         instance = null;
+        resetPersistentInstance = true;
         SceneManager.sceneLoaded -= OnSceneLoaded;
     }
 
@@ -198,8 +249,7 @@ public sealed class HudPresence : MonoBehaviour
     private static void Bootstrap()
     {
         EnsureInstance();
-        SceneManager.sceneLoaded -= OnSceneLoaded;
-        SceneManager.sceneLoaded += OnSceneLoaded;
+        RegisterSceneEvents();
         instance.CaptureScene();
     }
 
@@ -212,22 +262,86 @@ public sealed class HudPresence : MonoBehaviour
         instance.CaptureScene();
     }
 
+    private static void RegisterSceneEvents()
+    {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        SceneManager.sceneLoaded += OnSceneLoaded;
+    }
+
     private static void EnsureInstance()
     {
         if (instance != null) return;
 
-        GameObject host = new GameObject("[HudPresence]");
-        Object.DontDestroyOnLoad(host);
-        instance = host.AddComponent<HudPresence>();
+        // Domain reload is disabled in this project. Reuse the persistent host
+        // instead of creating a second controller whose Update would toggle F1
+        // a second time on the same key press.
+        HudPresence[] existingHosts = Object.FindObjectsByType<HudPresence>(FindObjectsInactive.Include);
+        if (existingHosts.Length > 0)
+        {
+            instance = existingHosts[0];
+            if (instance.transform.parent == null) Object.DontDestroyOnLoad(instance.gameObject);
+            instance.gameObject.SetActive(true);
+            for (int i = 1; i < existingHosts.Length; i++)
+                if (existingHosts[i] != null) Object.Destroy(existingHosts[i].gameObject);
+            if (resetPersistentInstance) instance.ResetForNewSession();
+        }
+        else
+        {
+            GameObject host = new GameObject("[HudPresence]");
+            Object.DontDestroyOnLoad(host);
+            instance = host.AddComponent<HudPresence>();
+        }
+
+        resetPersistentInstance = false;
+        RegisterSceneEvents();
+    }
+
+    private void ResetForNewSession()
+    {
+        RestoreHudRoot();
+        // Restore anything the previous play session hid before dropping its
+        // ownership lists. Otherwise a stale photo/replay owner can keep the
+        // next session's canvases disabled.
+        RestorePhotoCanvasStates();
+        RestoreReplayCanvasHiding();
+        RestoreObjectOwners(photoOwner: true, replayOwner: true);
+        PruneHiddenObjects();
+
+        groups.Clear();
+        groupRoots.Clear();
+        inventory = null;
+        mainCanvas = null;
+        hudRoot = null;
+        hudRootHiddenByController = false;
+        hudRootActiveBeforeControllerHide = true;
+        loveShardRoot = null;
+        textRoot = null;
+        userHidden = false;
+        photoModeHidden = false;
+        replayHidden = false;
+        cutsceneHidden = false;
+        dialogueHidden = false;
+        alpha = 0f;
+        revealPending = true;
+        lastActivity = Time.unscaledTime;
+        nextMainCanvasSearch = 0f;
+        nextPhotoCanvasScan = 0f;
+        nextReplayCanvasScan = 0f;
+        appliedAlpha = float.NaN;
+        appliedInteractive = false;
+        applyDirty = true;
     }
 
     private void CaptureScene()
     {
+        RestoreHudRoot();
         groups.Clear();
         groupRoots.Clear();
         inventory = Object.FindAnyObjectByType<PlayerInventory>();
         mainCanvas = null;
         hudRoot = null;
+        hudRootHiddenByController = false;
+        hudRootActiveBeforeControllerHide = true;
         loveShardRoot = null;
         textRoot = null;
         nextMainCanvasSearch = 0f;
@@ -237,10 +351,7 @@ public sealed class HudPresence : MonoBehaviour
         if (canvas != null)
         {
             mainCanvas = canvas.transform;
-            hudRoot = mainCanvas.Find("HUD");
-            loveShardRoot = mainCanvas.Find("LoveShardCounter");
-            // Authored control hint placed directly on the canvas.
-            textRoot = mainCanvas.Find("Text (TMP)");
+            CacheHudRoots();
             AddGroup(hudRoot);
             AddGroup(loveShardRoot);
             AddGroup(textRoot);
@@ -251,6 +362,7 @@ public sealed class HudPresence : MonoBehaviour
         alpha = 0f;
         revealPending = true;
         cutsceneHidden = false;
+        dialogueHidden = false;
         bool keepPhotoHidden = photoModeHidden;
         RestorePhotoCanvasStates();
         photoModeHidden = keepPhotoHidden;
@@ -274,8 +386,8 @@ public sealed class HudPresence : MonoBehaviour
         // be hidden with the rest of the world HUD.
         string name = canvas.gameObject.name;
         return name == "[PhotoMode]" || name == "[PauseMenu]" ||
-            name == "[SceneFade]" || name == "[Loading Progress]" ||
-            name == "[Phronesis ACE Replay Controls]" ||
+            name == "[GameplayOverlay]" || name == "[SceneFade]" ||
+            name == "[Loading Progress]" || name == "[Phronesis ACE Replay Controls]" ||
             name == "[ACE Replay Browser Canvas]" ||
             name.StartsWith("[ACE Replay", System.StringComparison.Ordinal);
     }
@@ -445,6 +557,7 @@ public sealed class HudPresence : MonoBehaviour
         string name = canvas.gameObject.name;
         // Keep the replay controls and the scene fade overlay visible.
         if (name == "[SceneFade]") return true;
+        if (name == "[GameplayOverlay]") return true;
         if (name == "[Phronesis ACE Replay Controls]") return true;
         if (name == "[ACE Replay Browser Canvas]") return true;
         if (name.StartsWith("[ACE Replay", System.StringComparison.Ordinal)) return true;
@@ -577,14 +690,68 @@ public sealed class HudPresence : MonoBehaviour
 
     private static Canvas FindMainCanvas()
     {
-        Canvas[] canvases = Object.FindObjectsByType<Canvas>(
-            FindObjectsInactive.Include);
+        // A player build can have the authored Canvas inactive while the first
+        // scene's UI is being initialized. Walk the active scene's roots with
+        // includeInactive so discovery does not depend on Editor-only behavior.
+        // Do not select a canvas from an old loaded scene while Menu/AlphaIntro
+        // is active: that would fade the previous level's HUD into the menu.
+        Scene activeScene = SceneManager.GetActiveScene();
+        string sceneName = activeScene.name;
+        if (sceneName == "Menu" || sceneName == "AlphaIntro" || sceneName == "AlphaEnd")
+            return null;
+        Canvas canvas = FindMainCanvasInScene(activeScene);
+        if (canvas != null) return canvas;
+
+        // Runtime-created test canvases can be outside a normal scene root.
+        // Accept the conventional authored Canvas name, or a non-bracketed
+        // canvas with a direct HUD child, only from the active scene.
+        Canvas[] canvases = Object.FindObjectsByType<Canvas>(FindObjectsInactive.Include);
+        Canvas hudFallback = null;
         for (int i = 0; i < canvases.Length; i++)
         {
-            Canvas canvas = canvases[i];
+            canvas = canvases[i];
+            if (canvas == null || canvas.name.StartsWith("[", System.StringComparison.Ordinal)) continue;
+            Scene owner = canvas.gameObject.scene;
+            if (owner.IsValid() && !owner.Equals(activeScene)) continue;
+            if (canvas.name == "Canvas") return canvas;
+            if (canvas.transform.Find("HUD") == null) continue;
+            if (hudFallback == null) hudFallback = canvas;
+        }
+        return hudFallback;
+    }
+
+    private static Canvas FindMainCanvasInScene(Scene scene)
+    {
+        if (!scene.IsValid() || !scene.isLoaded) return null;
+        GameObject[] roots = scene.GetRootGameObjects();
+
+        // The authored gameplay canvas is a root object. Check that fast path
+        // first, before walking the much larger level hierarchy. Interface-only
+        // scenes returned above never reach this authored-canvas lookup.
+        for (int i = 0; i < roots.Length; i++)
+        {
+            if (roots[i] == null) continue;
+            Canvas canvas = roots[i].GetComponent<Canvas>();
             if (canvas != null && canvas.name == "Canvas") return canvas;
         }
-        return null;
+
+        Canvas fallback = null;
+        for (int i = 0; i < roots.Length; i++)
+        {
+            if (roots[i] == null) continue;
+            Canvas[] canvases = roots[i].GetComponentsInChildren<Canvas>(true);
+            for (int c = 0; c < canvases.Length; c++)
+            {
+                Canvas canvas = canvases[c];
+                if (canvas == null || canvas.name.StartsWith("[", System.StringComparison.Ordinal)) continue;
+                if (canvas.name == "Canvas") return canvas;
+                if (canvas.transform.Find("HUD") == null) continue;
+                // Some test scenes use a different canvas name. A direct HUD
+                // child is a safer fallback than picking an arbitrary overlay.
+                if (fallback == null) fallback = canvas;
+            }
+        }
+        return fallback;
     }
 
     private void Update()
@@ -611,11 +778,8 @@ public sealed class HudPresence : MonoBehaviour
             return;
         }
 
-        if (groups.Count == 0 && !replayHidden) return;
-
         float dt = Time.unscaledDeltaTime;
         bool stasis = PlayerInput.StasisLocked;
-        bool blocked = IsInterfaceBlocked();
 
         if (replayHidden)
         {
@@ -628,6 +792,22 @@ public sealed class HudPresence : MonoBehaviour
             return;
         }
 
+        // Dialogue hides only the gameplay HUD. It must not reactivate that HUD
+        // when the player had already pressed F1, nor change stasis/photo/replay
+        // ownership. The persistent controller remains active while the authored
+        // HUD object is inactive.
+        if (dialogueHidden)
+        {
+            alpha = 0f;
+            revealPending = true;
+            lastActivity = Time.unscaledTime;
+            Apply();
+            return;
+        }
+
+        // Do not return early merely because a player build has not discovered
+        // the authored HUD yet. These owners still need to advance their state;
+        // RegisterLateGroups will apply it as soon as the roots become available.
         if (userHidden || stasis)
         {
             // F1 and the spawn stasis both own a hard HUD hide. Neither one
@@ -648,6 +828,9 @@ public sealed class HudPresence : MonoBehaviour
             Apply();
             return;
         }
+
+        if (groups.Count == 0) return;
+        bool blocked = IsInterfaceBlocked();
 
         if (revealPending)
         {
@@ -671,8 +854,14 @@ public sealed class HudPresence : MonoBehaviour
 
     private void Apply()
     {
-        bool hidden = photoModeHidden || userHidden || replayHidden;
+        // Stasis, dialogue and F1 are hard hides even if another system calls
+        // Apply between Update frames. Cutscene hiding remains a smooth fade.
+        bool hidden = photoModeHidden || userHidden || replayHidden || dialogueHidden ||
+            PlayerInput.StasisLocked;
         if (hidden) alpha = 0f;
+        // Photo/replay/cutscene hiding uses canvas or alpha ownership. Only the
+        // hard owners may deactivate the authored HUD object itself.
+        EnforceHudRootActive(!userHidden && !dialogueHidden && !PlayerInput.StasisLocked);
         bool interactive = !hidden && alpha > 0.01f;
         if (!applyDirty && alpha == appliedAlpha && interactive == appliedInteractive) return;
         applyDirty = false;
@@ -700,13 +889,65 @@ public sealed class HudPresence : MonoBehaviour
         EnsureMainCanvas();
     }
 
+    private void RestoreHudRoot()
+    {
+        if (hudRoot == null || !hudRootHiddenByController) return;
+        hudRoot.gameObject.SetActive(hudRootActiveBeforeControllerHide);
+        hudRootHiddenByController = false;
+    }
+
+    private void CacheHudRoots()
+    {
+        hudRootHiddenByController = false;
+        hudRootActiveBeforeControllerHide = true;
+        if (mainCanvas == null)
+        {
+            hudRoot = null;
+            loveShardRoot = null;
+            textRoot = null;
+            return;
+        }
+
+        hudRoot = mainCanvas.Find("HUD");
+        loveShardRoot = mainCanvas.Find("LoveShardCounter");
+        // Authored control hint placed directly on the canvas.
+        textRoot = mainCanvas.Find("Text (TMP)");
+    }
+
+    /// <summary>
+    /// Keeps the authored HUD object's active state under the same hard owners
+    /// as its CanvasGroup. Only restore a root that this controller hid itself;
+    /// an authored inactive root must remain under the other system's control.
+    /// </summary>
+    private void EnforceHudRootActive(bool shouldBeActive)
+    {
+        if (hudRoot == null) return;
+        if (!shouldBeActive)
+        {
+            if (hudRoot.gameObject.activeSelf)
+            {
+                hudRootActiveBeforeControllerHide = true;
+                hudRootHiddenByController = true;
+                hudRoot.gameObject.SetActive(false);
+            }
+            return;
+        }
+
+        if (!hudRootHiddenByController) return;
+        hudRoot.gameObject.SetActive(hudRootActiveBeforeControllerHide);
+        hudRootHiddenByController = false;
+    }
+
     private void EnsureMainCanvas()
     {
         if (mainCanvas != null) return;
         if (Time.unscaledTime < nextMainCanvasSearch) return;
         nextMainCanvasSearch = Time.unscaledTime + 0.25f;
         Canvas canvas = FindMainCanvas();
-        if (canvas != null) mainCanvas = canvas.transform;
+        if (canvas == null) return;
+        mainCanvas = canvas.transform;
+        CacheHudRoots();
+        applyDirty = true;
     }
 
     /// <summary>

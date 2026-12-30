@@ -60,6 +60,14 @@ public static class GameSettings
     /// <summary>0 means unlimited; otherwise the target frames per second.</summary>
     public static int FpsLimit { get; private set; } = 0;
 
+    // ------------------------------------------------------------- gameplay ---
+
+    /// <summary>Mob damage values are opt-in so the normal HUD stays clean.</summary>
+    public static bool DamageNumbersEnabled { get; private set; } = false;
+
+    /// <summary>The run timer is opt-in and starts at the first crystal break.</summary>
+    public static bool GameTimeEnabled { get; private set; } = false;
+
     public static event System.Action GraphicsChanged;
 
     // "Enter Play Mode Options" skips the domain reload, so in-memory settings
@@ -79,6 +87,8 @@ public static class GameSettings
         VSync = true;
         Fullscreen = true;
         FpsLimit = 0;
+        DamageNumbersEnabled = false;
+        GameTimeEnabled = false;
         GraphicsChanged = null;
 
         for (int l = 0; l < LayoutCount; l++)
@@ -113,6 +123,10 @@ public static class GameSettings
             VSync = PlayerPrefs.GetInt(PreferencesPrefix + "VSync", VSync ? 1 : 0) != 0;
             Fullscreen = PlayerPrefs.GetInt(PreferencesPrefix + "Fullscreen", Screen.fullScreen ? 1 : 0) != 0;
             FpsLimit = Mathf.Max(0, PlayerPrefs.GetInt(PreferencesPrefix + "FpsLimit", FpsLimit));
+            // Both gameplay displays are opt-in, including for older saves that
+            // predate these preference keys.
+            DamageNumbersEnabled = PlayerPrefs.GetInt(PreferencesPrefix + "DamageNumbers", 0) != 0;
+            GameTimeEnabled = PlayerPrefs.GetInt(PreferencesPrefix + "GameTime", 0) != 0;
 
             for (int l = 0; l < LayoutCount; l++)
             {
@@ -158,6 +172,8 @@ public static class GameSettings
         PlayerPrefs.SetInt(PreferencesPrefix + "VSync", VSync ? 1 : 0);
         PlayerPrefs.SetInt(PreferencesPrefix + "Fullscreen", Fullscreen ? 1 : 0);
         PlayerPrefs.SetInt(PreferencesPrefix + "FpsLimit", FpsLimit);
+        PlayerPrefs.SetInt(PreferencesPrefix + "DamageNumbers", DamageNumbersEnabled ? 1 : 0);
+        PlayerPrefs.SetInt(PreferencesPrefix + "GameTime", GameTimeEnabled ? 1 : 0);
 
         for (int l = 0; l < LayoutCount; l++)
             for (int a = 0; a < ActionCount; a++)
@@ -215,6 +231,20 @@ public static class GameSettings
         EnsureLoaded();
         Language = Enum.IsDefined(typeof(GameLanguage), language) ? language : GameLanguage.Russian;
         Localization.SetLanguage(Language);
+        Persist();
+    }
+
+    public static void SetDamageNumbersEnabled(bool value)
+    {
+        EnsureLoaded();
+        DamageNumbersEnabled = value;
+        Persist();
+    }
+
+    public static void SetGameTimeEnabled(bool value)
+    {
+        EnsureLoaded();
+        GameTimeEnabled = value;
         Persist();
     }
 

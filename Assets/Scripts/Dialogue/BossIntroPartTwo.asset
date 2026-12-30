@@ -12,7 +12,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c18f48e9d9453264da9a421bcfdceab6, type: 3}
   m_Name: BossIntroPartTwo
   m_EditorClassIdentifier: 
-  npcName: "Блу"
+  npcName: "[0000FF]Блу[/#]"
   playerName: "Игрок"
   npcPortrait: {fileID: 0}
   playerPortrait: {fileID: 0}
@@ -31,7 +31,7 @@ MonoBehaviour:
     text: "ОНО НАС ХОЧЕТ УБИТЬ!"
     npcPortraitOverride: {fileID: 0}
     playerPortraitOverride: {fileID: 0}
-    npcNameOverride: "Блу"
+    npcNameOverride: "[0000FF]Блу[/#]"
     playerNameOverride: 
     npcVoiceOverride: {fileID: 0}
     playerVoiceOverride: {fileID: 0}
